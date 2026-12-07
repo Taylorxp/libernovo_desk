@@ -1,0 +1,245 @@
+/**
+ * @file od2_contracts.h
+ * @brief 定义 OD2 应用命令、状态快照、错误码和事件标识。
+ */
+#ifndef OD2_CONTRACTS_H
+#define OD2_CONTRACTS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+#define OD2_GEAR_COUNT 4U
+#define OD2_REQUEST_ID_BYTES 65U
+
+/** 事件归属组件。 */
+typedef enum od2_component {
+    OD2_COMPONENT_SYSTEM = 0,
+    OD2_COMPONENT_PLATFORM,
+    OD2_COMPONENT_DESK,
+    OD2_COMPONENT_KEYBOARD,
+    OD2_COMPONENT_KEYBOARD_DRIVER,
+    OD2_COMPONENT_TOF,
+    OD2_COMPONENT_FOLLOW,
+    OD2_COMPONENT_HAND_CONTROLLER,
+    OD2_COMPONENT_BLE,
+    OD2_COMPONENT_MESH,
+    OD2_COMPONENT_STORAGE,
+    OD2_COMPONENT_COUNT,
+} od2_component_t;
+
+/** 组件初始化或运行状态。 */
+typedef enum od2_component_state {
+    OD2_COMPONENT_PENDING = 0,
+    OD2_COMPONENT_READY,
+    OD2_COMPONENT_DEGRADED,
+    OD2_COMPONENT_FAILED,
+    OD2_COMPONENT_STOPPED,
+} od2_component_state_t;
+
+/** 命令来源，用于诊断和回执关联。 */
+typedef enum od2_command_source {
+    OD2_SOURCE_UNKNOWN = 0,
+    OD2_SOURCE_USB_CONSOLE,
+    OD2_SOURCE_HAND_CONTROLLER,
+    OD2_SOURCE_BLE_DIRECT,
+    OD2_SOURCE_BLE_MESH,
+} od2_command_source_t;
+
+/** 统一应用命令类型。 */
+typedef enum od2_command_type {
+    OD2_CMD_NONE = 0,
+    OD2_CMD_DESK_UP,
+    OD2_CMD_DESK_DOWN,
+    OD2_CMD_DESK_STOP,
+    OD2_CMD_DESK_EMERGENCY_STOP,
+    OD2_CMD_DESK_HEIGHT,
+    OD2_CMD_DESK_MEMORY_RUN,
+    OD2_CMD_DESK_MEMORY_SAVE,
+    OD2_CMD_DESK_SPEED_LIMIT,
+    OD2_CMD_DESK_RUN_SPEED,
+    OD2_CMD_DESK_GEAR_RUN,
+    OD2_CMD_DESK_GEAR_SAVE,
+    OD2_CMD_DESK_GEAR_CANCEL,
+    OD2_CMD_KEYBOARD_POSITION,
+    OD2_CMD_KEYBOARD_SPEED,
+    OD2_CMD_KEYBOARD_STOP,
+    OD2_CMD_KEYBOARD_EMERGENCY_STOP,
+    OD2_CMD_KEYBOARD_HOME,
+    OD2_CMD_FOLLOW_SET,
+    OD2_CMD_LIFT_COORDINATION_SET,
+    OD2_CMD_STATE_QUERY,
+    OD2_CMD_MESH_RESET,
+} od2_command_type_t;
+
+/** 统一命令对象，尺寸固定以便跨队列和系统通知传递。 */
+typedef struct od2_command {
+    od2_command_type_t type;
+    od2_command_source_t source;
+    int32_t int_value;
+    float float_value;
+    bool bool_value;
+    uint32_t request_id;
+    char request_text[OD2_REQUEST_ID_BYTES];
+} od2_command_t;
+
+/** 桌面状态。 */
+typedef struct od2_desk_snapshot {
+    bool online;
+    bool moving;
+    bool height_valid;
+    bool error_valid;
+    int32_t height_mm;
+    int32_t target_mm;
+    uint8_t error_code;
+    uint32_t sampled_ms;
+} od2_desk_snapshot_t;
+
+/** 档位动作执行状态。 */
+typedef enum od2_gear_action_status {
+    OD2_GEAR_ACTION_IDLE = 0,
+    OD2_GEAR_ACTION_RUNNING,
+    OD2_GEAR_ACTION_SUCCEEDED,
+    OD2_GEAR_ACTION_FAILED,
+    OD2_GEAR_ACTION_CANCELED,
+} od2_gear_action_status_t;
+
+/** BLE 可读取的档位动作状态。 */
+typedef struct od2_gear_action_snapshot {
+    od2_gear_action_status_t status;
+    uint8_t gear;
+    uint32_t os_error;
+    int32_t target_height_mm;
+    float target_keyboard_mm;
+    char request_id[OD2_REQUEST_ID_BYTES];
+} od2_gear_action_snapshot_t;
+
+/** 统一控制服务对外发布的档位状态。 */
+typedef struct od2_control_snapshot {
+    bool gear_sequence_active;
+    uint8_t gear_phase;
+    od2_gear_action_snapshot_t gear_action;
+    uint16_t gear_heights_mm[OD2_GEAR_COUNT];
+    float gear_keyboard_mm[OD2_GEAR_COUNT];
+} od2_control_snapshot_t;
+
+/** 小桌板驱动通用能力。 */
+typedef enum od2_keyboard_driver_capability {
+    OD2_KEYBOARD_CAP_POSITION = 1U << 0,
+    OD2_KEYBOARD_CAP_HOMING = 1U << 1,
+    OD2_KEYBOARD_CAP_CURRENT = 1U << 2,
+    OD2_KEYBOARD_CAP_SPEED_LIMIT = 1U << 3,
+    OD2_KEYBOARD_CAP_EMERGENCY_STOP = 1U << 4,
+} od2_keyboard_driver_capability_t;
+
+/** 小桌板驱动状态分类。 */
+typedef enum od2_keyboard_state {
+    OD2_KEYBOARD_OFFLINE = 0,
+    OD2_KEYBOARD_HOMING,
+    OD2_KEYBOARD_IDLE,
+    OD2_KEYBOARD_MOVING,
+    OD2_KEYBOARD_FAULT,
+    OD2_KEYBOARD_OUTER_LIMIT,
+} od2_keyboard_state_t;
+
+/** 与具体驱动无关的小桌板状态快照。 */
+typedef struct od2_keyboard_snapshot {
+    bool online;
+    bool origin_valid;
+    bool limit_active;
+    bool moving;
+    bool fault;
+    bool outer_limit_reached;
+    od2_keyboard_state_t state;
+    float position_mm;
+    float target_mm;
+    float velocity_rpm;
+    uint16_t current_ma;
+    uint8_t fault_code;
+    uint8_t homing_phase;
+    uint32_t sampled_ms;
+} od2_keyboard_snapshot_t;
+
+/** 小桌板驱动回调表，所有函数在应用控制任务上下文串行调用。 */
+typedef struct od2_keyboard_driver_ops {
+    esp_err_t (*start)(void *context);
+    void (*stop)(void *context);
+    esp_err_t (*set_target_um)(void *context, int32_t target_um);
+    esp_err_t (*set_speed_rpm)(void *context, uint16_t speed_rpm);
+    esp_err_t (*home)(void *context);
+    esp_err_t (*stop_motion)(void *context);
+    esp_err_t (*emergency_stop)(void *context);
+    bool (*get_snapshot)(void *context, od2_keyboard_snapshot_t *snapshot);
+} od2_keyboard_driver_ops_t;
+
+/** 小桌板驱动注册描述。 */
+typedef struct od2_keyboard_driver {
+    const char *identifier;
+    uint32_t capabilities;
+    float command_max_mm;
+    float structural_max_mm;
+    void *context;
+    const od2_keyboard_driver_ops_t *ops;
+} od2_keyboard_driver_t;
+
+/** TOF 单槽状态。 */
+typedef struct od2_tof_slot {
+    bool ready;
+    bool sample_present;
+    bool distance_valid;
+    bool too_close;
+    float distance_mm;
+    uint32_t sampled_ms;
+} od2_tof_slot_t;
+
+/** 跟随和联动运行状态。 */
+typedef enum od2_follow_state {
+    OD2_FOLLOW_DISABLED = 0,
+    OD2_FOLLOW_PRECHECK,
+    OD2_FOLLOW_WAIT_DESK_ACTIVITY,
+    OD2_FOLLOW_RETRACTING,
+    OD2_FOLLOW_WAIT_DESK_STABLE,
+    OD2_FOLLOW_EXTENDING,
+    OD2_FOLLOW_ACTIVE,
+    OD2_FOLLOW_STOPPING,
+    OD2_FOLLOW_FAULT,
+} od2_follow_state_t;
+
+/** 全量只读系统快照。 */
+typedef struct od2_system_snapshot {
+    od2_desk_snapshot_t desk;
+    od2_keyboard_snapshot_t keyboard;
+    od2_tof_slot_t tof[3];
+    od2_follow_state_t follow_state;
+    bool follow_enabled;
+    bool lift_coordination_enabled;
+    bool mesh_provisioned;
+    bool ble_connected;
+    uint16_t initialized_mask;
+    uint16_t failed_mask;
+    esp_err_t component_error[OD2_COMPONENT_COUNT];
+    uint32_t sequence;
+} od2_system_snapshot_t;
+
+/** 稳定 OS 错误码。 */
+typedef enum od2_error_code {
+    OD2_ERROR_NONE = 0,
+    OD2_ERROR_COMPONENT_INIT_FAILED = 0x1001,
+    OD2_ERROR_KEYBOARD_NOT_HOMED = 0x1002,
+    OD2_ERROR_KEYBOARD_OUTER_STALL = 0x1003,
+    OD2_ERROR_TOF_UNAVAILABLE = 0x1004,
+    OD2_ERROR_BUSY = 0x1005,
+    OD2_ERROR_UNSUPPORTED = 0x1006,
+    OD2_ERROR_TIMEOUT = 0x1007,
+    OD2_ERROR_DESK_FAULT = 0x1008,
+    OD2_ERROR_KEYBOARD_FAULT = 0x1009,
+    OD2_ERROR_POSITION_NOT_REACHED = 0x100A,
+    OD2_ERROR_SUPERSEDED = 0x100B,
+} od2_error_code_t;
+
+/** 编译期检查系统通知框架可承载命令对象。 */
+_Static_assert(sizeof(od2_command_t) <= 96U, "command exceeds notify payload");
+
+#endif /* OD2_CONTRACTS_H */

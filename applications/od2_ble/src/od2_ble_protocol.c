@@ -1,0 +1,1096 @@
+/**
+ * @file od2_ble_protocol.c
+ * @brief BLE 直连分片重组、Legacy 命令映射、状态和异步回执。
+ */
+#include "od2_ble_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "desk_ble_frame.h"
+#include "desk_ble_identity.h"
+#include "desk_ble_legacy.h"
+#include "desk_ble_message.h"
+#include "esp_app_desc.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "od2_ble_ota_internal.h"
+#include "od2_contracts.h"
+#include "od2_control.h"
+#include "od2_desk_service.h"
+#include "od2_events.h"
+#include "od2_follow_service.h"
+#include "od2_keyboard.h"
+#include "od2_supervisor.h"
+#include "od2_sys_notify_bridge.h"
+#include "sys_notify.h"
+
+enum {
+    BLE_FRAME_LIMIT = 509U,
+    BLE_MESSAGE_LIMIT = 8192U,
+    BLE_RX_QUEUE_LENGTH = 4U,
+    BLE_NOTIFY_QUEUE_LENGTH = 8U,
+    BLE_PENDING_COUNT = 8U,
+    BLE_PENDING_LIFETIME_MS = 180000U,
+    BLE_PROTOCOL_STACK_BYTES = 8192U,
+    BLE_PROTOCOL_PRIORITY = 5U,
+    BLE_STATE_PERIOD_MS = 500U,
+};
+
+typedef struct direct_frame_item {
+    size_t length;
+    uint8_t bytes[BLE_FRAME_LIMIT];
+} direct_frame_item_t;
+
+typedef struct pending_request {
+    bool used;
+    uint32_t hash;
+    uint32_t created_ms;
+    char request_id[65];
+} pending_request_t;
+
+typedef struct protobuf_writer {
+    uint8_t *bytes;
+    size_t capacity;
+    size_t offset;
+} protobuf_writer_t;
+
+typedef struct protobuf_field {
+    uint32_t number;
+    const uint8_t *data;
+    size_t length;
+} protobuf_field_t;
+
+typedef struct direct_command_request {
+    od2_command_type_t type;
+    const char *request_id;
+    const char *action_id;
+    int32_t int_value;
+    float float_value;
+    bool bool_value;
+} direct_command_request_t;
+
+static const char *TAG = "od2_ble_proto";
+static StaticQueue_t s_rx_queue_control;
+static uint8_t s_rx_queue_storage[BLE_RX_QUEUE_LENGTH * sizeof(direct_frame_item_t)];
+static QueueHandle_t s_rx_queue;
+static StaticQueue_t s_notify_queue_control;
+static uint8_t s_notify_queue_storage[BLE_NOTIFY_QUEUE_LENGTH * sizeof(sys_notify_message_t)];
+static QueueHandle_t s_notify_queue;
+static bool s_notify_bound;
+static uint8_t s_notify_subscription_mask;
+static direct_frame_item_t s_task_frame;
+static direct_frame_item_t s_submit_frame;
+static StaticTask_t s_task_control;
+static StackType_t s_task_stack[BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t)];
+static TaskHandle_t s_task;
+static bool s_started;
+static bool s_fragment_mtu_logged;
+static desk_ble_reassembly_t s_reassembly;
+static uint8_t s_reassembly_buffer[BLE_MESSAGE_LIMIT];
+static uint8_t s_message_buffer[BLE_MESSAGE_LIMIT];
+static uint8_t s_encoded_buffer[BLE_MESSAGE_LIMIT];
+static uint8_t s_legacy_buffer[BLE_MESSAGE_LIMIT];
+static uint64_t s_message_id;
+static uint64_t s_state_sequence;
+static pending_request_t s_pending[BLE_PENDING_COUNT];
+static portMUX_TYPE s_meta_lock = portMUX_INITIALIZER_UNLOCKED;
+static StaticSemaphore_t s_send_lock_storage;
+static SemaphoreHandle_t s_send_lock;
+static char s_device_id[65];
+static char s_boot_id[17];
+
+/* 生成线程安全的 BLE 消息序号。 */
+static uint64_t next_message_id(void)
+{
+    portENTER_CRITICAL(&s_meta_lock);
+    const uint64_t result = ++s_message_id;
+    portEXIT_CRITICAL(&s_meta_lock);
+    return result;
+}
+
+/* 编码 Protobuf varint。 */
+static bool write_varint(protobuf_writer_t *writer, uint64_t value)
+{
+    do {
+        if (writer->offset >= writer->capacity) {
+            return false;
+        }
+        uint8_t byte = (uint8_t)(value & 0x7FU);
+        value >>= 7U;
+        writer->bytes[writer->offset++] = value != 0U ? (uint8_t)(byte | 0x80U) : byte;
+    } while (value != 0U);
+    return true;
+}
+
+/* 编码 bytes 或字符串字段。 */
+static bool write_field_bytes(protobuf_writer_t *writer, const protobuf_field_t *field)
+{
+    return field != NULL && write_varint(writer, ((uint64_t)field->number << 3U) | 2U) &&
+           write_varint(writer, field->length) &&
+           writer->offset + field->length <= writer->capacity &&
+           (field->length == 0U ||
+            (memcpy(writer->bytes + writer->offset, field->data, field->length),
+             writer->offset += field->length, true));
+}
+
+/* 编码身份 capability。 */
+static bool write_capability(protobuf_writer_t *writer, uint32_t capability)
+{
+    return write_varint(writer, (7U << 3U) | 0U) && write_varint(writer, capability);
+}
+
+esp_err_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, size_t *length)
+{
+    if (bytes == NULL || length == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const esp_app_desc_t *description = esp_app_get_description();
+    protobuf_writer_t writer = { .bytes = bytes, .capacity = capacity };
+    const uint32_t caps[] = {
+        DESK_BLE_IDENTITY_CAPABILITY_DESK_HEIGHT,
+        DESK_BLE_IDENTITY_CAPABILITY_KEYBOARD_POSITION,
+        DESK_BLE_IDENTITY_CAPABILITY_KEYBOARD_MOTION,
+        DESK_BLE_IDENTITY_CAPABILITY_KEYBOARD_FOLLOW,
+        DESK_BLE_IDENTITY_CAPABILITY_STEPPER_PARAMETERS,
+        DESK_BLE_IDENTITY_CAPABILITY_STEPPER_SAFETY,
+        DESK_BLE_IDENTITY_CAPABILITY_MEMORY_SAVE,
+        DESK_BLE_IDENTITY_CAPABILITY_MEMORY_RUN,
+        DESK_BLE_IDENTITY_CAPABILITY_GEAR_RUN,
+        DESK_BLE_IDENTITY_CAPABILITY_DIAGNOSTICS,
+        DESK_BLE_IDENTITY_CAPABILITY_FIRMWARE_UPDATE,
+    };
+    const char *version = description != NULL ? description->version : "unknown";
+    const protobuf_field_t device_field = {
+        .number = 3U, .data = (const uint8_t *)s_device_id, .length = strlen(s_device_id)};
+    const protobuf_field_t model_field = { .number = 4U, .data = (const uint8_t *)"liber_od2", .length = 9U };
+    const protobuf_field_t version_field = {
+        .number = 5U, .data = (const uint8_t *)version, .length = strlen(version)};
+    const protobuf_field_t hardware_field = {
+        .number = 6U, .data = (const uint8_t *)"OD2_KEYBOARD", .length = 12U};
+    const protobuf_field_t boot_field = {
+        .number = 8U, .data = (const uint8_t *)s_boot_id, .length = strlen(s_boot_id)};
+    bool ok = write_varint(&writer, (1U << 3U) | 0U) && write_varint(&writer, 1U) &&
+              write_varint(&writer, (2U << 3U) | 0U) && write_varint(&writer, 2U) &&
+              write_field_bytes(&writer, &device_field) && write_field_bytes(&writer, &model_field) &&
+              write_field_bytes(&writer, &version_field) && write_field_bytes(&writer, &hardware_field);
+    for (size_t index = 0U; ok && index < sizeof(caps) / sizeof(caps[0]); ++index) {
+        ok = write_capability(&writer, caps[index]);
+    }
+    ok = ok && write_field_bytes(&writer, &boot_field) &&
+         write_varint(&writer, (9U << 3U) | 0U) && write_varint(&writer, BLE_MESSAGE_LIMIT) &&
+         write_varint(&writer, (10U << 3U) | 0U) && write_varint(&writer, DESK_BLE_ATT_MTU_MIN_BYTES);
+    if (ok) {
+        *length = writer.offset;
+    }
+    return ok ? ESP_OK : ESP_ERR_INVALID_SIZE;
+}
+
+/* FNV-1a 生成本地事务编号。 */
+static uint32_t request_hash(const char *text)
+{
+    uint32_t hash = 2166136261U;
+    while (text != NULL && *text != '\0') {
+        hash ^= (uint8_t)*text++;
+        hash *= 16777619U;
+    }
+    return hash == 0U ? 1U : hash;
+}
+
+/* 清理长时间没有终态结果的请求槽，避免 adapter 连续控制耗尽缓存。 */
+static void prune_pending_requests(uint32_t now_ms)
+{
+    for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
+        if (s_pending[index].used &&
+            now_ms - s_pending[index].created_ms >= BLE_PENDING_LIFETIME_MS) {
+            s_pending[index].used = false;
+        }
+    }
+}
+
+/* 保存待回执请求标识。 */
+static void remember_request(const char *request_id, uint32_t hash)
+{
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    portENTER_CRITICAL(&s_meta_lock);
+    prune_pending_requests(now_ms);
+    for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
+        if (!s_pending[index].used || s_pending[index].hash == hash) {
+            s_pending[index] = (pending_request_t){
+                .used = true,
+                .hash = hash,
+                .created_ms = now_ms,
+            };
+            (void)strncpy(s_pending[index].request_id, request_id, sizeof(s_pending[index].request_id) - 1U);
+            portEXIT_CRITICAL(&s_meta_lock);
+            return;
+        }
+    }
+    size_t oldest = 0U;
+    for (size_t index = 1U; index < BLE_PENDING_COUNT; ++index) {
+        if (s_pending[index].created_ms < s_pending[oldest].created_ms) {
+            oldest = index;
+        }
+    }
+    s_pending[oldest] = (pending_request_t){
+        .used = true,
+        .hash = hash,
+        .created_ms = now_ms,
+    };
+    (void)strncpy(s_pending[oldest].request_id, request_id,
+                  sizeof(s_pending[oldest].request_id) - 1U);
+    portEXIT_CRITICAL(&s_meta_lock);
+}
+
+/* 读取事务标识但保留记录，等待异步执行终态。 */
+static bool peek_request(uint32_t hash, char request_id[65])
+{
+    if (request_id == NULL) {
+        return false;
+    }
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    bool found = false;
+    portENTER_CRITICAL(&s_meta_lock);
+    prune_pending_requests(now_ms);
+    for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
+        if (s_pending[index].used && s_pending[index].hash == hash) {
+            (void)strncpy(request_id, s_pending[index].request_id, 64U);
+            request_id[64] = '\0';
+            found = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_meta_lock);
+    return found;
+}
+
+/* 根据本地事务编号复制并清除协议请求标识。 */
+static bool take_request(uint32_t hash, char request_id[65])
+{
+    if (request_id == NULL) {
+        return false;
+    }
+    bool found = false;
+    portENTER_CRITICAL(&s_meta_lock);
+    for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
+        if (s_pending[index].used && s_pending[index].hash == hash) {
+            (void)strncpy(request_id, s_pending[index].request_id, 64U);
+            request_id[64] = '\0';
+            s_pending[index].used = false;
+            found = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_meta_lock);
+    return found;
+}
+
+/* 编码并发送一条 DeskMessage。 */
+static esp_err_t send_message(const desk_ble_message_t *message)
+{
+    if (message == NULL || s_send_lock == NULL ||
+        xSemaphoreTake(s_send_lock, pdMS_TO_TICKS(100U)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    desk_ble_message_output_t output = {
+        .data = s_message_buffer,
+        .capacity = sizeof(s_message_buffer),
+    };
+    if (!desk_ble_message_encode(message, &output)) {
+        (void)xSemaphoreGive(s_send_lock);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    const uint32_t crc = desk_ble_crc32c(output.data, output.size);
+    const size_t fragment_capacity = desk_ble_frame_fragment_limit(od2_ble_negotiated_mtu());
+    if (fragment_capacity == 0U) {
+        if (!s_fragment_mtu_logged) {
+            s_fragment_mtu_logged = true;
+            ESP_LOGE(TAG, "BLE MTU cannot carry fragment mtu=%u", (unsigned)od2_ble_negotiated_mtu());
+        }
+        (void)xSemaphoreGive(s_send_lock);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    s_fragment_mtu_logged = false;
+    const uint32_t count = (uint32_t)((output.size + fragment_capacity - 1U) / fragment_capacity);
+    for (uint32_t index = 0U; index < count; ++index) {
+        const size_t offset = (size_t)index * fragment_capacity;
+        const size_t size = output.size - offset > fragment_capacity ? fragment_capacity : output.size - offset;
+        const desk_ble_frame_t frame = {
+            .transfer_id = message->message_id,
+            .fragment_index = index,
+            .fragment_count = count,
+            .message_size = (uint32_t)output.size,
+            .message_crc32c = crc,
+            .fragment = output.data + offset,
+            .fragment_size = size,
+        };
+        desk_ble_frame_output_t encoded = {
+            .bytes = s_encoded_buffer,
+            .capacity = BLE_FRAME_LIMIT,
+        };
+        if (!desk_ble_frame_encode(&frame, &encoded) || od2_ble_notify(encoded.bytes, encoded.size) != ESP_OK) {
+            (void)xSemaphoreGive(s_send_lock);
+            return ESP_FAIL;
+        }
+    }
+    (void)xSemaphoreGive(s_send_lock);
+    return ESP_OK;
+}
+
+/* 发送命令回执。 */
+static void send_command_response(const char *request_id, uint32_t result, const char *error_code)
+{
+    const char *safe_error = error_code != NULL ? error_code : "";
+    desk_ble_message_t message = {
+        .kind = DESK_BLE_MESSAGE_RESPONSE,
+        .message_id = next_message_id(),
+        .sent_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
+        .request_id = { (const uint8_t *)request_id, strlen(request_id) },
+        .state_seq = s_state_sequence,
+        .result = result,
+        .error_code = { (const uint8_t *)safe_error, strlen(safe_error) },
+    };
+    (void)send_message(&message);
+}
+
+/* 将桌面快照映射为 adapter 使用的稳定运动文字。 */
+static const char *desk_motion_text(const od2_desk_snapshot_t *desk)
+{
+    if (desk->error_valid && desk->error_code != 0U) {
+        return "emergency_stop";
+    }
+    return desk->moving ? "moving" : "idle";
+}
+
+/* 将小桌板快照映射为 adapter 使用的稳定运动文字。 */
+static const char *keyboard_motion_text(const od2_keyboard_snapshot_t *keyboard)
+{
+    if (keyboard->outer_limit_reached || keyboard->fault) {
+        return "emergency_stop";
+    }
+    if (keyboard->state == OD2_KEYBOARD_HOMING) {
+        return "zero";
+    }
+    return keyboard->moving ? "forward" : "idle";
+}
+
+/* 将档位终态映射为 adapter 可解析文字。 */
+static const char *gear_action_status_text(od2_gear_action_status_t status)
+{
+    switch (status) {
+    case OD2_GEAR_ACTION_RUNNING:
+        return "running";
+    case OD2_GEAR_ACTION_SUCCEEDED:
+        return "succeeded";
+    case OD2_GEAR_ACTION_FAILED:
+        return "failed";
+    case OD2_GEAR_ACTION_CANCELED:
+        return "canceled";
+    default:
+        return "not_started";
+    }
+}
+
+/* 组装当前状态 LegacyObject 并发送全量状态。 */
+static void send_state(void)
+{
+    if (!od2_ble_can_notify()) {
+        return;
+    }
+    od2_desk_snapshot_t desk = { 0 };
+    od2_keyboard_snapshot_t keyboard = { 0 };
+    od2_follow_status_t follow = { 0 };
+    od2_system_snapshot_t system = { 0 };
+    od2_control_snapshot_t control = { 0 };
+    (void)od2_desk_service_snapshot(&desk);
+    (void)od2_keyboard_snapshot(&keyboard);
+    (void)od2_follow_service_get_status(&follow);
+    (void)od2_supervisor_snapshot(&system);
+    (void)od2_control_snapshot(&control);
+    int32_t first_component_error = 0;
+    for (size_t index = 0U; index < OD2_COMPONENT_COUNT; ++index) {
+        if (system.component_error[index] != ESP_OK) {
+            first_component_error = system.component_error[index];
+            break;
+        }
+    }
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) {
+        ESP_LOGE(TAG, "State JSON allocation failed");
+        return;
+    }
+    (void)cJSON_AddNumberToObject(root, "desk_height_mm", desk.height_mm);
+    (void)cJSON_AddBoolToObject(root, "desk_moving", desk.moving);
+    (void)cJSON_AddStringToObject(root, "desk_motion", desk_motion_text(&desk));
+    (void)cJSON_AddNumberToObject(root, "desk_target_height_mm", desk.target_mm);
+    (void)cJSON_AddStringToObject(root, "desk_error",
+                                  desk.error_valid && desk.error_code != 0U ? "desk fault" : "none");
+    (void)cJSON_AddNumberToObject(root, "desk_error_code", desk.error_code);
+    const float keyboard_max_mm = od2_keyboard_command_max_mm();
+    const float keyboard_position_mm =
+        keyboard_max_mm > 0.0F && keyboard.position_mm > keyboard_max_mm ? keyboard_max_mm : keyboard.position_mm;
+    (void)cJSON_AddNumberToObject(root, "keyboard_position_mm", keyboard_position_mm);
+    (void)cJSON_AddBoolToObject(root, "keyboard_moving", keyboard.moving);
+    (void)cJSON_AddStringToObject(root, "keyboard_motion", keyboard_motion_text(&keyboard));
+    (void)cJSON_AddStringToObject(root, "keyboard_move_error", keyboard.fault ? "keyboard fault" : "none");
+    (void)cJSON_AddStringToObject(root, "keyboard_stepper_fault", keyboard.fault ? "fault" : "none");
+    (void)cJSON_AddBoolToObject(root, "keyboard_follow_mode", follow.follow_enabled);
+    (void)cJSON_AddBoolToObject(root, "keyboard_tray_lift_coordination", follow.coordination_enabled);
+    (void)cJSON_AddBoolToObject(root, "keyboard_follow_origin_confirmed", keyboard.origin_valid);
+    (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_CURRENT_MA, keyboard.current_ma);
+    (void)cJSON_AddBoolToObject(root, DESK_BLE_FIELD_KEYBOARD_ONLINE, keyboard.online);
+    (void)cJSON_AddBoolToObject(root, "keyboard_limit_active", keyboard.limit_active);
+    (void)cJSON_AddBoolToObject(root, "keyboard_outer_limit_reached", keyboard.outer_limit_reached);
+    (void)cJSON_AddNumberToObject(root, "component_failed_mask", system.failed_mask);
+    (void)cJSON_AddNumberToObject(root, "component_error", first_component_error);
+    (void)cJSON_AddBoolToObject(root, "gear_sequence_active", control.gear_sequence_active);
+    (void)cJSON_AddNumberToObject(root, "gear_sequence_phase", control.gear_phase);
+    for (size_t index = 0U; index < OD2_GEAR_COUNT; ++index) {
+        char field[40];
+        (void)snprintf(field, sizeof(field), "desk_gear_%u_height_mm", (unsigned)(index + 1U));
+        (void)cJSON_AddNumberToObject(root, field, control.gear_heights_mm[index]);
+        (void)snprintf(field, sizeof(field), "keyboard_gear_%u_position_mm", (unsigned)(index + 1U));
+        (void)cJSON_AddNumberToObject(root, field, control.gear_keyboard_mm[index]);
+    }
+    cJSON *gear_action = cJSON_AddObjectToObject(root, "gear_action");
+    if (gear_action != NULL) {
+        (void)cJSON_AddNumberToObject(gear_action, "protocol", 1U);
+        (void)cJSON_AddNumberToObject(gear_action, "gear", control.gear_action.gear);
+        (void)cJSON_AddNumberToObject(gear_action, "target_height_mm", control.gear_action.target_height_mm);
+        (void)cJSON_AddNumberToObject(gear_action, "target_keyboard_mm", control.gear_action.target_keyboard_mm);
+        (void)cJSON_AddStringToObject(gear_action, "status", gear_action_status_text(control.gear_action.status));
+        const char *gear_error = control.gear_action.status == OD2_GEAR_ACTION_FAILED
+                                     ? "operation failed"
+                                     : control.gear_action.status == OD2_GEAR_ACTION_CANCELED ? "operation canceled"
+                                                                                              : "none";
+        (void)cJSON_AddStringToObject(gear_action, "error", gear_error);
+        (void)cJSON_AddStringToObject(gear_action, "initial_error", "none");
+        if (control.gear_action.request_id[0] != '\0') {
+            (void)cJSON_AddStringToObject(gear_action, "request_id", control.gear_action.request_id);
+        }
+    }
+    desk_ble_legacy_output_t legacy = {
+        .bytes = s_legacy_buffer,
+        .capacity = sizeof(s_legacy_buffer),
+    };
+    const bool encoded = desk_ble_legacy_encode(root, &legacy);
+    cJSON_Delete(root);
+    if (!encoded) {
+        ESP_LOGE(TAG, "State LegacyObject encoding failed");
+        return;
+    }
+    desk_ble_message_t message = {
+        .kind = DESK_BLE_MESSAGE_STATE,
+        .message_id = next_message_id(),
+        .sent_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
+        .device_id = { (const uint8_t *)s_device_id, strlen(s_device_id) },
+        .boot_id = { (const uint8_t *)s_boot_id, strlen(s_boot_id) },
+        .state_seq = ++s_state_sequence,
+        .sampled_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
+        .online = true,
+        .legacy_object = { s_legacy_buffer, legacy.size },
+    };
+    if (send_message(&message) == ESP_OK) {
+        od2_ble_ota_confirm_running();
+    }
+}
+
+/* 发布一条直接命令并保存回执关联。 */
+static esp_err_t submit_direct_command(const direct_command_request_t *request)
+{
+    if (request == NULL || request->request_id == NULL || request->request_id[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const uint32_t hash = request_hash(request->request_id);
+    od2_command_t command = {
+        .type = request->type,
+        .source = OD2_SOURCE_BLE_DIRECT,
+        .int_value = request->int_value,
+        .float_value = request->float_value,
+        .bool_value = request->bool_value,
+        .request_id = hash,
+    };
+    const char *action_id = request->action_id != NULL ? request->action_id : request->request_id;
+    if (strlen(action_id) >= sizeof(command.request_text)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    (void)snprintf(command.request_text, sizeof(command.request_text), "%s", action_id);
+    remember_request(request->request_id, hash);
+    const sys_notify_publish_t publish = {
+        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND },
+        .source_component = od2_notify_command_source(command.source),
+        .payload = &command,
+        .payload_length = sizeof(command),
+    };
+    const esp_err_t error = sys_notify_publish(&publish) == SYS_NOTIFY_RESULT_OK ? ESP_OK : ESP_FAIL;
+    if (error != ESP_OK) {
+        char discarded_request_id[65];
+        (void)take_request(hash, discarded_request_id);
+    }
+    return error;
+}
+
+/* 严格解析桌面运动字符串，未知值不得降级为停止或运动命令。 */
+static bool parse_desk_motion(const char *text, od2_command_type_t *type)
+{
+    if (text == NULL || type == NULL) {
+        return false;
+    }
+    if (strcmp(text, "up") == 0) {
+        *type = OD2_CMD_DESK_UP;
+    } else if (strcmp(text, "down") == 0) {
+        *type = OD2_CMD_DESK_DOWN;
+    } else if (strcmp(text, "stop") == 0) {
+        *type = OD2_CMD_DESK_STOP;
+    } else if (strcmp(text, "emergency_stop") == 0) {
+        *type = OD2_CMD_DESK_EMERGENCY_STOP;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* 严格解析小桌板运动字符串，并将 zero 直接映射为物理回零。 */
+static bool parse_keyboard_motion(const char *text, od2_command_type_t *type, float *target_mm)
+{
+    if (text == NULL || type == NULL || target_mm == NULL) {
+        return false;
+    }
+    if (strcmp(text, "forward") == 0) {
+        *type = OD2_CMD_KEYBOARD_POSITION;
+        *target_mm = od2_keyboard_command_max_mm();
+    } else if (strcmp(text, "reverse") == 0) {
+        *type = OD2_CMD_KEYBOARD_POSITION;
+        *target_mm = 1.0F;
+    } else if (strcmp(text, "stop") == 0) {
+        *type = OD2_CMD_KEYBOARD_STOP;
+    } else if (strcmp(text, "emergency_stop") == 0) {
+        *type = OD2_CMD_KEYBOARD_EMERGENCY_STOP;
+    } else if (strcmp(text, "zero") == 0) {
+        *type = OD2_CMD_KEYBOARD_HOME;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* 解析当前产品支持的 LegacyObject 字段并发布统一命令。 */
+static bool dispatch_legacy(const desk_ble_message_t *message)
+{
+    desk_ble_legacy_input_t input = {
+        .bytes = message->legacy_object.data,
+        .size = message->legacy_object.size,
+    };
+    cJSON *root = NULL;
+    if (!desk_ble_legacy_decode(&input, &root) || !cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return false;
+    }
+    char request_id[65];
+    const size_t request_length = message->request_id.size < sizeof(request_id) - 1U
+                                      ? message->request_id.size
+                                      : sizeof(request_id) - 1U;
+    memcpy(request_id, message->request_id.data, request_length);
+    request_id[request_length] = '\0';
+    char action_id[65] = { 0 };
+    const cJSON *action_id_field = cJSON_GetObjectItemCaseSensitive(root, "action_id");
+    if (cJSON_IsString(action_id_field) && strlen(action_id_field->valuestring) < sizeof(action_id)) {
+        (void)snprintf(action_id, sizeof(action_id), "%s", action_id_field->valuestring);
+    } else if (cJSON_IsString(action_id_field)) {
+        ESP_LOGW(TAG, "BLE action_id too long request_id=%s", request_id);
+    }
+    const cJSON *height = cJSON_GetObjectItemCaseSensitive(root, "desk_height_mm");
+    const cJSON *desk_motion = cJSON_GetObjectItemCaseSensitive(root, "desk_motion");
+    const cJSON *keyboard_pos = cJSON_GetObjectItemCaseSensitive(root, "keyboard_position_mm");
+    const cJSON *keyboard_speed =
+        cJSON_GetObjectItemCaseSensitive(root, DESK_BLE_FIELD_KEYBOARD_SPEED_RPM);
+    const cJSON *keyboard_motion = cJSON_GetObjectItemCaseSensitive(root, "keyboard_motion");
+    const cJSON *follow = cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_mode");
+    const cJSON *coordination = cJSON_GetObjectItemCaseSensitive(root, "keyboard_tray_lift_coordination");
+    const cJSON *desk_emergency = cJSON_GetObjectItemCaseSensitive(root, "desk_emergency_stop");
+    const cJSON *desk_memory_run = cJSON_GetObjectItemCaseSensitive(root, "desk_memory_run");
+    const cJSON *desk_memory_save = cJSON_GetObjectItemCaseSensitive(root, "desk_memory_save");
+    const cJSON *desk_speed_limit = cJSON_GetObjectItemCaseSensitive(root, "desk_speed_limit");
+    const cJSON *desk_run_speed = cJSON_GetObjectItemCaseSensitive(root, "desk_run_speed");
+    const cJSON *gear_run = cJSON_GetObjectItemCaseSensitive(root, "gear_run");
+    const cJSON *gear_request_id = cJSON_GetObjectItemCaseSensitive(root, "gear_request_id");
+    const cJSON *gear_cancel_request_id = cJSON_GetObjectItemCaseSensitive(root, "gear_cancel_request_id");
+    const cJSON *gear = cJSON_GetObjectItemCaseSensitive(root, "gear");
+    const cJSON *action = cJSON_GetObjectItemCaseSensitive(root, "action");
+    esp_err_t result = ESP_ERR_NOT_SUPPORTED;
+    if (cJSON_IsString(keyboard_motion) && strcmp(keyboard_motion->valuestring, "query") == 0) {
+        send_command_response(request_id, 1U, "");
+        send_state();
+        cJSON_Delete(root);
+        return true;
+    }
+    if (cJSON_IsNumber(height)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_DESK_HEIGHT,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)height->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsString(desk_motion)) {
+        od2_command_type_t type;
+        if (parse_desk_motion(desk_motion->valuestring, &type)) {
+            const direct_command_request_t command = {
+                .type = type,
+                .request_id = request_id,
+                .action_id = action_id[0] != '\0' ? action_id : NULL,
+                .bool_value = true,
+            };
+            result = submit_direct_command(&command);
+        }
+    } else if (cJSON_IsNumber(keyboard_pos)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_KEYBOARD_POSITION,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .float_value = (float)keyboard_pos->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(keyboard_speed)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_KEYBOARD_SPEED,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)keyboard_speed->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsString(keyboard_motion)) {
+        od2_command_type_t type;
+        float target_mm = 0.0F;
+        if (parse_keyboard_motion(keyboard_motion->valuestring, &type, &target_mm)) {
+            const direct_command_request_t command = {
+                .type = type,
+                .request_id = request_id,
+                .action_id = action_id[0] != '\0' ? action_id : NULL,
+                .float_value = target_mm,
+            };
+            result = submit_direct_command(&command);
+        }
+    } else if (cJSON_IsBool(follow)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_FOLLOW_SET,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .bool_value = cJSON_IsTrue(follow),
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsBool(coordination)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_LIFT_COORDINATION_SET,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .bool_value = cJSON_IsTrue(coordination),
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsBool(desk_emergency) && cJSON_IsTrue(desk_emergency)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_DESK_EMERGENCY_STOP,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(desk_memory_run)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_DESK_MEMORY_RUN,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)desk_memory_run->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(desk_memory_save)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_DESK_MEMORY_SAVE,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)desk_memory_save->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(desk_speed_limit)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_DESK_SPEED_LIMIT,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)desk_speed_limit->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(desk_run_speed)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_DESK_RUN_SPEED,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)desk_run_speed->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(gear_run)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_DESK_GEAR_RUN,
+            .request_id = request_id,
+            .action_id = cJSON_IsString(gear_request_id) ? gear_request_id->valuestring : NULL,
+            .int_value = (int32_t)gear_run->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsString(gear_cancel_request_id)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_DESK_GEAR_CANCEL,
+            .request_id = request_id,
+            .action_id = gear_cancel_request_id->valuestring,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsString(action) && strcmp(action->valuestring, "save") == 0 && cJSON_IsNumber(gear)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_DESK_GEAR_SAVE,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)gear->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    }
+    cJSON_Delete(root);
+    if (result != ESP_OK) {
+        ESP_LOGW(TAG, "Unsupported BLE command request_id=%s", request_id);
+        send_command_response(request_id, 4U, "UNSUPPORTED_FIELD");
+        return true;
+    }
+    return true;
+}
+
+/* 命令结果事件把控制层结果转换成 BLE 回执。 */
+static void result_callback(const sys_notify_event_t *event, void *context)
+{
+    (void)context;
+    if (event == NULL || event->payload == NULL || event->payload_length != sizeof(od2_command_result_t)) {
+        return;
+    }
+    const od2_command_result_t *result = event->payload;
+    if (result->source != OD2_SOURCE_BLE_DIRECT || result->request_id == 0U) {
+        return;
+    }
+    char request_id[65] = { 0 };
+    if (result->error == ESP_OK && peek_request(result->request_id, request_id)) {
+        send_command_response(request_id, 1U, "");
+    } else if (take_request(result->request_id, request_id)) {
+        send_command_response(request_id, result->error == ESP_OK ? 1U : 3U,
+                              result->error == ESP_OK ? "" : esp_err_to_name(result->error));
+    }
+}
+
+/* 将已受理动作的终态失败关联回原 BLE 请求。 */
+static void operation_outcome_callback(const sys_notify_event_t *event, void *context)
+{
+    (void)context;
+    if (event == NULL || event->payload == NULL || event->payload_length != sizeof(od2_operation_outcome_t)) {
+        return;
+    }
+    const od2_operation_outcome_t *outcome = event->payload;
+    if (outcome->source != OD2_SOURCE_BLE_DIRECT || outcome->request_id == 0U) {
+        return;
+    }
+    char request_id[65] = { 0 };
+    if (!take_request(outcome->request_id, request_id) || outcome->error == ESP_OK) {
+        return;
+    }
+    char related_id[65] = { 0 };
+    size_t action_length = 0U;
+    while (action_length < sizeof(outcome->action_id) && outcome->action_id[action_length] != '\0') {
+        action_length++;
+    }
+    const size_t related_length = action_length < sizeof(related_id) - 1U ? action_length : sizeof(related_id) - 1U;
+    if (related_length != 0U) {
+        memcpy(related_id, outcome->action_id, related_length);
+        related_id[related_length] = '\0';
+    } else {
+        (void)snprintf(related_id, sizeof(related_id), "%s", request_id);
+    }
+    char detail[96];
+    (void)snprintf(detail, sizeof(detail), "command=%u;os_error=0x%08lx;esp_err=%s",
+                   (unsigned)outcome->command_type, (unsigned long)outcome->os_error,
+                   esp_err_to_name(outcome->error));
+    const char *event_code = outcome->os_error == OD2_ERROR_SUPERSEDED
+                                 ? "OD2_OPERATION_SUPERSEDED"
+                                 : "OD2_OPERATION_FAILED";
+    const desk_ble_message_t message = {
+        .kind = DESK_BLE_MESSAGE_EVENT,
+        .message_id = next_message_id(),
+        .sent_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
+        .event_code = { (const uint8_t *)event_code, strlen(event_code) },
+        .event_detail = { (const uint8_t *)detail, strlen(detail) },
+        .event_request_id = { (const uint8_t *)related_id, strlen(related_id) },
+    };
+    (void)send_message(&message);
+    ESP_LOGW(TAG, "Operation outcome event code=%s request_id=%s", event_code, related_id);
+}
+
+/* 组件故障通过 DeviceEvent 上报 OS。 */
+static void fault_callback(const sys_notify_event_t *event, void *context)
+{
+    (void)context;
+    if (event == NULL || event->payload == NULL || event->payload_length != sizeof(od2_component_fault_event_t)) {
+        return;
+    }
+    char detail[96];
+    const od2_component_fault_event_t *fault = event->payload;
+    (void)snprintf(detail, sizeof(detail), "component=%u;code=0x%08lx;esp_err=%s",
+                   (unsigned)fault->component, (unsigned long)fault->os_error, esp_err_to_name(fault->esp_error));
+    const desk_ble_message_t message = {
+        .kind = DESK_BLE_MESSAGE_EVENT,
+        .message_id = next_message_id(),
+        .sent_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
+        .event_code = { (const uint8_t *)"OD2_COMPONENT_INIT_FAILED", 25U },
+        .event_detail = { (const uint8_t *)detail, strlen(detail) },
+    };
+    (void)send_message(&message);
+}
+
+/* 消费一个完整分片并处理重组完成后的消息。 */
+static void process_frame(const direct_frame_item_t *item)
+{
+    desk_ble_frame_t frame = { 0 };
+    if (item == NULL || !desk_ble_frame_decode(item->bytes, item->length, &frame)) {
+        return;
+    }
+    const desk_ble_reassembly_result_t result =
+        desk_ble_reassembly_accept(&s_reassembly,
+                                   &(desk_ble_reassembly_input_t){
+                                       .frame = &frame,
+                                       .now_ms = (uint64_t)(esp_timer_get_time() / 1000),
+                                   });
+    if (result != DESK_BLE_REASSEMBLY_COMPLETE) {
+        return;
+    }
+    desk_ble_message_t message = { 0 };
+    if (!desk_ble_message_decode(s_reassembly.bytes, s_reassembly.size, &message)) {
+        desk_ble_reassembly_reset(&s_reassembly);
+        return;
+    }
+    if (message.kind == DESK_BLE_MESSAGE_GET_STATE) {
+        char request_id[65] = { 0 };
+        const size_t size = message.request_id.size < sizeof(request_id) - 1U ? message.request_id.size
+                                                                               : sizeof(request_id) - 1U;
+        if (message.request_id.data != NULL) {
+            memcpy(request_id, message.request_id.data, size);
+        }
+        send_command_response(request_id, 1U, "");
+        send_state();
+    } else if (message.kind == DESK_BLE_MESSAGE_COMMAND) {
+        (void)dispatch_legacy(&message);
+    } else if (message.kind >= DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN &&
+               message.kind <= DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH) {
+        uint32_t ota_result = 3U;
+        esp_err_t error = ESP_ERR_NOT_SUPPORTED;
+        if (message.kind == DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN) {
+            error = od2_ble_ota_begin(&message, &ota_result);
+        } else if (message.kind == DESK_BLE_MESSAGE_FIRMWARE_UPDATE_CHUNK) {
+            error = od2_ble_ota_chunk(&message, &ota_result);
+        } else {
+            error = od2_ble_ota_finish(&message, &ota_result);
+        }
+        char request_id[65];
+        const size_t size = message.request_id.size < sizeof(request_id) - 1U ? message.request_id.size
+                                                                               : sizeof(request_id) - 1U;
+        memcpy(request_id, message.request_id.data, size);
+        request_id[size] = '\0';
+        send_command_response(request_id, ota_result, error == ESP_OK ? "" : esp_err_to_name(error));
+        if (message.kind == DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH && error == ESP_OK && ota_result == 1U) {
+            vTaskDelay(pdMS_TO_TICKS(500U));
+            esp_restart();
+        }
+    }
+    desk_ble_reassembly_reset(&s_reassembly);
+}
+
+/* 协议任务串行重组帧、周期发状态并处理结果事件。 */
+static void protocol_task(void *context)
+{
+    (void)context;
+    uint32_t last_state_ms = 0U;
+    while (s_started) {
+        if (xQueueReceive(s_rx_queue, &s_task_frame, pdMS_TO_TICKS(20U)) == pdPASS) {
+            process_frame(&s_task_frame);
+        }
+        (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_BLE, 0U);
+        const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        od2_ble_mesh_tick(now_ms);
+        if (od2_ble_can_notify() && now_ms - last_state_ms >= BLE_STATE_PERIOD_MS) {
+            last_state_ms = now_ms;
+            send_state();
+        }
+    }
+    vTaskSuspend(NULL);
+}
+
+/* 对称释放 BLE 协议组件的通知订阅和队列资源。 */
+static void release_notify_resources(void)
+{
+    if ((s_notify_subscription_mask & 0x01U) != 0U) {
+        (void)sys_notify_unsubscribe(
+            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND_RESULT },
+            SYS_NOTIFY_COMPONENT_BLE);
+    }
+    if ((s_notify_subscription_mask & 0x02U) != 0U) {
+        (void)sys_notify_unsubscribe(
+            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_SUPERVISOR, OD2_EVENT_COMPONENT_FAULT },
+            SYS_NOTIFY_COMPONENT_BLE);
+    }
+    if ((s_notify_subscription_mask & 0x04U) != 0U) {
+        (void)sys_notify_unsubscribe(
+            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_OPERATION_OUTCOME },
+            SYS_NOTIFY_COMPONENT_BLE);
+    }
+    s_notify_subscription_mask = 0U;
+    if (s_notify_queue == NULL) {
+        return;
+    }
+    while (uxQueueMessagesWaiting(s_notify_queue) > 0U) {
+        (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_BLE, 0U);
+    }
+    if (s_notify_bound) {
+        (void)sys_notify_unbind_queue(SYS_NOTIFY_COMPONENT_BLE, s_notify_queue);
+        s_notify_bound = false;
+    }
+    vQueueDelete(s_notify_queue);
+    s_notify_queue = NULL;
+}
+
+esp_err_t od2_ble_protocol_start(void)
+{
+    if (s_started) {
+        return ESP_OK;
+    }
+    s_rx_queue = xQueueCreateStatic(BLE_RX_QUEUE_LENGTH, sizeof(direct_frame_item_t), s_rx_queue_storage,
+                                    &s_rx_queue_control);
+    if (s_rx_queue == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    s_reassembly = (desk_ble_reassembly_t){
+        .bytes = s_reassembly_buffer,
+        .capacity = sizeof(s_reassembly_buffer),
+    };
+    s_send_lock = xSemaphoreCreateMutexStatic(&s_send_lock_storage);
+    if (s_send_lock == NULL) {
+        vQueueDelete(s_rx_queue);
+        s_rx_queue = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    s_notify_queue = xQueueCreateStatic(BLE_NOTIFY_QUEUE_LENGTH, sizeof(sys_notify_message_t),
+                                        s_notify_queue_storage, &s_notify_queue_control);
+    if (s_notify_queue == NULL) {
+        vQueueDelete(s_rx_queue);
+        s_rx_queue = NULL;
+        vSemaphoreDelete(s_send_lock);
+        s_send_lock = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    uint8_t mac[6] = { 0 };
+    (void)esp_read_mac(mac, ESP_MAC_BT);
+    (void)snprintf(s_device_id, sizeof(s_device_id), "liber_od2_%02X%02X%02X%02X%02X%02X",
+                   (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2],
+                   (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+    (void)snprintf(s_boot_id, sizeof(s_boot_id), "%016llx",
+                   (unsigned long long)(((uint64_t)esp_random() << 32U) | esp_random()));
+    if (sys_notify_bind_queue(SYS_NOTIFY_COMPONENT_BLE, s_notify_queue) != SYS_NOTIFY_RESULT_OK) {
+        release_notify_resources();
+        vQueueDelete(s_rx_queue);
+        s_rx_queue = NULL;
+        vSemaphoreDelete(s_send_lock);
+        s_send_lock = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    s_notify_bound = true;
+    const sys_notify_subscription_t result_subscription = {
+        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND_RESULT },
+        .subscriber_component = SYS_NOTIFY_COMPONENT_BLE,
+        .callback = result_callback,
+    };
+    const sys_notify_subscription_t fault_subscription = {
+        .event_key = { SYS_NOTIFY_COMPONENT_SUPERVISOR, OD2_EVENT_COMPONENT_FAULT },
+        .subscriber_component = SYS_NOTIFY_COMPONENT_BLE,
+        .callback = fault_callback,
+    };
+    const sys_notify_subscription_t outcome_subscription = {
+        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_OPERATION_OUTCOME },
+        .subscriber_component = SYS_NOTIFY_COMPONENT_BLE,
+        .callback = operation_outcome_callback,
+    };
+    if (sys_notify_subscribe(&result_subscription) != SYS_NOTIFY_RESULT_OK) {
+        release_notify_resources();
+        vQueueDelete(s_rx_queue);
+        s_rx_queue = NULL;
+        vSemaphoreDelete(s_send_lock);
+        s_send_lock = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    s_notify_subscription_mask |= 0x01U;
+    if (sys_notify_subscribe(&fault_subscription) != SYS_NOTIFY_RESULT_OK) {
+        release_notify_resources();
+        vQueueDelete(s_rx_queue);
+        s_rx_queue = NULL;
+        vSemaphoreDelete(s_send_lock);
+        s_send_lock = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    s_notify_subscription_mask |= 0x02U;
+    if (sys_notify_subscribe(&outcome_subscription) != SYS_NOTIFY_RESULT_OK) {
+        release_notify_resources();
+        vQueueDelete(s_rx_queue);
+        s_rx_queue = NULL;
+        vSemaphoreDelete(s_send_lock);
+        s_send_lock = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    s_notify_subscription_mask |= 0x04U;
+    s_started = true;
+    s_task = xTaskCreateStatic(protocol_task, "ble_protocol", BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t), NULL,
+                               BLE_PROTOCOL_PRIORITY, s_task_stack, &s_task_control);
+    if (s_task == NULL) {
+        s_started = false;
+        vQueueDelete(s_rx_queue);
+        s_rx_queue = NULL;
+        vSemaphoreDelete(s_send_lock);
+        s_send_lock = NULL;
+        release_notify_resources();
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+void od2_ble_protocol_stop(void)
+{
+    if (!s_started) {
+        return;
+    }
+    s_started = false;
+    vTaskDelete(s_task);
+    s_task = NULL;
+    release_notify_resources();
+    vQueueDelete(s_rx_queue);
+    s_rx_queue = NULL;
+    vSemaphoreDelete(s_send_lock);
+    s_send_lock = NULL;
+    od2_ble_ota_reset();
+}
+
+esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
+{
+    if (!s_started || frame == NULL || length == 0U || length > BLE_FRAME_LIMIT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* NimBLE Host 串行调用 GATT 回调，固定暂存不会跨请求并发。 */
+    s_submit_frame.length = length;
+    memcpy(s_submit_frame.bytes, frame, length);
+    const bool accepted = xQueueSend(s_rx_queue, &s_submit_frame, 0U) == pdPASS;
+    return accepted ? ESP_OK : ESP_ERR_NO_MEM;
+}

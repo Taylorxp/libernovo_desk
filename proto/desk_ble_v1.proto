@@ -1,0 +1,433 @@
+// 桌面 BLE 直连协议：adapter 与固件必须使用相同版本。
+syntax = "proto3";
+
+package novos.desk.ble.v1;
+
+message BleFrame {
+  uint32 frame_version = 1;
+  uint64 transfer_id = 2;
+  uint32 fragment_index = 3;
+  uint32 fragment_count = 4;
+  uint32 message_size = 5;
+  fixed32 message_crc32c = 6;
+  bytes fragment = 7;
+}
+
+message DeskMessage {
+  uint32 protocol_major = 1;
+  uint64 message_id = 2;
+  fixed64 sent_at_ms = 3;
+
+  oneof body {
+    CommandRequest command = 10;
+    CommandResponse command_response = 11;
+    StateSnapshot state = 12;
+    DeviceEvent event = 13;
+  }
+}
+
+message DeviceEvent {
+  string code = 1;
+  string detail = 2;
+  string related_request_id = 3;
+}
+
+message CommandRequest {
+  string request_id = 1;
+  oneof command {
+    SetDeskHeightCommand desk_height = 10;
+    SetKeyboardPositionCommand keyboard_position = 11;
+    SetKeyboardMotionCommand keyboard_motion = 12;
+    SetKeyboardFollowCommand keyboard_follow = 13;
+    SetStepperSpeedCommand stepper_speed = 14;
+    SetStepperAccelerationCommand stepper_acceleration = 15;
+    SetStepperDecelerationCommand stepper_deceleration = 16;
+    SetStepperEnabledCommand stepper_enabled = 17;
+    MoveStepperRelativeCommand stepper_relative = 18;
+    StepperEncoderZeroCommand stepper_encoder_zero = 19;
+    StepperEmergencyStopCommand stepper_emergency_stop = 20;
+    StepperClearFaultCommand stepper_clear_fault = 21;
+    SaveMemoryCommand memory_save = 22;
+    RunMemoryCommand memory_run = 23;
+    RunGearCommand gear_run = 24;
+    SetFanPowerCommand fan_power = 25;
+    SetFanSpeedCommand fan_speed = 26;
+    SetAmbientPowerCommand ambient_power = 27;
+    SetAmbientRgbCommand ambient_rgb = 28;
+    SetAmbientBrightnessCommand ambient_brightness = 29;
+    SetAmbientSceneCommand ambient_scene = 30;
+    SetAmbientModeCommand ambient_mode = 31;
+    SetAmbientEffectCommand ambient_effect = 32;
+    SetAmbientSpeedCommand ambient_speed = 33;
+    SetAmbientColorsCommand ambient_colors = 34;
+    SetWelcomeLightCommand welcome_light = 35;
+    SetPerfumeCommand perfume = 36;
+    GetStateCommand get_state = 37;
+    FirmwareUpdateBeginCommand firmware_update_begin = 38;
+    FirmwareUpdateChunkCommand firmware_update_chunk = 39;
+    FirmwareUpdateFinishCommand firmware_update_finish = 40;
+    LegacyCommand legacy_command = 41;
+  }
+}
+
+message CommandResponse {
+  string request_id = 1;
+  CommandResult result = 2;
+  string error_code = 3;
+  string error_message = 4;
+  fixed64 state_seq = 5;
+}
+
+enum CommandResult {
+  COMMAND_RESULT_UNSPECIFIED = 0;
+  COMMAND_RESULT_ACCEPTED = 1;
+  COMMAND_RESULT_UNCHANGED = 2;
+  COMMAND_RESULT_REJECTED = 3;
+  COMMAND_RESULT_UNSUPPORTED = 4;
+}
+
+message DeviceIdentity {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  string device_id = 3;
+  string model = 4;
+  string firmware_version = 5;
+  string hardware_revision = 6;
+  repeated Capability capabilities = 7;
+  string boot_id = 8;
+  uint32 max_message_bytes = 9;
+  uint32 minimum_att_mtu = 10;
+}
+
+enum Capability {
+  CAPABILITY_UNSPECIFIED = 0;
+  CAPABILITY_DESK_HEIGHT = 1;
+  CAPABILITY_KEYBOARD_POSITION = 2;
+  CAPABILITY_KEYBOARD_MOTION = 3;
+  CAPABILITY_KEYBOARD_FOLLOW = 4;
+  CAPABILITY_STEPPER_PARAMETERS = 5;
+  CAPABILITY_STEPPER_RELATIVE_MOVE = 6;
+  CAPABILITY_STEPPER_SAFETY = 7;
+  CAPABILITY_MEMORY_SAVE = 8;
+  CAPABILITY_MEMORY_RUN = 9;
+  CAPABILITY_GEAR_RUN = 10;
+  CAPABILITY_FAN = 11;
+  CAPABILITY_AMBIENT_LIGHT = 12;
+  CAPABILITY_WELCOME_LIGHT = 13;
+  CAPABILITY_PERFUME = 14;
+  CAPABILITY_OCCUPANCY = 15;
+  CAPABILITY_DIAGNOSTICS = 16;
+  CAPABILITY_FIRMWARE_UPDATE = 17;
+}
+
+message SetDeskHeightCommand {
+  int32 position_mm = 1;
+}
+
+message SetKeyboardPositionCommand {
+  int32 position_mm = 1;
+}
+
+message SetKeyboardMotionCommand {
+  KeyboardMotion motion = 1;
+}
+
+message SetKeyboardFollowCommand {
+  bool enabled = 1;
+}
+
+enum KeyboardMotion {
+  KEYBOARD_MOTION_UNSPECIFIED = 0;
+  KEYBOARD_MOTION_STOP = 1;
+  KEYBOARD_MOTION_FORWARD = 2;
+  KEYBOARD_MOTION_REVERSE = 3;
+  KEYBOARD_MOTION_ZERO = 4;
+}
+
+message SetStepperSpeedCommand {
+  uint32 speed_rpm = 1;
+}
+
+message SetStepperAccelerationCommand {
+  uint32 acceleration_hz_per_s = 1;
+}
+
+message SetStepperDecelerationCommand {
+  uint32 deceleration_hz_per_s = 1;
+}
+
+message SetStepperEnabledCommand {
+  bool enabled = 1;
+}
+
+message MoveStepperRelativeCommand {
+  StepperDirection direction = 1;
+  uint32 distance_mm = 2;
+}
+
+enum StepperDirection {
+  STEPPER_DIRECTION_UNSPECIFIED = 0;
+  STEPPER_DIRECTION_EXTEND = 1;
+  STEPPER_DIRECTION_RETRACT = 2;
+}
+
+message StepperEncoderZeroCommand {}
+message StepperEmergencyStopCommand {}
+message StepperClearFaultCommand {}
+
+message SaveMemoryCommand {
+  uint32 slot = 1;
+}
+
+message RunMemoryCommand {
+  uint32 slot = 1;
+}
+
+message RunGearCommand {
+  uint32 gear = 1;
+}
+
+message SetFanPowerCommand {
+  bool on = 1;
+}
+
+message SetFanSpeedCommand {
+  uint32 speed = 1;
+}
+
+message SetAmbientPowerCommand {
+  bool on = 1;
+}
+
+message SetAmbientRgbCommand {
+  uint32 red = 1;
+  uint32 green = 2;
+  uint32 blue = 3;
+}
+
+message SetAmbientBrightnessCommand {
+  uint32 brightness = 1;
+}
+
+message SetAmbientSceneCommand {
+  string scene_id = 1;
+}
+
+message SetAmbientModeCommand {
+  AmbientMode mode = 1;
+}
+
+message SetAmbientEffectCommand {
+  AmbientEffect effect = 1;
+}
+
+message SetAmbientSpeedCommand {
+  uint32 speed_ms = 1;
+}
+
+message SetAmbientColorsCommand {
+  repeated RgbColor colors = 1;
+}
+
+message SetWelcomeLightCommand {
+  bool on = 1;
+}
+
+message SetPerfumeCommand {
+  uint32 channel = 1;
+  bool on = 2;
+}
+
+message GetStateCommand {}
+
+message StateSnapshot {
+  string device_id = 1;
+  string boot_id = 2;
+  fixed64 state_seq = 3;
+  fixed64 sampled_at_ms = 4;
+  bool online = 5;
+
+  DeskHeightState desk_height = 10;
+  KeyboardState keyboard = 11;
+  StepperState stepper = 12;
+  MemoryState memory = 13;
+  GearState gear = 14;
+  FanState fan = 15;
+  AmbientLightState ambient_light = 16;
+  WelcomeLightState welcome_light = 17;
+  PerfumeState perfume = 18;
+  OccupancyState occupancy = 19;
+  DiagnosticsState diagnostics = 20;
+  FirmwareState firmware = 21;
+  LegacyObject legacy_state = 22;
+}
+
+message DeskHeightState {
+  optional int32 position_mm = 1;
+  optional int32 target_mm = 2;
+  optional DeskMotion motion = 3;
+  optional bool moving = 4;
+  optional string fault_code = 5;
+}
+
+message KeyboardState {
+  optional int32 position_mm = 1;
+  optional int32 target_mm = 2;
+  optional KeyboardMotionState motion = 3;
+  optional bool moving = 4;
+  optional bool follow_mode = 5;
+  optional string fault_code = 6;
+}
+
+message StepperState {
+  optional uint32 speed_rpm = 1;
+  optional uint32 acceleration_hz_per_s = 2;
+  optional uint32 deceleration_hz_per_s = 3;
+  optional bool enabled = 4;
+  optional bool fault = 5;
+}
+
+message MemoryState {
+  optional uint32 flags = 1;
+}
+
+message GearState {
+  optional bool sequence_active = 1;
+  optional uint32 sequence_phase = 2;
+  repeated int32 gear_heights_mm = 3;
+}
+
+message FanState {
+  optional bool on = 1;
+  optional uint32 speed = 2;
+  optional int32 rpm = 3;
+}
+
+message AmbientLightState {
+  optional bool on = 1;
+  optional uint32 red = 2;
+  optional uint32 green = 3;
+  optional uint32 blue = 4;
+  optional uint32 brightness = 5;
+  optional uint32 effect_brightness = 6;
+  optional string scene_id = 7;
+  optional AmbientMode mode = 8;
+  optional AmbientEffect effect = 9;
+  optional uint32 speed_ms = 10;
+  repeated RgbColor colors = 11;
+}
+
+message WelcomeLightState {
+  optional bool on = 1;
+}
+
+message PerfumeState {
+  optional bool ch1 = 1;
+  optional bool ch2 = 2;
+  optional bool ch3 = 3;
+}
+
+message OccupancyState {
+  optional bool detected = 1;
+}
+
+message DiagnosticsState {
+  optional bool firmware_online = 1;
+  optional string fault_code = 2;
+}
+
+message FirmwareState {
+  optional string version = 1;
+  optional FirmwarePhase phase = 2;
+  optional string active_component = 3;
+  optional uint32 progress_percent = 4;
+  optional string update_id = 5;
+  optional string error_code = 6;
+  optional string boot_partition = 7;
+}
+
+enum DeskMotion {
+  DESK_MOTION_UNSPECIFIED = 0;
+  DESK_MOTION_IDLE = 1;
+  DESK_MOTION_UP = 2;
+  DESK_MOTION_DOWN = 3;
+  DESK_MOTION_MOVING = 4;
+  DESK_MOTION_EMERGENCY_STOP = 5;
+}
+
+enum KeyboardMotionState {
+  KEYBOARD_MOTION_STATE_UNSPECIFIED = 0;
+  KEYBOARD_MOTION_STATE_IDLE = 1;
+  KEYBOARD_MOTION_STATE_STOP = 2;
+  KEYBOARD_MOTION_STATE_FORWARD = 3;
+  KEYBOARD_MOTION_STATE_REVERSE = 4;
+  KEYBOARD_MOTION_STATE_ZERO = 5;
+}
+
+enum AmbientMode {
+  AMBIENT_MODE_UNSPECIFIED = 0;
+  AMBIENT_MODE_SOLID = 1;
+  AMBIENT_MODE_EFFECT = 2;
+}
+
+enum AmbientEffect {
+  AMBIENT_EFFECT_UNSPECIFIED = 0;
+  AMBIENT_EFFECT_SOLID = 1;
+  AMBIENT_EFFECT_BLINK = 2;
+  AMBIENT_EFFECT_COLOR_CYCLE = 3;
+  AMBIENT_EFFECT_BREATH = 4;
+  AMBIENT_EFFECT_NEON = 5;
+}
+
+enum FirmwarePhase {
+  FIRMWARE_PHASE_UNSPECIFIED = 0;
+  FIRMWARE_PHASE_IDLE = 1;
+  FIRMWARE_PHASE_RECEIVING = 2;
+  FIRMWARE_PHASE_VERIFYING = 3;
+  FIRMWARE_PHASE_WRITING = 4;
+  FIRMWARE_PHASE_REBOOTING = 5;
+  FIRMWARE_PHASE_FAILED = 6;
+}
+
+message RgbColor {
+  uint32 red = 1;
+  uint32 green = 2;
+  uint32 blue = 3;
+}
+
+message FirmwareUpdateBeginCommand {
+  string update_id = 1;
+  string component = 2;
+  string image_version = 3;
+  uint32 image_size_bytes = 4;
+  bytes image_sha256 = 5;
+}
+
+message FirmwareUpdateChunkCommand {
+  string update_id = 1;
+  uint32 offset = 2;
+  bytes data = 3;
+}
+
+message FirmwareUpdateFinishCommand {
+  string update_id = 1;
+}
+
+message LegacyValue {
+  oneof value {
+    bool boolean_value = 1;
+    sint64 integer_value = 2;
+    double real_value = 3;
+    string string_value = 4;
+    LegacyObject object_value = 5;
+    LegacyArray array_value = 6;
+    bool null_value = 7;
+  }
+}
+message LegacyField {
+  string name = 1;
+  LegacyValue value = 2;
+}
+message LegacyObject { repeated LegacyField fields = 1; }
+message LegacyArray { repeated LegacyValue values = 1; }
+message LegacyCommand { LegacyObject fields = 1; }

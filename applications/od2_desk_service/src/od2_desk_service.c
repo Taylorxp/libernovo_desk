@@ -1,0 +1,222 @@
+/**
+ * @file od2_desk_service.c
+ * @brief 实现桌面手动、目标高度、停止、故障和反馈状态机。
+ */
+#include "od2_desk_service.h"
+
+#include "app_log.h"
+#include "drv_jcb35n_desk.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+typedef enum desk_app_state {
+    DESK_APP_STOPPED = 0,
+    DESK_APP_IDLE,
+    DESK_APP_MANUAL_UP,
+    DESK_APP_MANUAL_DOWN,
+    DESK_APP_MOVE_TO_HEIGHT,
+    DESK_APP_FAULT,
+} desk_app_state_t;
+
+static const char *TAG = "desk_app";
+static desk_app_state_t s_state;
+static od2_desk_snapshot_t s_snapshot;
+static uint32_t s_last_query_ms;
+static uint32_t s_motion_started_ms;
+static bool s_started;
+static portMUX_TYPE s_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
+
+/* 在锁内复制桌面快照，避免 BLE、手控器和诊断任务读到撕裂字段。 */
+static od2_desk_snapshot_t snapshot_copy(void)
+{
+    od2_desk_snapshot_t snapshot;
+    portENTER_CRITICAL(&s_snapshot_lock);
+    snapshot = s_snapshot;
+    portEXIT_CRITICAL(&s_snapshot_lock);
+    return snapshot;
+}
+
+/* 在锁内整体替换桌面快照。 */
+static void snapshot_store(const od2_desk_snapshot_t *snapshot)
+{
+    portENTER_CRITICAL(&s_snapshot_lock);
+    s_snapshot = *snapshot;
+    portEXIT_CRITICAL(&s_snapshot_lock);
+}
+
+/* 处理一帧桌面反馈并按错误码锁存故障。 */
+static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
+{
+    od2_desk_snapshot_t next = snapshot_copy();
+    if (status->err_valid) {
+        next.error_valid = true;
+        next.error_code = status->raw_err;
+        if (status->raw_err != 0U) {
+            s_state = DESK_APP_FAULT;
+            (void)drv_jcb35n_desk_emergency_stop();
+        }
+    }
+    if (status->height_valid) {
+        next.height_valid = true;
+        next.height_mm = status->curr_height_mm;
+        next.sampled_ms = now_ms;
+    }
+    if (s_state == DESK_APP_MOVE_TO_HEIGHT && next.height_valid &&
+        next.height_mm >= next.target_mm - 3 && next.height_mm <= next.target_mm + 3) {
+        s_state = DESK_APP_IDLE;
+        next.moving = false;
+        (void)drv_jcb35n_desk_stop();
+    }
+    snapshot_store(&next);
+}
+
+esp_err_t od2_desk_service_start(void)
+{
+    if (s_started) {
+        return ESP_OK;
+    }
+    if (!drv_jcb35n_desk_init()) {
+        return ESP_FAIL;
+    }
+    const od2_desk_snapshot_t initial = { .online = true };
+    snapshot_store(&initial);
+    s_state = DESK_APP_IDLE;
+    s_started = true;
+    return ESP_OK;
+}
+
+void od2_desk_service_stop(void)
+{
+    if (!s_started) {
+        return;
+    }
+    (void)drv_jcb35n_desk_emergency_stop();
+    drv_jcb35n_desk_deinit();
+    od2_desk_snapshot_t next = snapshot_copy();
+    next.online = false;
+    next.moving = false;
+    snapshot_store(&next);
+    s_started = false;
+    s_state = DESK_APP_STOPPED;
+}
+
+esp_err_t od2_desk_service_handle(const od2_command_t *command)
+{
+    if (command == NULL || !s_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    od2_desk_snapshot_t next = snapshot_copy();
+    switch (command->type) {
+    case OD2_CMD_DESK_UP:
+        if (command->bool_value && !drv_jcb35n_desk_move_up()) {
+            return ESP_FAIL;
+        }
+        if (!command->bool_value && !drv_jcb35n_desk_stop()) {
+            return ESP_FAIL;
+        }
+        s_state = command->bool_value ? DESK_APP_MANUAL_UP : DESK_APP_IDLE;
+        next.moving = command->bool_value;
+        snapshot_store(&next);
+        return ESP_OK;
+    case OD2_CMD_DESK_DOWN:
+        if (command->bool_value && !drv_jcb35n_desk_move_down()) {
+            return ESP_FAIL;
+        }
+        if (!command->bool_value && !drv_jcb35n_desk_stop()) {
+            return ESP_FAIL;
+        }
+        s_state = command->bool_value ? DESK_APP_MANUAL_DOWN : DESK_APP_IDLE;
+        next.moving = command->bool_value;
+        snapshot_store(&next);
+        return ESP_OK;
+    case OD2_CMD_DESK_STOP:
+        if (!drv_jcb35n_desk_stop()) {
+            return ESP_FAIL;
+        }
+        s_state = DESK_APP_IDLE;
+        next.moving = false;
+        snapshot_store(&next);
+        return ESP_OK;
+    case OD2_CMD_DESK_EMERGENCY_STOP:
+        if (!drv_jcb35n_desk_emergency_stop()) {
+            return ESP_FAIL;
+        }
+        s_state = DESK_APP_IDLE;
+        next.moving = false;
+        snapshot_store(&next);
+        return ESP_OK;
+    case OD2_CMD_DESK_HEIGHT:
+        if (command->int_value < 630 || command->int_value > 1221) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (!drv_jcb35n_desk_move_to_height((uint16_t)command->int_value)) {
+            return ESP_FAIL;
+        }
+        next.target_mm = command->int_value;
+        next.moving = true;
+        snapshot_store(&next);
+        s_state = DESK_APP_MOVE_TO_HEIGHT;
+        s_motion_started_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        return ESP_OK;
+    case OD2_CMD_DESK_MEMORY_RUN:
+        if (command->int_value < 1 || command->int_value > 4 ||
+            !drv_jcb35n_desk_run_memory((uint8_t)command->int_value)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_state = DESK_APP_MOVE_TO_HEIGHT;
+        next.moving = true;
+        snapshot_store(&next);
+        return ESP_OK;
+    case OD2_CMD_DESK_MEMORY_SAVE:
+        if (command->int_value < 1 || command->int_value > 4 ||
+            !drv_jcb35n_desk_save_memory((uint8_t)command->int_value)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        return ESP_OK;
+    case OD2_CMD_DESK_SPEED_LIMIT:
+        return command->int_value >= 0 && command->int_value <= 255 &&
+                       drv_jcb35n_desk_set_spd_limit((uint8_t)command->int_value)
+                   ? ESP_OK
+                   : ESP_ERR_INVALID_ARG;
+    case OD2_CMD_DESK_RUN_SPEED:
+        return command->int_value >= 0 && command->int_value <= 255 &&
+                       drv_jcb35n_desk_set_run_spd((uint8_t)command->int_value)
+                   ? ESP_OK
+                   : ESP_ERR_INVALID_ARG;
+    default:
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+}
+
+void od2_desk_service_tick(uint32_t now_ms)
+{
+    if (!s_started) {
+        return;
+    }
+    const uint32_t period_ms = snapshot_copy().moving ? 200U : 5000U;
+    if (now_ms - s_last_query_ms >= period_ms) {
+        (void)drv_jcb35n_desk_query_sts();
+        s_last_query_ms = now_ms;
+    }
+    drv_jcb35n_sts_t status = { 0 };
+    if (drv_jcb35n_desk_poll_sts(&status)) {
+        consume_feedback(now_ms, &status);
+    }
+    if (s_state == DESK_APP_MOVE_TO_HEIGHT && now_ms - s_motion_started_ms > 60000U) {
+        (void)drv_jcb35n_desk_stop();
+        od2_desk_snapshot_t next = snapshot_copy();
+        next.moving = false;
+        snapshot_store(&next);
+        s_state = DESK_APP_FAULT;
+        APP_LOGE(TAG, "Desk target motion timeout");
+    }
+}
+
+bool od2_desk_service_snapshot(od2_desk_snapshot_t *snapshot)
+{
+    if (snapshot == NULL || !s_started) {
+        return false;
+    }
+    *snapshot = snapshot_copy();
+    return true;
+}

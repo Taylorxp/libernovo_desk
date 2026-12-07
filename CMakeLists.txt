@@ -1,0 +1,23 @@
+# OD2 新工程构建入口，按平台、协议、驱动和应用分层组织组件。
+cmake_minimum_required(VERSION 3.16)
+
+include("${CMAKE_CURRENT_LIST_DIR}/features.cmake")
+if(NOT (CONFIG_APP_TOF_SENSOR_COUNT GREATER 0 AND CONFIG_APP_TOF_SENSOR_COUNT LESS 4))
+    message(FATAL_ERROR "CONFIG_APP_TOF_SENSOR_COUNT must be 1..3")
+endif()
+
+set(EXTRA_COMPONENT_DIRS
+    "${CMAKE_CURRENT_LIST_DIR}/platform"
+    "${CMAKE_CURRENT_LIST_DIR}/protocol"
+    "${CMAKE_CURRENT_LIST_DIR}/drivers"
+    "${CMAKE_CURRENT_LIST_DIR}/applications")
+
+# 将 ESP-IDF merge-bin 的输出固定为可直接从 0x0 烧录的完整镜像。
+set(ENV{ESP_MERGE_BIN_OUTPUT} "${CMAKE_BINARY_DIR}/factory.bin")
+
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+
+project(od2_new)
+
+# 默认构建依赖 merge-bin，使 IDE 编译按钮同步生成 factory.bin。
+add_custom_target(factory ALL DEPENDS merge-bin)

@@ -1,0 +1,245 @@
+/**
+ * @file od2_control_console.c
+ * @brief 将 USB 终端命令转换为控制事件并输出系统状态。
+ */
+#include "od2_control_console.h"
+
+#include <stdbool.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "od2_console.h"
+#include "od2_contracts.h"
+#include "od2_control.h"
+#include "od2_desk_service.h"
+#include "od2_events.h"
+#include "od2_follow_service.h"
+#include "od2_keyboard.h"
+#include "od2_supervisor.h"
+#include "od2_sys_notify_bridge.h"
+#include "sys_notify.h"
+
+/* 从可修改输入行取出下一个空白分隔字段。 */
+static char *next_token(char **cursor)
+{
+    char *start;
+    char *end;
+    if (cursor == NULL || *cursor == NULL) {
+        return NULL;
+    }
+    start = *cursor;
+    while (isspace((unsigned char)*start)) {
+        ++start;
+    }
+    if (*start == '\0') {
+        *cursor = start;
+        return NULL;
+    }
+    end = start;
+    while (*end != '\0' && !isspace((unsigned char)*end)) {
+        ++end;
+    }
+    if (*end != '\0') {
+        *end = '\0';
+        *cursor = end + 1;
+    } else {
+        *cursor = end;
+    }
+    return start;
+}
+
+/* 发布终端命令并返回系统通知是否受理。 */
+static bool publish_console_command(const od2_command_t *command)
+{
+    if (command == NULL) {
+        return false;
+    }
+    const sys_notify_publish_t publish = {
+        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND },
+        .source_component = od2_notify_command_source(command->source),
+        .payload = command,
+        .payload_length = sizeof(*command),
+    };
+    return sys_notify_publish(&publish) == SYS_NOTIFY_RESULT_OK;
+}
+
+/* 解析有符号十进制整数并拒绝尾随字符。 */
+static bool parse_integer(const char *text, long *value)
+{
+    if (text == NULL || value == NULL) {
+        return false;
+    }
+    char *end = NULL;
+    const long parsed = strtol(text, &end, 10);
+    if (end == text || *end != '\0') {
+        return false;
+    }
+    *value = parsed;
+    return true;
+}
+
+/* 输出一项命令是否成功进入系统通知。 */
+static void print_command_result(const char *name, bool accepted)
+{
+    printf("%s: %s\r\n", name, accepted ? "accepted" : "failed");
+    fflush(stdout);
+}
+
+/* 处理 height 命令并校验桌面目标范围。 */
+static void handle_height_command(char *line)
+{
+    char *cursor = line;
+    long height = 0;
+    (void)next_token(&cursor);
+    const char *text = next_token(&cursor);
+    if (!parse_integer(text, &height) || height < 630 || height > 1221) {
+        puts("height: range must be 630..1221");
+        return;
+    }
+    const od2_command_t command = {
+        .type = OD2_CMD_DESK_HEIGHT,
+        .source = OD2_SOURCE_USB_CONSOLE,
+        .int_value = (int32_t)height,
+    };
+    print_command_result("height", publish_console_command(&command));
+}
+
+/* 处理桌面停止和档位运行、保存命令。 */
+static void handle_desk_command(char *line)
+{
+    char *cursor = line;
+    (void)next_token(&cursor);
+    const char *operation = next_token(&cursor);
+    od2_command_t command = {
+        .source = OD2_SOURCE_USB_CONSOLE,
+    };
+    if (operation != NULL && strcasecmp(operation, "stop") == 0) {
+        command.type = OD2_CMD_DESK_STOP;
+        print_command_result("desk stop", publish_console_command(&command));
+        return;
+    }
+    const char *action = operation != NULL && strcasecmp(operation, "gear") == 0
+                             ? next_token(&cursor)
+                             : NULL;
+    const char *gear_text = action != NULL ? next_token(&cursor) : NULL;
+    long gear = 0;
+    if (action == NULL || gear_text == NULL || !parse_integer(gear_text, &gear) ||
+        gear < 1 || gear > (long)OD2_GEAR_COUNT ||
+        (strcasecmp(action, "run") != 0 && strcasecmp(action, "save") != 0)) {
+        puts("usage: desk stop | desk gear run|save <1..4>");
+        return;
+    }
+    command.type = strcasecmp(action, "run") == 0 ? OD2_CMD_DESK_GEAR_RUN : OD2_CMD_DESK_GEAR_SAVE;
+    command.int_value = (int32_t)gear;
+    print_command_result(command.type == OD2_CMD_DESK_GEAR_RUN ? "desk gear run" : "desk gear save",
+                         publish_console_command(&command));
+}
+
+/* 处理小桌板位置、停止、跟随和联动命令。 */
+static void handle_keyboard_command(char *line)
+{
+    char *cursor = line;
+    (void)next_token(&cursor);
+    const char *operation = next_token(&cursor);
+    od2_command_t command = {
+        .source = OD2_SOURCE_USB_CONSOLE,
+    };
+    if (operation != NULL && strcasecmp(operation, "stop") == 0) {
+        command.type = OD2_CMD_KEYBOARD_STOP;
+        print_command_result("keyboard stop", publish_console_command(&command));
+        return;
+    }
+    if (operation != NULL &&
+        (strcasecmp(operation, "follow") == 0 || strcasecmp(operation, "coordination") == 0)) {
+        const char *state = next_token(&cursor);
+        if (state == NULL || (strcasecmp(state, "on") != 0 && strcasecmp(state, "off") != 0)) {
+            puts("usage: keyboard follow|coordination on|off");
+            return;
+        }
+        command.type = strcasecmp(operation, "follow") == 0 ? OD2_CMD_FOLLOW_SET
+                                                            : OD2_CMD_LIFT_COORDINATION_SET;
+        command.bool_value = strcasecmp(state, "on") == 0;
+        print_command_result(strcasecmp(operation, "follow") == 0 ? "keyboard follow" : "keyboard coordination",
+                             publish_console_command(&command));
+        return;
+    }
+    long position = 0;
+    if (!parse_integer(operation, &position) || position < 0 || position > 230) {
+        puts("keyboard: range must be 0..230, effective outward limit is 225");
+        return;
+    }
+    command.type = OD2_CMD_KEYBOARD_POSITION;
+    command.float_value = (float)position;
+    print_command_result("keyboard", publish_console_command(&command));
+}
+
+/* 汇总桌面、小桌板、跟随、控制和服务状态。 */
+static void handle_status_command(char *line)
+{
+    (void)line;
+    od2_desk_snapshot_t desk = { 0 };
+    od2_keyboard_snapshot_t keyboard = { 0 };
+    od2_follow_status_t follow = { 0 };
+    od2_control_snapshot_t control = { 0 };
+    od2_system_snapshot_t system = { 0 };
+    sys_notify_statistics_t notify = { 0 };
+    (void)od2_desk_service_snapshot(&desk);
+    (void)od2_keyboard_snapshot(&keyboard);
+    (void)od2_follow_service_get_status(&follow);
+    (void)od2_control_snapshot(&control);
+    (void)od2_supervisor_snapshot(&system);
+    (void)sys_notify_get_statistics(&notify);
+    printf("desk: online=%u moving=%u height=%ldmm target=%ldmm err=0x%02x\r\n",
+           desk.online, desk.moving, (long)desk.height_mm, (long)desk.target_mm, desk.error_code);
+    printf("keyboard: online=%u moving=%u origin=%u limit=%u outer_limit=%u "
+           "position=%.1fmm target=%.1fmm current=%umA fault=0x%02x\r\n",
+           keyboard.online, keyboard.moving, keyboard.origin_valid, keyboard.limit_active,
+           keyboard.outer_limit_reached, (double)keyboard.position_mm, (double)keyboard.target_mm,
+           keyboard.current_ma, keyboard.fault_code);
+    printf("follow: state=%u enabled=%u coordination=%u\r\n",
+           (unsigned)follow.state, follow.follow_enabled, follow.coordination_enabled);
+    printf("gear: active=%u phase=%u status=%u target=%u\r\n",
+           control.gear_sequence_active, control.gear_phase, (unsigned)control.gear_action.status,
+           control.gear_action.gear);
+    printf("components: ready=0x%04x failed=0x%04x\r\n",
+           system.initialized_mask, system.failed_mask);
+    printf("notify: published=%lu delivered=%lu drops=%lu latency_ms=%lu\r\n",
+           (unsigned long)notify.published_count, (unsigned long)notify.delivered_count,
+           (unsigned long)(notify.no_slot_drop_count + notify.ingress_full_drop_count +
+                           notify.subscriber_full_drop_count + notify.unbound_drop_count),
+           (unsigned long)notify.maximum_processing_latency_ms);
+    printf("resource: heap=%lu min_heap=%lu stack_free=%u\r\n",
+           (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size(),
+           (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    fflush(stdout);
+}
+
+static const od2_console_command_t s_console_commands[] = {
+    { "height", "move desk to height in mm", handle_height_command },
+    { "desk", "desk stop or gear run|save", handle_desk_command },
+    { "keyboard", "position, stop, follow, coordination", handle_keyboard_command },
+    { "status", "show desk, keyboard, follow and resources", handle_status_command },
+};
+
+static bool s_commands_registered;
+
+esp_err_t od2_control_register_console_commands(void)
+{
+    if (s_commands_registered) {
+        return ESP_OK;
+    }
+    for (size_t index = 0U; index < sizeof(s_console_commands) / sizeof(s_console_commands[0]); ++index) {
+        const esp_err_t error = od2_console_register_command(&s_console_commands[index]);
+        if (error != ESP_OK) {
+            return error;
+        }
+    }
+    s_commands_registered = true;
+    return ESP_OK;
+}
