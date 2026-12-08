@@ -13,6 +13,8 @@
 
 #define OD2_GEAR_COUNT 4U
 #define OD2_REQUEST_ID_BYTES 65U
+#define OD2_KEYBOARD_DEFAULT_SPEED_RPM 40U
+#define OD2_KEYBOARD_MAX_SPEED_RPM 210U
 
 /** 事件归属组件。 */
 typedef enum od2_component {

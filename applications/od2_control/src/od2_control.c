@@ -786,7 +786,16 @@ static void execute_command(const od2_command_t *command, bool publish)
     esp_err_t error = dispatch_command(command);
     uint32_t os_error = error == ESP_OK ? OD2_ERROR_NONE : OD2_ERROR_UNSUPPORTED;
     if (command->type == OD2_CMD_KEYBOARD_SPEED && error == ESP_OK) {
+        s_app_stored.keyboard_speed_rpm = (uint16_t)command->int_value;
         error = od2_app_stored_save_speed((uint16_t)command->int_value);
+    } else if (command->type == OD2_CMD_DESK_SPEED_LIMIT && error == ESP_OK) {
+        s_app_stored.desk_speed_limit = (uint8_t)command->int_value;
+        s_app_stored.desk_speed_limit_valid = true;
+        error = od2_app_stored_save_desk_speed_limit((uint8_t)command->int_value);
+    } else if (command->type == OD2_CMD_DESK_RUN_SPEED && error == ESP_OK) {
+        s_app_stored.desk_run_speed = (uint8_t)command->int_value;
+        s_app_stored.desk_run_speed_valid = true;
+        error = od2_app_stored_save_desk_run_speed((uint8_t)command->int_value);
     } else if (command->type == OD2_CMD_DESK_GEAR_RUN && error == ESP_OK &&
                command->source != OD2_SOURCE_BLE_MESH) {
         const od2_mesh_gear_event_t gear_event = { .gear = (uint8_t)command->int_value };
@@ -916,6 +925,22 @@ esp_err_t od2_control_start(void)
         .int_value = s_app_stored.keyboard_speed_rpm,
     };
     (void)od2_keyboard_handle(&speed_command);
+    if (s_app_stored.desk_speed_limit_valid) {
+        const od2_command_t limit_command = {
+            .type = OD2_CMD_DESK_SPEED_LIMIT,
+            .source = OD2_SOURCE_UNKNOWN,
+            .int_value = s_app_stored.desk_speed_limit,
+        };
+        (void)od2_desk_service_handle(&limit_command);
+    }
+    if (s_app_stored.desk_run_speed_valid) {
+        const od2_command_t run_command = {
+            .type = OD2_CMD_DESK_RUN_SPEED,
+            .source = OD2_SOURCE_UNKNOWN,
+            .int_value = s_app_stored.desk_run_speed,
+        };
+        (void)od2_desk_service_handle(&run_command);
+    }
     s_event_queue = xQueueCreateStatic(CONTROL_EVENT_QUEUE_LENGTH, sizeof(sys_notify_message_t),
                                        s_event_queue_storage, &s_event_queue_control);
     if (s_event_queue == NULL) {

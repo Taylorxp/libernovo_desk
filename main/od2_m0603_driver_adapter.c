@@ -134,39 +134,39 @@ static void prv_handle_motorlog_command(char *line)
     if (field_count == 1 && (strcasecmp(state, "on") == 0 || strcasecmp(state, "off") == 0)) {
         (void)od2_m0603_link_set_uart_log_enabled(strcasecmp(state, "on") == 0);
     } else if (field_count > 0) {
-        puts("用法：motorlog on|off");
+        puts("usage: motorlog on|off");
         return;
     }
-    printf("motorlog：电机串口原始日志当前为%s\r\n",
-           od2_m0603_link_get_uart_log_enabled() ? "开启" : "关闭");
+    printf("motorlog: UART frame log is %s\r\n",
+           od2_m0603_link_get_uart_log_enabled() ? "on" : "off");
 }
 
 static const od2_console_command_t s_motorlog_command = {
     .name = "motorlog",
-    .help = "开启或关闭电机串口原始日志",
+    .help = "enable or disable motor UART frame logging",
     .handler = prv_handle_motorlog_command,
 };
 
 /* 输出 ESP32 内部完整电机参数表。 */
 static void prv_print_motor_config(const od2_m0603_config_t *config)
 {
-    puts("当前 ESP32 电机参数表：");
-    printf("  手推助力电流：%u\r\n", (unsigned int)config->assist_current_raw);
-    printf("  手推启动位置阈值：%u tick\r\n", (unsigned int)config->assist_start_ticks);
-    printf("  手推停止位置阈值：%u tick\r\n", (unsigned int)config->assist_stop_ticks);
-    printf("  手推停止确认时间：%u ms\r\n", (unsigned int)config->assist_stop_hold_ms);
-    printf("  限位释放电流：%d\r\n", config->limit_release_current_raw);
-    printf("  限位释放时间：%u ms\r\n", (unsigned int)config->limit_release_max_ms);
-    printf("  限位释放重试间隔：%u ms\r\n", (unsigned int)config->limit_release_retry_ms);
-    printf("  限位释放次数：%u\r\n", (unsigned int)config->limit_release_max_attempts);
-    printf("  速度环加速度：%u ms/rpm\r\n", (unsigned int)config->acceleration_ms_per_rpm);
-    printf("  堵转恢复电流阈值：%u mA\r\n", (unsigned int)config->stall_clear_current_ma);
-    printf("  堵转恢复确认时间：%u ms\r\n", (unsigned int)config->stall_clear_hold_ms);
-    printf("  外伸堵转电流阈值：%u mA\r\n", (unsigned int)config->outward_stall_current_ma);
-    printf("  外伸堵转确认时间：%u ms\r\n", (unsigned int)config->outward_stall_confirm_ms);
-    printf("  外伸堵转位置容差：%u um\r\n", (unsigned int)config->outward_stall_position_um);
+    puts("Current ESP32 motor configuration:");
+    printf("  assist_current_raw=%u\r\n", (unsigned int)config->assist_current_raw);
+    printf("  assist_min_um=%ld\r\n", (long)config->assist_min_um);
+    printf("  assist_max_um=%ld\r\n", (long)config->assist_max_um);
+    printf("  assist_max_speed_rpm=%u\r\n", (unsigned int)config->assist_max_speed_rpm);
+    printf("  limit_release_current_raw=%d\r\n", config->limit_release_current_raw);
+    printf("  limit_release_max_ms=%u\r\n", (unsigned int)config->limit_release_max_ms);
+    printf("  limit_release_retry_ms=%u\r\n", (unsigned int)config->limit_release_retry_ms);
+    printf("  limit_release_attempts=%u\r\n", (unsigned int)config->limit_release_max_attempts);
+    printf("  acceleration_ms_per_rpm=%u\r\n", (unsigned int)config->acceleration_ms_per_rpm);
+    printf("  stall_clear_current_ma=%u\r\n", (unsigned int)config->stall_clear_current_ma);
+    printf("  stall_clear_hold_ms=%u\r\n", (unsigned int)config->stall_clear_hold_ms);
+    printf("  outward_stall_current_ma=%u\r\n", (unsigned int)config->outward_stall_current_ma);
+    printf("  outward_stall_confirm_ms=%u\r\n", (unsigned int)config->outward_stall_confirm_ms);
+    printf("  outward_stall_position_um=%u\r\n", (unsigned int)config->outward_stall_position_um);
     for (uint8_t segment = 0U; segment < OD2_M0603_SPEED_PI_SEGMENTS; ++segment) {
-        printf("  速度段%u：P=%lu，I=%u\r\n", (unsigned int)segment,
+        printf("  segment%u: P=%lu I=%u\r\n", (unsigned int)segment,
                (unsigned long)config->speed_p_num[segment],
                (unsigned int)config->speed_i_num[segment]);
     }
@@ -184,13 +184,13 @@ static void prv_handle_motorpid_command(char *line)
     if (fields == 1 && strcasecmp(action, "show") == 0) {
         od2_m0603_config_t config = { 0 };
         if (od2_m0603_link_get_config(&config)) {
-            puts("当前速度环 PID 参数（P/I 被除数）：");
+            puts("Current speed-loop PID parameters (P/I numerators):");
             for (uint8_t index = 0U; index < OD2_M0603_SPEED_PI_SEGMENTS; ++index) {
-                printf("  速度段%u：P=%lu，I=%u\r\n", (unsigned int)index,
+                printf("  segment%u: P=%lu I=%u\r\n", (unsigned int)index,
                        (unsigned long)config.speed_p_num[index], (unsigned int)config.speed_i_num[index]);
             }
         } else {
-            puts("motorpid：读取参数失败");
+            puts("motorpid: failed to read parameters");
         }
         return;
     } else if (fields == 1 && strcasecmp(action, "reset") == 0) {
@@ -200,19 +200,19 @@ static void prv_handle_motorpid_command(char *line)
                ((kind != 'i' && kind != 'I') || value <= UINT16_MAX)) {
         error = od2_m0603_link_set_speed_pi((uint8_t)segment, kind == 'i' || kind == 'I', (uint32_t)value);
     } else {
-        puts("用法：motorpid show | motorpid set <0..7> <p|i> <被除数> | motorpid reset");
+        puts("usage: motorpid show | motorpid set <0..7> <p|i> <numerator> | motorpid reset");
         return;
     }
     if (error == ESP_OK) {
-        puts("motorpid：命令已受理，修改立即生效，尚未保存到 ESP32 Flash");
+        puts("motorpid: accepted; changes are active but not saved to ESP32 flash");
     } else {
-        puts("motorpid：命令执行失败，请检查电机状态");
+        puts("motorpid: failed; check motor state");
     }
 }
 
 static const od2_console_command_t s_motorpid_command = {
     .name = "motorpid",
-    .help = "显示、实时设置或恢复速度环 PID 参数",
+    .help = "show, update, or reset speed-loop PID parameters",
     .handler = prv_handle_motorpid_command,
 };
 
@@ -224,9 +224,9 @@ static bool prv_parse_config_param(const char *name, od2_m0603_config_param_t *p
         od2_m0603_config_param_t param;
     } params[] = {
         { "assist_current", OD2_M0603_PARAM_ASSIST_CURRENT },
-        { "assist_start_ticks", OD2_M0603_PARAM_ASSIST_START_TICKS },
-        { "assist_stop_ticks", OD2_M0603_PARAM_ASSIST_STOP_TICKS },
-        { "assist_stop_hold_ms", OD2_M0603_PARAM_ASSIST_STOP_HOLD_MS },
+        { "assist_min_um", OD2_M0603_PARAM_ASSIST_MIN_UM },
+        { "assist_max_um", OD2_M0603_PARAM_ASSIST_MAX_UM },
+        { "assist_max_speed_rpm", OD2_M0603_PARAM_ASSIST_MAX_SPEED_RPM },
         { "limit_release_current", OD2_M0603_PARAM_LIMIT_RELEASE_CURRENT },
         { "limit_release_max_ms", OD2_M0603_PARAM_LIMIT_RELEASE_MAX_MS },
         { "limit_release_retry_ms", OD2_M0603_PARAM_LIMIT_RELEASE_RETRY_MS },
@@ -259,30 +259,30 @@ static void prv_handle_motorcfg_command(char *line)
         if (od2_m0603_link_get_config(&config)) {
             prv_print_motor_config(&config);
         } else {
-            puts("motorcfg：读取参数失败");
+            puts("motorcfg: failed to read parameters");
         }
         return;
     }
     if (fields == 1 && strcasecmp(action, "reset") == 0) {
         const esp_err_t error = od2_m0603_link_reset_config();
-        puts(error == ESP_OK ? "motorcfg：已恢复默认值，尚未保存到 ESP32 Flash"
-                             : "motorcfg：恢复默认值失败");
+        puts(error == ESP_OK ? "motorcfg: defaults restored but not saved to ESP32 flash"
+                             : "motorcfg: reset failed");
         return;
     }
     od2_m0603_config_param_t param = OD2_M0603_PARAM_COUNT;
     if (fields == 3 && strcasecmp(action, "set") == 0 && prv_parse_config_param(name, &param) &&
         value >= INT32_MIN && value <= INT32_MAX) {
         const esp_err_t error = od2_m0603_link_set_config_param(param, (int32_t)value);
-        puts(error == ESP_OK ? "motorcfg：参数已受理并立即生效，尚未保存到 ESP32 Flash"
-                             : "motorcfg：参数设置失败");
+        puts(error == ESP_OK ? "motorcfg: accepted and active but not saved to ESP32 flash"
+                             : "motorcfg: update failed");
         return;
     }
-    puts("用法：motorcfg show | motorcfg set <参数名> <值> | motorcfg reset");
+    puts("usage: motorcfg show | motorcfg set <name> <value> | motorcfg reset");
 }
 
 static const od2_console_command_t s_motorcfg_command = {
     .name = "motorcfg",
-    .help = "显示、实时设置或恢复电流及运动参数",
+    .help = "show, update, or reset current and motion parameters",
     .handler = prv_handle_motorcfg_command,
 };
 
@@ -291,17 +291,17 @@ static void prv_handle_motorsave_command(char *line)
 {
     char extra[8] = { 0 };
     if (line == NULL || sscanf(line, "%*s %7s", extra) > 0) {
-        puts("用法：motorsave");
+        puts("usage: motorsave");
         return;
     }
     const esp_err_t error = od2_m0603_link_save_config();
-    puts(error == ESP_OK ? "motorsave：保存命令已受理，将在电机停止后写入 ESP32 Flash"
-                         : "motorsave：保存命令受理失败");
+    puts(error == ESP_OK ? "motorsave: accepted; data will be stored in ESP32 flash while idle"
+                         : "motorsave: request failed");
 }
 
 static const od2_console_command_t s_motorsave_command = {
     .name = "motorsave",
-    .help = "将当前电机参数表保存到 ESP32 Flash",
+    .help = "save the current motor configuration to ESP32 flash",
     .handler = prv_handle_motorsave_command,
 };
 

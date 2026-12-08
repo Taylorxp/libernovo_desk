@@ -21,6 +21,7 @@ typedef struct drv_m0603b223_telemetry {
     int16_t  speed_raw;
     int16_t  iq_current_raw;
     int16_t  bus_current_raw;
+    int16_t  control_position_raw; /**< 0x64 控制帧返回的位置反馈原始值。 */
     uint16_t bus_current_ma; /**< SA8558A 供电桥输入电流，单位 mA。 */
     uint16_t target_speed_rpm;
     int8_t   temperature_c;

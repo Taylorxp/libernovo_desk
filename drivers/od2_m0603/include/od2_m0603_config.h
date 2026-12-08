@@ -15,9 +15,9 @@
 /** 可运行时修改的电机参数标识。 */
 typedef enum od2_m0603_config_param {
     OD2_M0603_PARAM_ASSIST_CURRENT = 0,
-    OD2_M0603_PARAM_ASSIST_START_TICKS,
-    OD2_M0603_PARAM_ASSIST_STOP_TICKS,
-    OD2_M0603_PARAM_ASSIST_STOP_HOLD_MS,
+    OD2_M0603_PARAM_ASSIST_MIN_UM,
+    OD2_M0603_PARAM_ASSIST_MAX_UM,
+    OD2_M0603_PARAM_ASSIST_MAX_SPEED_RPM,
     OD2_M0603_PARAM_LIMIT_RELEASE_CURRENT,
     OD2_M0603_PARAM_LIMIT_RELEASE_MAX_MS,
     OD2_M0603_PARAM_LIMIT_RELEASE_RETRY_MS,
@@ -34,9 +34,9 @@ typedef enum od2_m0603_config_param {
 /** ESP32 内部维护的完整 M0603 参数表。 */
 typedef struct od2_m0603_config {
     uint16_t assist_current_raw; /**< 手推助力电流幅值，原始值。 */
-    uint16_t assist_start_ticks; /**< 位置窗口启动助力阈值，单位 tick。 */
-    uint16_t assist_stop_ticks; /**< 位置窗口释放助力阈值，单位 tick。 */
-    uint16_t assist_stop_hold_ms; /**< 助力释放确认时间，单位 ms。 */
+    int32_t  assist_min_um; /**< 允许手推助力的最小逻辑位置，单位 um。 */
+    int32_t  assist_max_um; /**< 允许手推助力的最大逻辑位置，单位 um。 */
+    uint16_t assist_max_speed_rpm; /**< 手推助力最大速度，单位 rpm。 */
     int16_t  limit_release_current_raw; /**< 限位释放电流给定，原始有符号值。 */
     uint16_t limit_release_max_ms; /**< 单次限位释放最长时间，单位 ms。 */
     uint16_t limit_release_retry_ms; /**< 限位释放重试间隔，单位 ms。 */

@@ -11,7 +11,7 @@
 
 enum {
     M0603_CONFIG_MAGIC = 0x4D303643U,
-    M0603_CONFIG_VERSION = 1U,
+    M0603_CONFIG_VERSION = 2U,
 };
 
 typedef struct m0603_stored_config {
@@ -46,10 +46,10 @@ void od2_m0603_config_set_defaults(od2_m0603_config_t *config)
         16U, 32U, 32U, 8U, 8U, 8U, 8U, 8U,
     };
     memset(config, 0, sizeof(*config));
-    config->assist_current_raw          = 800U;
-    config->assist_start_ticks          = 40U;
-    config->assist_stop_ticks           = 15U;
-    config->assist_stop_hold_ms         = 300U;
+    config->assist_current_raw          = 1200U;
+    config->assist_min_um               = 0;
+    config->assist_max_um               = 225000;
+    config->assist_max_speed_rpm        = 80U;
     config->limit_release_current_raw   = -800;
     config->limit_release_max_ms        = 120U;
     config->limit_release_retry_ms      = 500U;
@@ -70,9 +70,9 @@ bool od2_m0603_config_validate(const od2_m0603_config_t *config)
         return false;
     }
     return config->assist_current_raw >= 1U && config->assist_current_raw <= 3000U &&
-           config->assist_start_ticks >= 1U && config->assist_start_ticks <= 16384U &&
-           config->assist_stop_ticks >= 1U && config->assist_stop_ticks < config->assist_start_ticks &&
-           config->assist_stop_hold_ms <= 5000U &&
+           config->assist_min_um >= 0 && config->assist_max_um > config->assist_min_um &&
+           config->assist_max_um <= 230000 && config->assist_max_speed_rpm >= 1U &&
+           config->assist_max_speed_rpm <= 80U &&
            config->limit_release_current_raw >= -3000 && config->limit_release_current_raw <= 3000 &&
            config->limit_release_current_raw != 0 &&
            config->limit_release_max_ms >= 1U && config->limit_release_max_ms <= 2000U &&
@@ -151,23 +151,17 @@ bool od2_m0603_config_set_param(od2_m0603_config_t *config, od2_m0603_config_par
         }
         next.assist_current_raw = (uint16_t)value;
         break;
-    case OD2_M0603_PARAM_ASSIST_START_TICKS:
-        if (value < 0 || value > UINT16_MAX) {
-            return false;
-        }
-        next.assist_start_ticks = (uint16_t)value;
+    case OD2_M0603_PARAM_ASSIST_MIN_UM:
+        next.assist_min_um = value;
         break;
-    case OD2_M0603_PARAM_ASSIST_STOP_TICKS:
-        if (value < 0 || value > UINT16_MAX) {
-            return false;
-        }
-        next.assist_stop_ticks = (uint16_t)value;
+    case OD2_M0603_PARAM_ASSIST_MAX_UM:
+        next.assist_max_um = value;
         break;
-    case OD2_M0603_PARAM_ASSIST_STOP_HOLD_MS:
+    case OD2_M0603_PARAM_ASSIST_MAX_SPEED_RPM:
         if (value < 0 || value > UINT16_MAX) {
             return false;
         }
-        next.assist_stop_hold_ms = (uint16_t)value;
+        next.assist_max_speed_rpm = (uint16_t)value;
         break;
     case OD2_M0603_PARAM_LIMIT_RELEASE_CURRENT:
         if (value < INT16_MIN || value > INT16_MAX) {

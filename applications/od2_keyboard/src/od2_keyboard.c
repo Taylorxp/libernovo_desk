@@ -177,7 +177,7 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
             return error;
         }
     case OD2_CMD_KEYBOARD_SPEED:
-        if (command->int_value < 1 || command->int_value > 210) {
+        if (command->int_value < 1 || command->int_value > (int32_t)OD2_KEYBOARD_MAX_SPEED_RPM) {
             return ESP_ERR_INVALID_ARG;
         }
         return s_driver->ops->set_speed_rpm != NULL

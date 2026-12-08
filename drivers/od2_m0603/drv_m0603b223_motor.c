@@ -39,8 +39,8 @@
 #define POSITION_SCALE               APP_TRAY_M0603B223_POSITION_TICKS_PER_REV
 #define DEFAULT_MAX_SPEED_RAW        400
 #define HARD_MAX_SPEED_RAW           2100
-/* 启动回退固定使用旧驱动的 10 rpm，避免高速撞向机械限位。 */
-#define HOMING_SPEED_RAW             100
+#define NORMAL_MAX_SPEED_RPM         210U
+#define HOMING_SPEED_RAW             400
 #define HOMING_TIMEOUT_MS            25000U
 #define HOMING_SETTLE_TOUT_MS        2000U
 #define HOMING_BRAKE_RETRY_MS        100U
@@ -48,11 +48,7 @@
 #define HOMING_SETTLE_RETRY_MAX      2U
 #define HOMING_LIMIT_DEBOUNCE_MS     50U
 #define M0603_STALL_FAULT_CODE       0x08U
-#define ASSIST_START_SPEED_RAW       10
-#define ASSIST_STOP_SPEED_RAW        3
 #define ASSIST_CONTROL_MS            20U
-#define ASSIST_POSITION_SAMPLES      11U
-#define ASSIST_POSITION_DECISION_MS  100U
 #define LIMIT_RELEASE_SETTLE_MS      400U
 #define SPEED_PI_SEGMENT_COUNT       8U
 #define SPEED_PI_SELECTOR_BASE       0x50U
@@ -115,14 +111,8 @@ typedef struct motor_assist {
     int16_t  current_raw;
     uint32_t last_motion_ms;
     uint32_t last_control_ms;
-    int64_t  position_history[ASSIST_POSITION_SAMPLES];
-    uint8_t  position_history_index;
-    uint8_t  position_history_count;
-    uint32_t last_position_sample_ms;
-    uint32_t last_position_decision_ms;
-    uint32_t last_position_log_ms;
-    int8_t   position_direction;
-    uint8_t  position_direction_count;
+    int16_t  logged_current_raw;
+    bool     overspeed_latched;
     bool     limit_release_active;
     uint32_t limit_release_started_ms;
     uint32_t limit_release_cooldown_until_ms;
@@ -210,7 +200,6 @@ static void begin_limit_settle(uint32_t now_ms);
 static bool retry_limit_settle(uint32_t now_ms);
 static bool speed_mode_ready(void);
 static void log_uart_frame(const char *direction, const uint8_t *frame);
-static void sample_assist_position(uint32_t now_ms);
 
 /** @brief 读取串口原始帧日志开关。 */
 static bool uart_log_enabled(void)
@@ -288,9 +277,12 @@ static bool enqueue_speed_pi_config(const m0603b223_speed_pi_config_t *request)
 /** @brief 更新待发送控制给定并合并同周期旧给定。 */
 static bool enqueue_control(int16_t setpoint, bool brake)
 {
-    const uint8_t secondary_type = motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_IQ_CURRENT
-                                       ? M0603B223_PROTO_FEEDBACK_BUS_CURRENT
-                                       : M0603B223_PROTO_FEEDBACK_IQ_CURRENT;
+    const uint8_t secondary_type =
+        motor_.control.desired_mode == MOTOR_LOOP_MODE_CURRENT
+            ? M0603B223_PROTO_FEEDBACK_POSITION
+            : (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_IQ_CURRENT
+                   ? M0603B223_PROTO_FEEDBACK_BUS_CURRENT
+                   : M0603B223_PROTO_FEEDBACK_IQ_CURRENT);
     const m0603b223_control_request_t request = {
         .motor_id = MOTOR_ID,
         .setpoint = setpoint,
@@ -364,13 +356,8 @@ static void reset_assist_tracking(void)
 {
     motor_.assist.active                 = false;
     motor_.assist.current_raw            = 0;
-    motor_.assist.position_history_index = 0U;
-    motor_.assist.position_history_count = 0U;
-    motor_.assist.last_position_sample_ms = 0U;
-    motor_.assist.last_position_decision_ms = 0U;
-    motor_.assist.last_position_log_ms = 0U;
-    motor_.assist.position_direction     = 0;
-    motor_.assist.position_direction_count = 0U;
+    motor_.assist.logged_current_raw     = 0;
+    motor_.assist.overspeed_latched      = false;
     motor_.assist.limit_release_active   = false;
     motor_.assist.limit_release_attempts = 0U;
     motor_.assist.limit_release_cooldown_until_ms = 0U;
@@ -1100,7 +1087,6 @@ static void accept_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t n
         }
         motor_.telemetry.origin_valid = motor_.position.origin_valid;
         motor_.telemetry.fault_code   = ignore_stall ? 0U : feedback->fault_code;
-        sample_assist_position(now_ms);
     } else if (feedback->command == M0603B223_PROTO_CMD_CONTROL) {
         motor_.telemetry.control_valid = true;
         motor_.telemetry.temperature_c = feedback->temperature_c;
@@ -1110,6 +1096,8 @@ static void accept_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t n
             motor_.telemetry.iq_current_raw = feedback->feedback_1_raw;
         } else if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_BUS_CURRENT) {
             motor_.telemetry.bus_current_raw = feedback->feedback_1_raw;
+        } else if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_POSITION) {
+            motor_.telemetry.control_position_raw = feedback->feedback_1_raw;
         }
         if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_SPEED) {
             motor_.telemetry.speed_raw = feedback->feedback_2_raw;
@@ -1117,6 +1105,8 @@ static void accept_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t n
             motor_.telemetry.iq_current_raw = feedback->feedback_2_raw;
         } else if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_BUS_CURRENT) {
             motor_.telemetry.bus_current_raw = feedback->feedback_2_raw;
+        } else if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_POSITION) {
+            motor_.telemetry.control_position_raw = feedback->feedback_2_raw;
         }
         const bool ignore_stall        = should_ignore_stall_fault(feedback->fault_code);
         if (feedback->fault_code != 0U && !ignore_stall) {
@@ -1241,84 +1231,6 @@ static int16_t desired_speed(uint32_t now_ms)
     return (int16_t)speed;
 }
 
-/** @brief 清空电流环位置窗口，避免旧位移触发新助力。 */
-static void reset_assist_position_history(void)
-{
-    motor_.assist.position_history_index   = 0U;
-    motor_.assist.position_history_count   = 0U;
-    motor_.assist.last_position_sample_ms   = 0U;
-    motor_.assist.last_position_decision_ms = 0U;
-    motor_.assist.last_position_log_ms      = 0U;
-    motor_.assist.position_direction       = 0;
-    motor_.assist.position_direction_count = 0U;
-}
-
-/** @brief 用位置窗口识别低速推拉方向并启动同方向助力。 */
-static void sample_assist_position(uint32_t now_ms)
-{
-    if (!current_mode_ready() || motor_.control.desired_mode != MOTOR_LOOP_MODE_CURRENT ||
-        motor_.motion.moving || motor_.motion.settling || motor_.homing.limit_stable_active ||
-        now_ms < motor_.assist.assist_suppress_until_ms ||
-        now_ms - motor_.assist.last_position_sample_ms < 10U) {
-        return;
-    }
-    motor_.assist.last_position_sample_ms = now_ms;
-    motor_.assist.position_history[motor_.assist.position_history_index] = motor_.position.raw_ticks;
-    motor_.assist.position_history_index =
-        (uint8_t)((motor_.assist.position_history_index + 1U) % ASSIST_POSITION_SAMPLES);
-    if (motor_.assist.position_history_count < ASSIST_POSITION_SAMPLES) {
-        ++motor_.assist.position_history_count;
-    }
-    if (motor_.assist.position_history_count < ASSIST_POSITION_SAMPLES ||
-        !elapsed(now_ms, motor_.assist.last_position_decision_ms + ASSIST_POSITION_DECISION_MS)) {
-        return;
-    }
-    motor_.assist.last_position_decision_ms = now_ms;
-    const int64_t oldest = motor_.assist.position_history[motor_.assist.position_history_index];
-    const int64_t newest =
-        motor_.assist.position_history[(motor_.assist.position_history_index + ASSIST_POSITION_SAMPLES - 1U) %
-                                       ASSIST_POSITION_SAMPLES];
-    const int64_t net_ticks = newest - oldest;
-    const int64_t net_magnitude = net_ticks < 0 ? -net_ticks : net_ticks;
-    if (net_magnitude >= 20LL && elapsed(now_ms, motor_.assist.last_position_log_ms + 500U)) {
-        motor_.assist.last_position_log_ms = now_ms;
-        APP_LOGI(TAG, "Assist position window: net_ticks=%ld active=%u direction=%d",
-                 (long)net_ticks, (unsigned int)motor_.assist.active,
-                 motor_.assist.position_direction);
-    }
-    if (motor_.assist.active) {
-        if (net_ticks <= -(int64_t)motor_.config.assist_start_ticks) {
-            motor_.assist.position_direction = -1;
-        } else if (net_ticks >= (int64_t)motor_.config.assist_start_ticks) {
-            motor_.assist.position_direction = 1;
-        }
-        if (net_magnitude >= (int64_t)motor_.config.assist_stop_ticks) {
-            motor_.assist.last_motion_ms = now_ms;
-        }
-        return;
-    }
-    if (net_ticks <= -(int64_t)motor_.config.assist_start_ticks ||
-        net_ticks >= (int64_t)motor_.config.assist_start_ticks) {
-        const int8_t direction = net_ticks < 0 ? -1 : 1;
-        if (motor_.assist.position_direction == direction) {
-            ++motor_.assist.position_direction_count;
-        } else {
-            motor_.assist.position_direction       = direction;
-            motor_.assist.position_direction_count = 1U;
-        }
-        if (motor_.assist.position_direction_count >= 2U) {
-            motor_.assist.active         = true;
-            motor_.assist.last_motion_ms = now_ms;
-            APP_LOGI(TAG, "Assist activated: net_ticks=%ld raw_ticks=%lld direction=%d",
-                     (long)net_ticks, (long long)motor_.position.raw_ticks,
-                     motor_.assist.position_direction);
-        }
-    } else {
-        motor_.assist.position_direction       = 0;
-        motor_.assist.position_direction_count = 0U;
-    }
-}
-
 /** @brief 在回零限位处输出短时向外电流，帮助机构释放限位。 */
 static int16_t process_limit_release(uint32_t now_ms)
 {
@@ -1346,7 +1258,7 @@ static int16_t process_limit_release(uint32_t now_ms)
     return 0;
 }
 
-/** @brief 根据位置窗口方向和限位释放状态维护电流助力。 */
+/** @brief 根据速度方向和位置安全范围维护电流助力。 */
 static void process_current_assist(uint32_t now_ms)
 {
     int16_t output_current = 0;
@@ -1355,43 +1267,42 @@ static void process_current_assist(uint32_t now_ms)
         reset_assist_tracking();
     } else if (motor_.homing.limit_stable_active) {
         motor_.assist.active = false;
-        reset_assist_position_history();
         output_current = process_limit_release(now_ms);
     } else {
         if (motor_.assist.limit_release_active || motor_.assist.limit_release_attempts > 0U) {
             motor_.assist.limit_release_active      = false;
             motor_.assist.limit_release_attempts    = 0U;
             motor_.assist.assist_suppress_until_ms  = now_ms + LIMIT_RELEASE_SETTLE_MS;
-            reset_assist_position_history();
             APP_LOGI(TAG, "Limit released; assist resumes after settle_ms=%u",
                      LIMIT_RELEASE_SETTLE_MS);
         }
-        const int32_t speed_magnitude =
-            motor_.telemetry.speed_raw < 0 ? -(int32_t)motor_.telemetry.speed_raw : motor_.telemetry.speed_raw;
-        if (!motor_.assist.active && speed_magnitude >= ASSIST_START_SPEED_RAW) {
-            motor_.assist.active               = true;
-            motor_.assist.position_direction   = motor_.telemetry.speed_raw < 0 ? -1 : 1;
-            motor_.assist.last_motion_ms        = now_ms;
-            APP_LOGI(TAG, "Assist activated by speed: speed_raw=%d", motor_.telemetry.speed_raw);
+        const int16_t speed_raw = motor_.telemetry.speed_raw;
+        const int32_t speed_magnitude = speed_raw < 0 ? -(int32_t)speed_raw : speed_raw;
+        const int32_t max_speed_raw = (int32_t)motor_.config.assist_max_speed_rpm * 10;
+        if (speed_magnitude > max_speed_raw) {
+            motor_.assist.overspeed_latched = true;
+        } else {
+            motor_.assist.overspeed_latched = false;
         }
-        if (motor_.assist.active && speed_magnitude >= ASSIST_STOP_SPEED_RAW) {
-            motor_.assist.last_motion_ms = now_ms;
-        }
-        if (motor_.assist.active &&
-            elapsed(now_ms, motor_.assist.last_motion_ms + motor_.config.assist_stop_hold_ms)) {
-            motor_.assist.active = false;
-            reset_assist_position_history();
-            APP_LOGI(TAG, "Assist released: speed_raw=%d", motor_.telemetry.speed_raw);
-        }
-        if (motor_.assist.active && now_ms >= motor_.assist.assist_suppress_until_ms) {
-            output_current = motor_.assist.position_direction < 0
-                                 ? -(int16_t)motor_.config.assist_current_raw
-                                 : (int16_t)motor_.config.assist_current_raw;
+        const bool position_allowed =
+            motor_.telemetry.position_um >= motor_.config.assist_min_um &&
+            motor_.telemetry.position_um <= motor_.config.assist_max_um;
+        if (now_ms >= motor_.assist.assist_suppress_until_ms && position_allowed &&
+            !motor_.assist.overspeed_latched && speed_raw != 0) {
+            output_current = speed_raw < 0 ? -(int16_t)motor_.config.assist_current_raw
+                                           : (int16_t)motor_.config.assist_current_raw;
         }
     }
+    motor_.assist.active = output_current != 0;
     motor_.assist.current_raw           = output_current;
     motor_.telemetry.assist_active      = motor_.assist.active || motor_.assist.limit_release_active;
     motor_.telemetry.assist_current_raw = output_current;
+    if (output_current != motor_.assist.logged_current_raw) {
+        motor_.assist.logged_current_raw = output_current;
+        APP_LOGI(TAG, "Assist current: speed_raw=%d position_raw=%d position_um=%ld iq=%d",
+                 motor_.telemetry.speed_raw, motor_.telemetry.control_position_raw,
+                 (long)motor_.telemetry.position_um, output_current);
+    }
     if (elapsed(now_ms, motor_.assist.last_control_ms + ASSIST_CONTROL_MS) &&
         enqueue_control(output_current, false)) {
         motor_.assist.last_control_ms = now_ms;
@@ -1694,8 +1605,7 @@ bool drv_m0603b223_motor_set_target(int32_t target_um)
 
 bool drv_m0603b223_motor_set_speed_limit_rpm(uint16_t speed_rpm)
 {
-    const uint16_t hard_max_speed_rpm = HARD_MAX_SPEED_RAW / 10U;
-    if (!motor_.initialized || speed_rpm == 0U || speed_rpm > hard_max_speed_rpm) {
+    if (!motor_.initialized || speed_rpm == 0U || speed_rpm > NORMAL_MAX_SPEED_RPM) {
         return false;
     }
     motor_.motion.max_speed_raw       = (int16_t)(speed_rpm * 10U);
