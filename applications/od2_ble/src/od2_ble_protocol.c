@@ -431,7 +431,12 @@ static void send_state(void)
     (void)cJSON_AddNumberToObject(root, "desk_height_mm", desk.height_mm);
     (void)cJSON_AddBoolToObject(root, "desk_moving", desk.moving);
     (void)cJSON_AddStringToObject(root, "desk_motion", desk_motion_text(&desk));
-    (void)cJSON_AddNumberToObject(root, "desk_target_height_mm", desk.target_mm);
+    /* 未建立目标时使用 null，区分无目标与非法高度值。 */
+    if (desk.target_valid) {
+        (void)cJSON_AddNumberToObject(root, "desk_target_height_mm", desk.target_mm);
+    } else {
+        (void)cJSON_AddNullToObject(root, "desk_target_height_mm");
+    }
     (void)cJSON_AddStringToObject(root, "desk_error",
                                   desk.error_valid && desk.error_code != 0U ? "desk fault" : "none");
     (void)cJSON_AddNumberToObject(root, "desk_error_code", desk.error_code);

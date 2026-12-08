@@ -153,6 +153,8 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
             return ESP_FAIL;
         }
         next.target_mm = command->int_value;
+        /* 仅成功受理的绝对定高命令产生有效目标。 */
+        next.target_valid = true;
         next.moving = true;
         snapshot_store(&next);
         s_state = DESK_APP_MOVE_TO_HEIGHT;

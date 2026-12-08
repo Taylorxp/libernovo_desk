@@ -27,11 +27,20 @@ typedef enum link_command_type {
     LINK_COMMAND_HOME,
     LINK_COMMAND_STOP,
     LINK_COMMAND_EMERGENCY_STOP,
+    LINK_COMMAND_SPEED_PI_SET,
+    LINK_COMMAND_SPEED_PI_RESET,
+    LINK_COMMAND_CONFIG_SET,
+    LINK_COMMAND_CONFIG_RESET,
+    LINK_COMMAND_CONFIG_SAVE,
 } link_command_type_t;
 
 typedef struct link_command {
     link_command_type_t type;
     float value;
+    uint32_t unsigned_value;
+    int32_t signed_value;
+    uint8_t index;
+    bool flag;
 } link_command_t;
 
 static const char *TAG = "m0603_link";
@@ -42,6 +51,7 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static link_command_t s_pending_command;
 static link_command_t s_urgent_command;
 static od2_m0603_snapshot_t s_snapshot;
+static od2_m0603_config_t s_config_snapshot;
 static bool s_started;
 static float s_last_command_target_mm;
 static float s_stall_reference_mm;
@@ -52,9 +62,11 @@ static bool s_stall_tracking;
 static void update_snapshot(void)
 {
     drv_m0603b223_telemetry_t telemetry = { 0 };
+    od2_m0603_config_t config = { 0 };
     if (!drv_m0603b223_motor_get_telemetry(&telemetry)) {
         return;
     }
+    (void)drv_m0603b223_motor_get_config(&config);
     od2_m0603_snapshot_t snapshot = {
         .online = telemetry.online,
         .origin_valid = telemetry.origin_valid,
@@ -79,6 +91,7 @@ static void update_snapshot(void)
         snapshot.fault = false;
     }
     s_snapshot = snapshot;
+    s_config_snapshot = config;
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -86,13 +99,15 @@ static void update_snapshot(void)
 static void update_outward_stall(uint32_t now_ms)
 {
     od2_m0603_snapshot_t snapshot;
+    od2_m0603_config_t config;
     portENTER_CRITICAL(&s_lock);
     snapshot = s_snapshot;
+    config = s_config_snapshot;
     portEXIT_CRITICAL(&s_lock);
     const bool motor_stall = (snapshot.fault_code & 0x08U) != 0U;
     const bool outward = (snapshot.moving || motor_stall) &&
                          snapshot.target_mm > snapshot.position_mm + 0.5F;
-    const bool high_current = snapshot.current_ma >= OD2_TRAY_OUTWARD_STALL_CURRENT_MA;
+    const bool high_current = snapshot.current_ma >= config.outward_stall_current_ma;
     if (!outward || (!high_current && !motor_stall)) {
         s_stall_tracking = false;
         return;
@@ -104,9 +119,9 @@ static void update_outward_stall(uint32_t now_ms)
         return;
     }
     const bool position_stable = fabsf(snapshot.position_mm - s_stall_reference_mm) <=
-                                 OD2_TRAY_OUTWARD_STALL_POSITION_MM;
+                                 (float)config.outward_stall_position_um / 1000.0F;
     if (!motor_stall && (!position_stable ||
-                         now_ms - s_stall_started_ms < OD2_TRAY_OUTWARD_STALL_CONFIRM_MS)) {
+                         now_ms - s_stall_started_ms < config.outward_stall_confirm_ms)) {
         return;
     }
     (void)drv_m0603b223_motor_stop();
@@ -162,6 +177,32 @@ static void execute_command(const link_command_t *command)
         break;
     case LINK_COMMAND_EMERGENCY_STOP:
         (void)drv_m0603b223_motor_stop();
+        break;
+    case LINK_COMMAND_SPEED_PI_SET:
+        if (!drv_m0603b223_motor_set_speed_pi(command->index, command->flag, command->unsigned_value)) {
+            APP_LOGW(TAG, "Speed PI write rejected");
+        }
+        break;
+    case LINK_COMMAND_SPEED_PI_RESET:
+        if (!drv_m0603b223_motor_reset_speed_pi()) {
+            APP_LOGW(TAG, "Speed PI reset rejected");
+        }
+        break;
+    case LINK_COMMAND_CONFIG_SET:
+        if (!drv_m0603b223_motor_set_config_param((od2_m0603_config_param_t)command->index,
+                                                 command->signed_value)) {
+            APP_LOGW(TAG, "Motor config set rejected: param=%u", (unsigned int)command->index);
+        }
+        break;
+    case LINK_COMMAND_CONFIG_RESET:
+        if (!drv_m0603b223_motor_reset_config()) {
+            APP_LOGW(TAG, "Motor config reset rejected");
+        }
+        break;
+    case LINK_COMMAND_CONFIG_SAVE:
+        if (!drv_m0603b223_motor_save_config()) {
+            APP_LOGW(TAG, "Motor config save rejected");
+        }
         break;
     default:
         break;
@@ -284,6 +325,66 @@ bool od2_m0603_link_get_snapshot(od2_m0603_snapshot_t *snapshot)
     }
     portENTER_CRITICAL(&s_lock);
     *snapshot = s_snapshot;
+    portEXIT_CRITICAL(&s_lock);
+    return true;
+}
+
+bool od2_m0603_link_set_uart_log_enabled(bool enabled)
+{
+    return drv_m0603b223_motor_set_uart_log_enabled(enabled);
+}
+
+bool od2_m0603_link_get_uart_log_enabled(void)
+{
+    return drv_m0603b223_motor_get_uart_log_enabled();
+}
+
+esp_err_t od2_m0603_link_set_speed_pi(uint8_t segment, bool integral, uint32_t value)
+{
+    const link_command_t command = {
+        .type = LINK_COMMAND_SPEED_PI_SET,
+        .unsigned_value = value,
+        .index = segment,
+        .flag = integral,
+    };
+    return submit_command(&command, false);
+}
+
+esp_err_t od2_m0603_link_reset_speed_pi(void)
+{
+    const link_command_t command = { .type = LINK_COMMAND_SPEED_PI_RESET };
+    return submit_command(&command, false);
+}
+
+esp_err_t od2_m0603_link_set_config_param(od2_m0603_config_param_t param, int32_t value)
+{
+    const link_command_t command = {
+        .type = LINK_COMMAND_CONFIG_SET,
+        .signed_value = value,
+        .index = (uint8_t)param,
+    };
+    return submit_command(&command, false);
+}
+
+esp_err_t od2_m0603_link_reset_config(void)
+{
+    const link_command_t command = { .type = LINK_COMMAND_CONFIG_RESET };
+    return submit_command(&command, false);
+}
+
+esp_err_t od2_m0603_link_save_config(void)
+{
+    const link_command_t command = { .type = LINK_COMMAND_CONFIG_SAVE };
+    return submit_command(&command, false);
+}
+
+bool od2_m0603_link_get_config(od2_m0603_config_t *config)
+{
+    if (config == NULL || !s_started) {
+        return false;
+    }
+    portENTER_CRITICAL(&s_lock);
+    *config = s_config_snapshot;
     portEXIT_CRITICAL(&s_lock);
     return true;
 }

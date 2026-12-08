@@ -18,6 +18,10 @@ BLE 协议和 Mesh 分别持有自己的 `sys_notify_message_t` 静态队列，�
 
 控制命令采用双阶段结果：先返回 BLE 外层请求是否受理，后续运动阻挡、故障、超时或替代通过 `DeviceEvent` 上报，并在 `related_request_id` 中优先携带 adapter Action 编号。
 
-LegacyObject 状态补齐 `desk_motion`、目标高度、故障、运动文字、档位数组和 `gear_action`。`keyboard_motion: query` 直接回执并触发一帧状态。分片大小按实际 ATT MTU 动态计算，最小 MTU 为 160。
+LegacyObject 状态补齐 `desk_motion`、目标高度、故障、运动文字、档位数组和 `gear_action`；
+尚未收到显式定高目标时，`desk_target_height_mm` 上报为 `null`。
+`keyboard_motion: query` 直接回执并触发一帧状态。分片大小按实际 ATT MTU 动态计算，最小 MTU 为 160。
+
+Windows 删除配对不会通知设备；同一对端再次配对时，固件会删除冲突的旧 bond 并在当前连接上继续配对，且拒绝密钥长度、Secure Connections 或认证等级降级。
 
 协议任务使用 8192 字节静态栈。周期状态仅在连接且已订阅时生成，避免无连接时重复构造 JSON。

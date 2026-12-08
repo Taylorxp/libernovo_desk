@@ -195,8 +195,9 @@ static void handle_status_command(char *line)
     (void)od2_control_snapshot(&control);
     (void)od2_supervisor_snapshot(&system);
     (void)sys_notify_get_statistics(&notify);
-    printf("desk: online=%u moving=%u height=%ldmm target=%ldmm err=0x%02x\r\n",
-           desk.online, desk.moving, (long)desk.height_mm, (long)desk.target_mm, desk.error_code);
+    printf("desk: online=%u moving=%u height=%ldmm target_valid=%u target=%ldmm err=0x%02x\r\n",
+           desk.online, desk.moving, (long)desk.height_mm, desk.target_valid, (long)desk.target_mm,
+           desk.error_code);
     printf("keyboard: online=%u moving=%u origin=%u limit=%u outer_limit=%u "
            "position=%.1fmm target=%.1fmm current=%umA fault=0x%02x\r\n",
            keyboard.online, keyboard.moving, keyboard.origin_valid, keyboard.limit_active,

@@ -4,122 +4,177 @@
  */
 #include "od2_gn1650.h"
 
+#include <string.h>
+
 #include "driver/gpio.h"
+#include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #include "od2_board.h"
 
 enum {
-    GN1650_COMMAND_SYSTEM = 0x48,
-    GN1650_COMMAND_KEY = 0x49,
-    GN1650_ADDRESS_DIGIT1 = 0x68,
-    GN1650_ADDRESS_DIGIT2 = 0x6A,
-    GN1650_ADDRESS_DIGIT3 = 0x6C,
-    GN1650_DISPLAY_OFF = 0x00,
-    GN1650_DISPLAY_ON_LEVEL7 = 0x71,
-    GN1650_POWER_ON_WAIT_US = 10000,
+    GN1650_SYSTEM_COMMAND = 0x48U,
+    GN1650_READ_KEY_COMMAND = 0x49U,
+    GN1650_DISPLAY_OFF = 0x00U,
+    GN1650_DISPLAY_ON = 0x11U,
+    GN1650_RESET_DELAY_MS = 60U,
+    GN1650_SETUP_DELAY_US = 5U,
+    GN1650_PHASE_DELAY_US = 10U,
+    GN1650_DIGIT_COUNT = 4U,
 };
 
+static const char *TAG = "gn1650";
 static bool s_started;
-
-/* 时钟高电平期间 DIO 保持，低电平期间准备下一位。 */
-static void clock_pulse(void)
-{
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    esp_rom_delay_us(2U);
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-    esp_rom_delay_us(2U);
-}
+static bool s_display_valid;
+static char s_display_text[3];
+static uint32_t s_read_failure_count;
+static uint32_t s_unknown_key_count;
 
 /* 产生两线协议起始条件。 */
 static void bus_start(void)
 {
     (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
+    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
     (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    esp_rom_delay_us(2U);
+    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
     (void)gpio_set_level(OD2_HAND_DIO_GPIO, 0);
-    esp_rom_delay_us(2U);
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
+    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
 }
 
-/* 产生两线协议停止条件。 */
+/* 产生两线协议停止条件并释放数据线。 */
 static void bus_stop(void)
 {
     (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
+    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
     (void)gpio_set_level(OD2_HAND_DIO_GPIO, 0);
-    esp_rom_delay_us(2U);
+    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
     (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    esp_rom_delay_us(2U);
+    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
     (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
-    esp_rom_delay_us(2U);
+    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
 }
 
-/* 主机在 CLK 低电平期间准备数据，并在第 9 个时钟检查低有效 ACK。 */
+/* 主机在时钟低电平期间准备数据，并在第 9 个时钟检查低有效 ACK。 */
 static bool write_byte(uint8_t value)
 {
     for (uint8_t bit = 0U; bit < 8U; ++bit) {
-        (void)gpio_set_level(OD2_HAND_DIO_GPIO, (value & 0x80U) != 0U ? 1 : 0);
-        value <<= 1U;
-        clock_pulse();
+        const bool high = (value & (0x80U >> bit)) != 0U;
+        (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
+        esp_rom_delay_us(GN1650_SETUP_DELAY_US);
+        (void)gpio_set_level(OD2_HAND_DIO_GPIO, high ? 1 : 0);
+        esp_rom_delay_us(GN1650_SETUP_DELAY_US);
+        (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
+        esp_rom_delay_us(GN1650_PHASE_DELAY_US);
     }
+    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
+    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
     (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
-    esp_rom_delay_us(2U);
+    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
     (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    esp_rom_delay_us(2U);
+    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
     const bool acknowledged = gpio_get_level(OD2_HAND_DIO_GPIO) == 0;
     (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-    esp_rom_delay_us(2U);
+    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
     return acknowledged;
 }
 
-/* 主机从 GN1650 读取一个字节，最后一个字节发送 NACK。 */
-static uint8_t read_byte(bool acknowledge)
+/* 主机从 GN1650 读取一个字节，最后发送 NACK。 */
+static uint8_t read_byte(void)
 {
     uint8_t value = 0U;
     (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
+    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
     for (uint8_t bit = 0U; bit < 8U; ++bit) {
         (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-        esp_rom_delay_us(2U);
+        esp_rom_delay_us(GN1650_PHASE_DELAY_US);
         value = (uint8_t)((value << 1U) | (gpio_get_level(OD2_HAND_DIO_GPIO) != 0 ? 1U : 0U));
         (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-        esp_rom_delay_us(2U);
+        esp_rom_delay_us(GN1650_PHASE_DELAY_US);
     }
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, acknowledge ? 0 : 1);
-    esp_rom_delay_us(2U);
     (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    esp_rom_delay_us(2U);
+    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
     (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-    esp_rom_delay_us(2U);
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
+    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
     return value;
 }
 
-/* 写入地址、命令和数据组成的发送帧，任一 ACK 失败即结束本次事务。 */
-static bool write_frame(const uint8_t *bytes, size_t size)
+/* 写入一条已由 GN1650 应答的两字节命令。 */
+static bool write_command(uint8_t command, uint8_t value)
 {
-    if (bytes == NULL || size == 0U) {
-        return false;
-    }
     bus_start();
-    bool acknowledged = true;
-    for (size_t index = 0U; index < size; ++index) {
-        acknowledged = write_byte(bytes[index]) && acknowledged;
-    }
+    const bool acknowledged = write_byte(command) && write_byte(value);
     bus_stop();
     return acknowledged;
 }
 
-/* 写入一条 8 位显示寄存器地址和段码。 */
-static bool write_display_register(uint8_t address, uint8_t segment)
+/* 返回指定位的显示 RAM 地址。 */
+static uint8_t digit_command(uint8_t index)
 {
-    const uint8_t bytes[] = { address, segment };
-    return write_frame(bytes, sizeof(bytes));
+    return (uint8_t)(0x68U + 2U * index);
 }
 
-/* 写入系统命令和第二个命令字节，符合 GN1650 的 16 位指令格式。 */
-static bool write_system_command(uint8_t command)
+/* 按旧工程时序初始化总线、清四位 RAM 并打开显示。 */
+esp_err_t od2_gn1650_start(void)
 {
-    const uint8_t bytes[] = { GN1650_COMMAND_SYSTEM, command };
-    return write_frame(bytes, sizeof(bytes));
+    if (s_started) {
+        return ESP_OK;
+    }
+    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
+    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
+    const gpio_config_t dio_config = {
+        .pin_bit_mask = 1ULL << OD2_HAND_DIO_GPIO,
+        .mode = GPIO_MODE_INPUT_OUTPUT_OD,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    const gpio_config_t clk_config = {
+        .pin_bit_mask = 1ULL << OD2_HAND_CLK_GPIO,
+        .mode = GPIO_MODE_OUTPUT_OD,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    if (gpio_config(&dio_config) != ESP_OK || gpio_config(&clk_config) != ESP_OK) {
+        ESP_LOGE(TAG, "GPIO initialization failed");
+        (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
+        (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
+        return ESP_FAIL;
+    }
+    vTaskDelay(pdMS_TO_TICKS(GN1650_RESET_DELAY_MS) + 1U);
+    bool initialized = write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_OFF);
+    for (uint8_t index = 0U; initialized && index < GN1650_DIGIT_COUNT; ++index) {
+        initialized = write_command(digit_command(index), 0U);
+    }
+    initialized = initialized && write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_ON);
+    if (!initialized) {
+        ESP_LOGE(TAG, "Display initialization failed");
+        (void)write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_OFF);
+        (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
+        (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
+        return ESP_FAIL;
+    }
+    s_started = true;
+    s_display_valid = true;
+    memcpy(s_display_text, "   ", sizeof(s_display_text));
+    s_read_failure_count = 0U;
+    s_unknown_key_count = 0U;
+    ESP_LOGI(TAG, "Keypad initialized");
+    return ESP_OK;
+}
+
+/* 关闭显示并释放两线 GPIO。 */
+void od2_gn1650_stop(void)
+{
+    if (s_started) {
+        (void)write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_OFF);
+    }
+    s_started = false;
+    s_display_valid = false;
+    (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
+    (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
 }
 
 /* 把字符转换为共阴数码管段码。 */
@@ -153,81 +208,65 @@ static uint8_t segment_for(char value)
     }
 }
 
-esp_err_t od2_gn1650_start(void)
-{
-    if (s_started) {
-        return ESP_OK;
-    }
-    const gpio_config_t config = {
-        .pin_bit_mask = (1ULL << OD2_HAND_CLK_GPIO) | (1ULL << OD2_HAND_DIO_GPIO),
-        .mode = GPIO_MODE_INPUT_OUTPUT_OD,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    if (gpio_config(&config) != ESP_OK) {
-        return ESP_FAIL;
-    }
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
-    esp_rom_delay_us(GN1650_POWER_ON_WAIT_US);
-    if (!write_display_register(GN1650_ADDRESS_DIGIT1, 0U) ||
-        !write_display_register(GN1650_ADDRESS_DIGIT2, 0U) ||
-        !write_display_register(GN1650_ADDRESS_DIGIT3, 0U) ||
-        !write_system_command(GN1650_DISPLAY_ON_LEVEL7)) {
-        return ESP_FAIL;
-    }
-    s_started = true;
-    return ESP_OK;
-}
-
-void od2_gn1650_stop(void)
-{
-    if (s_started) {
-        (void)write_system_command(GN1650_DISPLAY_OFF);
-    }
-    s_started = false;
-}
-
+/* 写入三位显示和固定为零的第四位 RAM。 */
 esp_err_t od2_gn1650_display_text(const char text[3])
 {
     if (!s_started || text == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    return write_display_register(GN1650_ADDRESS_DIGIT1, segment_for(text[0])) &&
-                   write_display_register(GN1650_ADDRESS_DIGIT2, segment_for(text[1])) &&
-                   write_display_register(GN1650_ADDRESS_DIGIT3, segment_for(text[2]))
-               ? ESP_OK
-               : ESP_FAIL;
+    if (s_display_valid && memcmp(s_display_text, text, sizeof(s_display_text)) == 0) {
+        return ESP_OK;
+    }
+    s_display_valid = false;
+    bool written = write_command(digit_command(0U), segment_for(text[0])) &&
+                   write_command(digit_command(1U), segment_for(text[1])) &&
+                   write_command(digit_command(2U), segment_for(text[2])) &&
+                   write_command(digit_command(3U), 0U);
+    written = written && write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_ON);
+    if (written) {
+        memcpy(s_display_text, text, sizeof(s_display_text));
+        s_display_valid = true;
+    }
+    return written ? ESP_OK : ESP_FAIL;
 }
 
+/* 读取六键原始码并转换为当前手控器语义；bit6=0 表示全部释放。 */
 esp_err_t od2_gn1650_read_keys(uint8_t *pressed_mask)
 {
     if (!s_started || pressed_mask == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+    *pressed_mask = 0U;
     bus_start();
-    const bool command_acknowledged = write_byte(GN1650_COMMAND_KEY);
-    const uint8_t key_data = read_byte(false);
+    const bool acknowledged = write_byte(GN1650_READ_KEY_COMMAND);
+    const uint8_t key_data = read_byte();
     bus_stop();
-    if (!command_acknowledged) {
+    if (!acknowledged) {
+        ++s_read_failure_count;
+        if (s_read_failure_count == 1U || s_read_failure_count % 100U == 0U) {
+            ESP_LOGW(TAG, "Key read failed: count=%lu", (unsigned long)s_read_failure_count);
+        }
         return ESP_FAIL;
     }
+    if ((key_data & 0x40U) == 0U) {
+        return ESP_OK;
+    }
     switch (key_data) {
-    case 0x44U: *pressed_mask = OD2_HAND_KEY_SW1; break;
-    case 0x45U: *pressed_mask = OD2_HAND_KEY_SW1; break;
-    case 0x4CU: *pressed_mask = OD2_HAND_KEY_SW3; break;
-    case 0x4DU: *pressed_mask = OD2_HAND_KEY_SW3; break;
-    case 0x54U: *pressed_mask = OD2_HAND_KEY_SW5; break;
-    case 0x55U: *pressed_mask = OD2_HAND_KEY_SW5; break;
-    case 0x5CU: *pressed_mask = OD2_HAND_KEY_SW2; break;
-    case 0x5DU: *pressed_mask = OD2_HAND_KEY_SW2; break;
-    case 0x64U: *pressed_mask = OD2_HAND_KEY_SW4; break;
-    case 0x65U: *pressed_mask = OD2_HAND_KEY_SW4; break;
-    case 0x6CU: *pressed_mask = OD2_HAND_KEY_SW6; break;
-    case 0x6DU: *pressed_mask = OD2_HAND_KEY_SW6; break;
-    case 0x2EU: *pressed_mask = OD2_HAND_KEY_NONE; break;
-    default: *pressed_mask = OD2_HAND_KEY_NONE; break;
+    case 0x47U: *pressed_mask = OD2_HAND_KEY_SW1; break;
+    case 0x4FU: *pressed_mask = OD2_HAND_KEY_SW2; break;
+    case 0x67U: *pressed_mask = OD2_HAND_KEY_SW3; break;
+    case 0x5FU: *pressed_mask = OD2_HAND_KEY_SW4; break;
+    case 0x57U: *pressed_mask = OD2_HAND_KEY_SW5; break;
+    case 0x6FU: *pressed_mask = OD2_HAND_KEY_SW6; break;
+    case 0x7FU: *pressed_mask = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW2; break;
+    default:
+        ++s_unknown_key_count;
+        if (s_unknown_key_count == 1U || s_unknown_key_count % 100U == 0U) {
+            ESP_LOGW(
+                TAG, "Unknown key code: raw=0x%02X count=%lu", (unsigned)key_data,
+                (unsigned long)s_unknown_key_count);
+        }
+        return ESP_ERR_INVALID_RESPONSE;
     }
     return ESP_OK;
 }

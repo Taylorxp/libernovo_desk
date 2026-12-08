@@ -13,11 +13,13 @@
 enum {
     FOLLOW_SAFE_DISTANCE_MM = 20,
     FOLLOW_FAR_TRIGGER_MM = 100,
+    FOLLOW_FAR_CLEAR_MM = 90,
     FOLLOW_NEAR_STOP_MM = 8,
     FOLLOW_STABLE_MS = 1000U,
     FOLLOW_DESK_STABLE_MS = 500U,
     FOLLOW_SAMPLE_MAX_AGE_MS = 1000U,
     FOLLOW_DEADBAND_MM = 4,
+    FOLLOW_REACQUIRE_MIN_MM = FOLLOW_SAFE_DISTANCE_MM + FOLLOW_DEADBAND_MM,
 };
 
 static const char *TAG = "od2_follow";
@@ -31,6 +33,7 @@ static size_t s_tof_count;
 static uint32_t s_last_desk_move_ms;
 static uint32_t s_far_started_ms;
 static float s_last_target_mm;
+static bool s_target_present;
 
 /* 判断 TOF 槽样本是否仍可用于自动运动。 */
 static bool slot_sample_is_fresh(const od2_tof_slot_t *slot, uint32_t now_ms)
@@ -108,6 +111,7 @@ esp_err_t od2_follow_service_start(void)
     s_tof_count = 0U;
     s_state = OD2_FOLLOW_DISABLED;
     s_last_target_mm = 1.0F;
+    s_target_present = false;
     s_started = true;
     return ESP_OK;
 }
@@ -129,10 +133,15 @@ esp_err_t od2_follow_service_set_enabled(bool follow_enabled, bool coordination_
     if (!follow_enabled) {
         (void)od2_keyboard_stop_motion();
     }
+    const bool settings_changed =
+        follow_enabled != s_follow_enabled || coordination_enabled != s_coordination_enabled;
     s_follow_enabled = follow_enabled;
     s_coordination_enabled = coordination_enabled;
     s_state = (follow_enabled || coordination_enabled) ? OD2_FOLLOW_PRECHECK : OD2_FOLLOW_DISABLED;
     s_far_started_ms = 0U;
+    if (!follow_enabled || settings_changed) {
+        s_target_present = false;
+    }
     return ESP_OK;
 }
 
@@ -159,13 +168,15 @@ void od2_follow_service_update(const od2_desk_snapshot_t *desk,
     s_last_target_mm = keyboard->position_mm >= 0.0F ? keyboard->position_mm : s_last_target_mm;
     if (!keyboard->origin_valid || keyboard->fault || keyboard->outer_limit_reached) {
         s_state = keyboard->outer_limit_reached ? OD2_FOLLOW_STOPPING : OD2_FOLLOW_FAULT;
-    (void)od2_keyboard_stop_motion();
+        s_target_present = false;
+        (void)od2_keyboard_stop_motion();
         return;
     }
     if (any_too_close(now_ms)) {
         s_state = OD2_FOLLOW_STOPPING;
         (void)od2_keyboard_emergency_stop();
         s_far_started_ms = 0U;
+        s_target_present = false;
         return;
     }
     if (desk->moving || !desk->height_valid) {
@@ -202,14 +213,29 @@ void od2_follow_service_update(const od2_desk_snapshot_t *desk,
     }
     float distance_mm = 0.0F;
     if (!follow_distance_valid(&distance_mm, now_ms)) {
+        s_target_present = false;
         s_state = OD2_FOLLOW_PRECHECK;
         (void)od2_keyboard_stop_motion();
         return;
+    }
+    const bool target_reacquired = !s_target_present;
+    s_target_present = true;
+    if (target_reacquired) {
+        s_far_started_ms = 0U;
+        APP_LOGI(TAG, "Follow target acquired distance=%.1f mm", distance_mm);
     }
     if (distance_mm < FOLLOW_SAFE_DISTANCE_MM - FOLLOW_DEADBAND_MM) {
         s_state = OD2_FOLLOW_RETRACTING;
         move_toward(-s_follow_step_mm);
         return;
+    }
+    if (target_reacquired && distance_mm > FOLLOW_REACQUIRE_MIN_MM) {
+        s_state = OD2_FOLLOW_EXTENDING;
+        move_toward(s_follow_step_mm);
+        return;
+    }
+    if (s_far_started_ms != 0U && distance_mm < FOLLOW_FAR_CLEAR_MM) {
+        s_far_started_ms = 0U;
     }
     if (distance_mm > FOLLOW_FAR_TRIGGER_MM) {
         if (s_far_started_ms == 0U) {
@@ -222,7 +248,6 @@ void od2_follow_service_update(const od2_desk_snapshot_t *desk,
         }
         return;
     }
-    s_far_started_ms = 0U;
     s_state = OD2_FOLLOW_ACTIVE;
 }
 

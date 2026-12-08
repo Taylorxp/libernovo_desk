@@ -212,6 +212,35 @@ static int start_advertising(void)
     return result;
 }
 
+/** @brief 清除与当前连接冲突的旧 bond，并决定是否继续新的配对流程。 */
+static int handle_repeat_pairing(const struct ble_gap_repeat_pairing *pairing)
+{
+    struct ble_gap_conn_desc connection;
+    const char *reason = "accepted";
+    int action = BLE_GAP_REPEAT_PAIRING_RETRY;
+    int status = 0;
+    if (pairing == NULL || !pairing->new_bonding) {
+        action = BLE_GAP_REPEAT_PAIRING_IGNORE;
+        reason = "new_bonding_disabled";
+    } else if (pairing->new_key_size < pairing->cur_key_size || (pairing->cur_sc && !pairing->new_sc) ||
+               (pairing->cur_authenticated && !pairing->new_authenticated)) {
+        action = BLE_GAP_REPEAT_PAIRING_IGNORE;
+        reason = "security_downgrade";
+    } else {
+        status = ble_gap_conn_find(pairing->conn_handle, &connection);
+        if (status == 0) {
+            status = ble_store_util_delete_peer(&connection.peer_id_addr);
+        }
+        if (status != 0) {
+            action = BLE_GAP_REPEAT_PAIRING_IGNORE;
+            reason = "bond_delete_failed";
+        }
+    }
+    ESP_LOGI(TAG, "BLE repeat pairing conn=%u action=%d status=%d reason=%s",
+             (unsigned)(pairing != NULL ? pairing->conn_handle : 0U), action, status, reason);
+    return action;
+}
+
 /* 管理连接代次、MTU 和断开后的统一广播恢复。 */
 static int gap_event(struct ble_gap_event *event, void *argument)
 {
@@ -236,6 +265,8 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             (void)start_advertising();
         }
         break;
+    case BLE_GAP_EVENT_REPEAT_PAIRING:
+        return handle_repeat_pairing(&event->repeat_pairing);
     case BLE_GAP_EVENT_MTU:
         if (event->mtu.conn_handle == s_connection) {
             s_mtu = event->mtu.value;

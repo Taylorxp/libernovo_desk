@@ -5,22 +5,28 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "od2_m0603_config.h"
+
 typedef struct drv_m0603b223_telemetry {
     bool     online;
     bool     origin_valid;  /**< 机械限位确认后的逻辑位置是否已建立。 */
     bool     limit_active;  /**< 收回方向机械限位是否已触发或读取失败。 */
     bool     homing_failed; /**< 本次上电机械回零是否失败并锁存。 */
-    bool     mode_ready;
+    bool     mode_ready; /**< 当前请求模式已确认且电机已使能。 */
+    bool     motor_enabled; /**< 电机反馈 DATA[3] 表示已使能。 */
+    bool     assist_active; /**< 双向手推电流助力是否正在输出。 */
     bool     moving;
     bool     control_valid;
     int32_t  position_um;
     int16_t  speed_raw;
-    uint16_t current_raw;
+    int16_t  iq_current_raw;
+    int16_t  bus_current_raw;
     uint16_t bus_current_ma; /**< SA8558A 供电桥输入电流，单位 mA。 */
     uint16_t target_speed_rpm;
     int8_t   temperature_c;
     uint8_t  fault_code;
     uint8_t  mode;
+    int16_t  assist_current_raw;
     bool     bus_current_valid; /**< 本轮供电电流采样是否有效。 */
 } drv_m0603b223_telemetry_t;
 
@@ -46,5 +52,21 @@ bool drv_m0603b223_motor_set_speed_limit_rpm(uint16_t speed_rpm);
 bool drv_m0603b223_motor_stop(void);
 /** @brief 获取最新的电机状态。 */
 bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *telemetry);
+/** @brief 设置电机串口原始帧日志是否启用。 */
+bool drv_m0603b223_motor_set_uart_log_enabled(bool enabled);
+/** @brief 获取电机串口原始帧日志开关。 */
+bool drv_m0603b223_motor_get_uart_log_enabled(void);
+/** @brief 写入指定速度段的 P 或 I 被除数。 */
+bool drv_m0603b223_motor_set_speed_pi(uint8_t segment, bool integral, uint32_t value);
+/** @brief 恢复速度环 PI 默认值并立即重新下发。 */
+bool drv_m0603b223_motor_reset_speed_pi(void);
+/** @brief 获取 ESP32 当前电机参数表。 */
+bool drv_m0603b223_motor_get_config(od2_m0603_config_t *config);
+/** @brief 修改单个电流或运动参数并立即生效。 */
+bool drv_m0603b223_motor_set_config_param(od2_m0603_config_param_t param, int32_t value);
+/** @brief 恢复整张参数表默认值并重新下发速度环 PI。 */
+bool drv_m0603b223_motor_reset_config(void);
+/** @brief 将当前参数表保存到 ESP32 NVS。 */
+bool drv_m0603b223_motor_save_config(void);
 
 #endif /* OD2_M0603B223_MOTOR_H */

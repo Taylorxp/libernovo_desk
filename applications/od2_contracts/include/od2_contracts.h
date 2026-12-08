@@ -90,9 +90,10 @@ typedef struct od2_desk_snapshot {
     bool online;
     bool moving;
     bool height_valid;
+    bool target_valid; /**< target_mm 是否已由显式定高命令建立。 */
     bool error_valid;
     int32_t height_mm;
-    int32_t target_mm;
+    int32_t target_mm; /**< 最近一次显式定高目标，仅 target_valid 为真时有效。 */
     uint8_t error_code;
     uint32_t sampled_ms;
 } od2_desk_snapshot_t;

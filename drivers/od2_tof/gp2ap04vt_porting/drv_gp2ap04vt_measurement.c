@@ -3,8 +3,8 @@
  * @brief GP2AP04VT 驱动：逐槽连续测距轮询取数与偏移校准状态机。
  *
  * 每拍按槽查询 data-ready flag，置位则取 range/signal 帧并清 flag；
- * range_status/confidence/xtalk/signal/ambient 随样本透出并输出调试日志；
- * 无效帧与 IO 失败的告警按每槽 1s 限频，避免轮询刷爆日志。
+ * range_status/confidence/xtalk/signal/ambient 随样本透出；
+ * 有效距离首次出现或变化达到 1 mm 时打印，无效帧静默，IO 失败按每槽 1s 限频。
  * 校准中槽位的 read_slot 转校准轮询。
  */
 
@@ -22,8 +22,11 @@
 static const char *const TAG = "drv_gp2ap04vt";
 
 #define GP2AP04VT_WARN_INTERVAL_US (1000 * 1000)
+#define GP2AP04VT_DISTANCE_LOG_DELTA_MM 1.0F
 
 static int64_t last_warn_us_[DRV_GP2AP04VT_MAX_SLOTS];
+static float   last_logged_distance_mm_[DRV_GP2AP04VT_MAX_SLOTS];
+static bool    distance_log_valid_[DRV_GP2AP04VT_MAX_SLOTS];
 
 /* 逐槽最新样本缓存：read_slot 成功后在锁内更新，旁路消费者
  * （tof2uart 调试流）经 drv_gp2ap04vt_latest_slot_sample 零总线取数。 */
@@ -35,6 +38,8 @@ void drv_gp2ap04vt_rst_latest_samples(void)
         latest_samples_[slot] = (drv_gp2ap04vt_samp_t){
             .distance_mm = NAN,
         };
+        last_logged_distance_mm_[slot] = NAN;
+        distance_log_valid_[slot]      = false;
     }
 }
 
@@ -51,6 +56,18 @@ static bool warn_due_(size_t slot)
     }
     last_warn_us_[slot] = now_us;
     return true;
+}
+
+/* 有效距离首次出现或变化达到阈值时打印。 */
+static void log_distance_change_(size_t slot, float distance_mm)
+{
+    if (distance_log_valid_[slot] &&
+        fabsf(distance_mm - last_logged_distance_mm_[slot]) < GP2AP04VT_DISTANCE_LOG_DELTA_MM) {
+        return;
+    }
+    distance_log_valid_[slot]      = true;
+    last_logged_distance_mm_[slot] = distance_mm;
+    APP_LOGI(TAG, "TOF slot=%u distance=%.1f mm", (unsigned)slot, distance_mm);
 }
 
 /**
@@ -228,6 +245,7 @@ static bool read_slot_impl_(size_t slot, drv_gp2ap04vt_samp_t *samp)
     drv_gp2ap04vt_porting_clear_err();
     const bool dat_rdy = gp2ap04vt_read_flag(dev) != 0U;
     if (drv_gp2ap04vt_porting_failed()) {
+        distance_log_valid_[slot] = false;
         if (warn_due_(slot)) {
             APP_LOGW(TAG, "Failed to read data-ready flag at 0x%02X", dev->target_addr);
         }
@@ -243,6 +261,7 @@ static bool read_slot_impl_(size_t slot, drv_gp2ap04vt_samp_t *samp)
     gp2ap04vt_get_signal_data(dev);
     gp2ap04vt_clear_flag(dev);
     if (drv_gp2ap04vt_porting_failed()) {
+        distance_log_valid_[slot] = false;
         if (warn_due_(slot)) {
             APP_LOGW(TAG, "Failed to read or acknowledge range data at 0x%02X", dev->target_addr);
         }
@@ -252,9 +271,6 @@ static bool read_slot_impl_(size_t slot, drv_gp2ap04vt_samp_t *samp)
 
     samp->new_frm                    = true;
     const struct gp2ap04vt_data *dat = &dev->data;
-    APP_LOGD(
-        TAG, "Range=%d status=0x%04X confidence=%u xtalk=%u signal=%" PRId32 " amb=%" PRId32, dat->range,
-        dat->range_status, dat->confidence, dat->xtalk, dat->signal, dat->amb);
 
     samp->range_sts  = dat->range_status;
     samp->confidence = dat->confidence;
@@ -264,29 +280,23 @@ static bool read_slot_impl_(size_t slot, drv_gp2ap04vt_samp_t *samp)
     samp->too_close  = gp2ap04vt_logic_is_too_close(dat->range, dat->range_status);
     if (samp->too_close) {
         gp2ap04vt_logic_range_filt_rst(&entry->range_filt);
+        distance_log_valid_[slot] = false;
     }
 
     if (dat->range_status != 0U || dat->range < 0) {
-        if (warn_due_(slot)) {
-            APP_LOGW(
-                TAG, "Invalid range result at 0x%02X: range=%d status=0x%04X", dev->target_addr, dat->range,
-                dat->range_status);
-        }
+        distance_log_valid_[slot] = false;
         return true;
     }
 
     int16_t filtered_range_0p1mm = 0;
     if (!gp2ap04vt_logic_range_filt_push(&entry->range_filt, dat->range, &filtered_range_0p1mm)) {
-        if (warn_due_(slot)) {
-            APP_LOGW(
-                TAG, "Out-of-range result at 0x%02X: range=%d status=0x%04X", dev->target_addr, dat->range,
-                dat->range_status);
-        }
+        distance_log_valid_[slot] = false;
         return true;
     }
 
     samp->distance_valid = true;
     samp->distance_mm    = gp2ap04vt_logic_range_0p1mm_to_mm(filtered_range_0p1mm);
+    log_distance_change_(slot, samp->distance_mm);
     return true;
 }
 

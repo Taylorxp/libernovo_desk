@@ -10,7 +10,7 @@
 #include "freertos/task.h"
 
 enum {
-    KEYBOARD_STARTUP_GUARD_MS = 5000U,
+    KEYBOARD_STARTUP_GUARD_MS = 0U,
 };
 
 typedef enum keyboard_app_state {

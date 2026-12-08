@@ -57,6 +57,7 @@ void app_main(void)
     const esp_err_t keyboard_error = od2_keyboard_start(od2_m0603_driver_adapter_get());
     od2_supervisor_record(OD2_COMPONENT_KEYBOARD_DRIVER, keyboard_error);
     od2_supervisor_record(OD2_COMPONENT_KEYBOARD, keyboard_error);
+    od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_m0603_driver_adapter_register_console());
     od2_supervisor_record(OD2_COMPONENT_FOLLOW, od2_follow_service_start());
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_control_start());
     od2_supervisor_record(OD2_COMPONENT_HAND_CONTROLLER, od2_hand_controller_start());

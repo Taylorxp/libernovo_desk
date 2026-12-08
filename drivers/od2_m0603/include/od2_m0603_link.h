@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "od2_m0603_config.h"
 
 /** M0603B223 驱动层遥测，不包含任何产品状态枚举。 */
 typedef struct od2_m0603_snapshot {
@@ -35,5 +36,13 @@ esp_err_t od2_m0603_link_home(void);
 esp_err_t od2_m0603_link_stop_motion(void);
 esp_err_t od2_m0603_link_emergency_stop(void);
 bool od2_m0603_link_get_snapshot(od2_m0603_snapshot_t *snapshot);
+bool od2_m0603_link_set_uart_log_enabled(bool enabled);
+bool od2_m0603_link_get_uart_log_enabled(void);
+esp_err_t od2_m0603_link_set_speed_pi(uint8_t segment, bool integral, uint32_t value);
+esp_err_t od2_m0603_link_reset_speed_pi(void);
+esp_err_t od2_m0603_link_set_config_param(od2_m0603_config_param_t param, int32_t value);
+esp_err_t od2_m0603_link_reset_config(void);
+esp_err_t od2_m0603_link_save_config(void);
+bool od2_m0603_link_get_config(od2_m0603_config_t *config);
 
 #endif /* OD2_M0603_LINK_H */
