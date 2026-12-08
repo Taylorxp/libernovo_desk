@@ -90,6 +90,10 @@ static bool s_last_dispatch_deferred;
 static control_operation_t s_desk_operation;
 static control_operation_t s_keyboard_operation;
 static control_operation_t s_gear_operation;
+static control_operation_t s_follow_operation;
+static uint32_t s_follow_completion_sequence;
+static uint8_t s_last_hand_saved_gear;
+static uint32_t s_hand_gear_save_sequence;
 static uint32_t s_follow_resume_after_ms;
 static uint32_t s_gear_stall_since_ms;
 static od2_control_snapshot_t s_control_snapshot;
@@ -97,6 +101,14 @@ static portMUX_TYPE s_control_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static void execute_command(const od2_command_t *command, bool publish);
 static void cancel_gear_sequence(void);
+
+/* 档位 4 当前为保留空操作，不启动运动或修改正在执行的档位。 */
+static bool is_reserved_gear_command(const od2_command_t *command)
+{
+    return command != NULL &&
+           (command->type == OD2_CMD_DESK_GEAR_RUN || command->type == OD2_CMD_DESK_GEAR_SAVE) &&
+           command->int_value == 4;
+}
 
 /* 由控制组件发布一项小型状态或结果事件。 */
 static void publish_control_event(uint16_t event_id, const void *payload, size_t length)
@@ -135,6 +147,16 @@ static void refresh_gear_snapshot(void)
     portENTER_CRITICAL(&s_control_snapshot_lock);
     s_control_snapshot = next;
     portEXIT_CRITICAL(&s_control_snapshot_lock);
+}
+
+/* 记录手控器档位保存成功，供本机数码管显示反馈。 */
+static void note_hand_gear_save(uint8_t gear)
+{
+    portENTER_CRITICAL(&s_control_snapshot_lock);
+    s_last_hand_saved_gear = gear;
+    ++s_hand_gear_save_sequence;
+    portEXIT_CRITICAL(&s_control_snapshot_lock);
+    APP_LOGD(TAG, "Hand gear save notified gear=%u", (unsigned)gear);
 }
 
 /* 发布命令执行结果，BLE 协议层按 request_id 关联回执。 */
@@ -240,6 +262,36 @@ static esp_err_t set_follow_flags(bool follow_enabled, bool coordination_enabled
         publish_follow_event();
     }
     return error;
+}
+
+/* 用随动服务的新完成序号结束已受理的一次性随动。 */
+static void sync_follow_operation_outcome(void)
+{
+    od2_follow_status_t status = { 0 };
+    if (!od2_follow_service_get_status(&status) ||
+        status.completion_sequence == s_follow_completion_sequence) {
+        return;
+    }
+    s_follow_completion_sequence = status.completion_sequence;
+    if (s_follow_operation.active) {
+        finish_operation(&s_follow_operation,
+                         status.completion_success ? ESP_OK : status.completion_error,
+                         status.completion_os_error);
+    }
+    s_follow_enabled = false;
+    publish_follow_event();
+}
+
+/* 取消仍在执行的一次性随动操作。 */
+static void cancel_follow_operation(uint32_t os_error)
+{
+    if (!s_follow_operation.active) {
+        return;
+    }
+    finish_operation(&s_follow_operation, ESP_ERR_INVALID_STATE, os_error);
+    s_follow_enabled = false;
+    (void)od2_follow_service_set_enabled(false, s_coordination_enabled);
+    publish_follow_event();
 }
 
 /* 在控制任务上下文消费一条统一命令。 */
@@ -700,13 +752,17 @@ static esp_err_t execute_desk_command(const od2_command_t *command)
     return od2_desk_service_handle(command);
 }
 
-/* 处理跟随和联动开关，手控器组合键同时切换两项。 */
+/* 处理一次性随动和升降联动两个独立开关。 */
 static esp_err_t execute_follow_command(const od2_command_t *command)
 {
     if (command->type == OD2_CMD_FOLLOW_SET) {
-        const bool coordination =
-            command->source == OD2_SOURCE_HAND_CONTROLLER ? command->bool_value : s_coordination_enabled;
-        return set_follow_flags(command->bool_value, coordination);
+        if (command->bool_value && s_follow_operation.active) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (!command->bool_value) {
+            cancel_follow_operation(OD2_ERROR_SUPERSEDED);
+        }
+        return set_follow_flags(command->bool_value, s_coordination_enabled);
     }
     return set_follow_flags(s_follow_enabled, command->bool_value);
 }
@@ -755,6 +811,16 @@ static void execute_command(const od2_command_t *command, bool publish)
     }
     s_last_dispatch_deferred = false;
     const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (is_reserved_gear_command(command)) {
+        control_operation_t noop = { 0 };
+        begin_operation(&noop, command, now_ms);
+        finish_operation(&noop, ESP_OK, OD2_ERROR_NONE);
+        if (publish) {
+            publish_result(command, ESP_OK, OD2_ERROR_NONE);
+        }
+        APP_LOGD(TAG, "Gear 4 reserved no-op");
+        return;
+    }
     const bool is_motion = is_desk_motion(command->type) ||
                            command->type == OD2_CMD_DESK_GEAR_RUN ||
                            command->type == OD2_CMD_KEYBOARD_POSITION ||
@@ -769,8 +835,10 @@ static void execute_command(const od2_command_t *command, bool publish)
         cancel_pending_desk_command();
         finish_operation(&s_desk_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
         finish_operation(&s_keyboard_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
+        cancel_follow_operation(OD2_ERROR_SUPERSEDED);
     }
     if (is_manual_motion(command->type)) {
+        cancel_follow_operation(OD2_ERROR_SUPERSEDED);
         s_follow_resume_after_ms = now_ms + CONTROL_FOLLOW_RESUME_DELAY_MS;
         cancel_pending_desk_command();
         cancel_gear_sequence();
@@ -806,6 +874,9 @@ static void execute_command(const od2_command_t *command, bool publish)
     if (error != ESP_OK) {
         APP_LOGW(TAG, "Command rejected type=%u error=%s", (unsigned)command->type,
                  esp_err_to_name(error));
+    } else if (command->type == OD2_CMD_DESK_GEAR_SAVE &&
+               command->source == OD2_SOURCE_HAND_CONTROLLER) {
+        note_hand_gear_save((uint8_t)command->int_value);
     }
     if (publish) {
         publish_result(command, error, os_error);
@@ -830,6 +901,8 @@ static void execute_command(const od2_command_t *command, bool publish)
         } else {
             s_keyboard_operation.target_mm = fminf(command->float_value, od2_keyboard_command_max_mm());
         }
+    } else if (command->type == OD2_CMD_FOLLOW_SET && command->bool_value) {
+        begin_operation(&s_follow_operation, command, now_ms);
     } else if (command->type == OD2_CMD_DESK_GEAR_RUN) {
         begin_operation(&s_gear_operation, command, now_ms);
     } else {
@@ -868,6 +941,7 @@ static void control_task(void *context)
              s_gear_phase == GEAR_FAULT)) {
             od2_follow_service_update(&desk, &keyboard, now_ms);
         }
+        sync_follow_operation_outcome();
         tick_gear();
         service_pending_desk_command();
         if (last_resource_ms == 0U || now_ms - last_resource_ms >= 30000U) {
@@ -991,6 +1065,18 @@ bool od2_control_snapshot(od2_control_snapshot_t *snapshot)
     }
     portENTER_CRITICAL(&s_control_snapshot_lock);
     *snapshot = s_control_snapshot;
+    portEXIT_CRITICAL(&s_control_snapshot_lock);
+    return true;
+}
+
+bool od2_control_get_hand_gear_save(uint8_t *gear, uint32_t *sequence)
+{
+    if (gear == NULL || sequence == NULL || !s_started) {
+        return false;
+    }
+    portENTER_CRITICAL(&s_control_snapshot_lock);
+    *gear = s_last_hand_saved_gear;
+    *sequence = s_hand_gear_save_sequence;
     portEXIT_CRITICAL(&s_control_snapshot_lock);
     return true;
 }

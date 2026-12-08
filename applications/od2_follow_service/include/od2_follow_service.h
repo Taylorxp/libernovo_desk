@@ -17,6 +17,10 @@ typedef struct od2_follow_status {
     od2_follow_state_t state;
     bool follow_enabled;
     bool coordination_enabled;
+    bool completion_success;
+    uint32_t completion_sequence;
+    esp_err_t completion_error;
+    uint32_t completion_os_error;
 } od2_follow_status_t;
 
 esp_err_t od2_follow_service_start(void);

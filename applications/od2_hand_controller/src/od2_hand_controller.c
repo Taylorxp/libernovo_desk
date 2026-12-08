@@ -11,6 +11,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "od2_control.h"
 #include "od2_contracts.h"
 #include "od2_desk_service.h"
 #include "od2_events.h"
@@ -23,6 +24,9 @@ enum {
     HAND_TICK_MS = 10U,
     HAND_DEBOUNCE_MS = 35U,
     HAND_LONG_PRESS_MS = 3000U,
+    HAND_GEAR_LONG_PRESS_MS = 350U,
+    HAND_GEAR_SAVE_FLASH_PHASE_MS = 200U,
+    HAND_GEAR_SAVE_FLASH_COUNT = 3U,
 };
 
 static const char *TAG = "hand_ctrl";
@@ -38,6 +42,12 @@ static uint32_t s_combo_started_ms;
 static bool s_child_locked;
 static bool s_combo_handled;
 static bool s_wait_all_released;
+static uint8_t s_gear_press_key;
+static uint32_t s_gear_press_started_ms;
+static bool s_gear_long_handled;
+static uint32_t s_gear_save_sequence;
+static uint32_t s_gear_save_flash_started_ms;
+static uint8_t s_gear_save_display_gear;
 
 /* 发布统一命令，所有输入源共用相同控制路径。 */
 static void publish_command(const od2_command_t *source_command)
@@ -68,10 +78,50 @@ static void publish_simple_command(od2_command_type_t type, int32_t int_value, b
     publish_command(&command);
 }
 
-/* 三数码管始终显示桌子高度厘米值，无效时显示横线。 */
+/* 在保存成功后的限定时段内刷新 5-X 闪烁，结束或无反馈时返回 false。 */
+static bool update_gear_save_flash(uint32_t now_ms)
+{
+    if (s_gear_save_display_gear == 0U) {
+        return false;
+    }
+    const uint32_t phase =
+        (now_ms - s_gear_save_flash_started_ms) / HAND_GEAR_SAVE_FLASH_PHASE_MS;
+    if (phase >= HAND_GEAR_SAVE_FLASH_COUNT * 2U) {
+        s_gear_save_display_gear = 0U;
+        return false;
+    }
+    char text[4] = { ' ', ' ', ' ', '\0' };
+    if ((phase & 1U) == 0U) {
+        text[0] = '5';
+        text[1] = '-';
+        text[2] = (char)('0' + s_gear_save_display_gear);
+    }
+    (void)od2_gn1650_display_text(text);
+    return true;
+}
+
+/* 轮询控制层保存成功序号，并在新事件到达时启动三次闪烁。 */
+static void poll_gear_save_result(uint32_t now_ms)
+{
+    uint8_t gear = 0U;
+    uint32_t sequence = 0U;
+    if (!od2_control_get_hand_gear_save(&gear, &sequence) || sequence == s_gear_save_sequence) {
+        return;
+    }
+    s_gear_save_sequence = sequence;
+    if (gear >= 1U && gear <= 3U) {
+        s_gear_save_display_gear = gear;
+        s_gear_save_flash_started_ms = now_ms;
+        APP_LOGD(TAG, "Gear save display gear=%u", (unsigned)gear);
+    }
+}
+
+/* 三数码管优先显示档位保存反馈，否则显示桌高厘米值。 */
 static void update_display(uint32_t now_ms)
 {
-    (void)now_ms;
+    if (update_gear_save_flash(now_ms)) {
+        return;
+    }
     char text[4] = { ' ', ' ', ' ', '\0' };
     od2_desk_snapshot_t desk = { 0 };
     if (!od2_desk_service_snapshot(&desk) || !desk.height_valid) {
@@ -86,34 +136,71 @@ static void update_display(uint32_t now_ms)
     (void)od2_gn1650_display_text(text);
 }
 
-/* SW3 坐姿功能预留入口。 */
-static void handle_sit_press(void)
-{
-    /* TODO(OD2-HAND-SW3): 接入坐姿控制，完成条件为按键触发和实机动作验证通过。 */
-}
-
-/* SW4 站姿功能预留入口。 */
-static void handle_stand_press(void)
-{
-    /* TODO(OD2-HAND-SW4): 接入站姿控制，完成条件为按键触发和实机动作验证通过。 */
-}
-
-/* SW5 跟随功能预留入口。 */
+/* SW6 按下一次启动一次性随动，不修改升降联动状态。 */
 static void handle_follow_press(void)
 {
-    /* TODO(OD2-HAND-SW5): 接入跟随控制，完成条件为按键触发和实机动作验证通过。 */
+    publish_simple_command(OD2_CMD_FOLLOW_SET, 0, true);
+    APP_LOGD(TAG, "One-shot follow requested");
 }
 
-/* SW6 自定义功能预留入口。 */
-static void handle_custom_press(void)
+/* 把档位按键映射为 1～3 档，其他按键返回 0。 */
+static uint8_t gear_for_key(uint8_t key)
 {
-    /* TODO(OD2-HAND-SW6): 接入自定义控制，完成条件为按键触发和实机动作验证通过。 */
+    if (key == OD2_HAND_KEY_SW3) {
+        return 1U;
+    }
+    if (key == OD2_HAND_KEY_SW4) {
+        return 2U;
+    }
+    return key == OD2_HAND_KEY_SW5 ? 3U : 0U;
+}
+
+/* 记录档位键按下时刻，松开或达到 350 ms 时再决定短按或长按。 */
+static void begin_gear_press(uint8_t key, uint32_t now_ms)
+{
+    s_gear_press_key = key;
+    s_gear_press_started_ms = now_ms;
+    s_gear_long_handled = false;
+    APP_LOGD(TAG, "Gear key armed gear=%u", (unsigned)gear_for_key(key));
+}
+
+/* 推进档位键短按运行和长按保存判定。 */
+static void tick_gear_press(uint32_t now_ms)
+{
+    if (s_gear_press_key == 0U) {
+        return;
+    }
+    if (s_child_locked) {
+        s_gear_press_key = 0U;
+        return;
+    }
+    const uint8_t gear = gear_for_key(s_gear_press_key);
+    if ((s_stable_mask & s_gear_press_key) == 0U) {
+        if (!s_gear_long_handled) {
+            const bool is_long_press = now_ms - s_gear_press_started_ms >= HAND_GEAR_LONG_PRESS_MS;
+            publish_simple_command(
+                is_long_press ? OD2_CMD_DESK_GEAR_SAVE : OD2_CMD_DESK_GEAR_RUN, (int32_t)gear, true);
+            APP_LOGD(TAG, "Gear release action gear=%u long=%u", (unsigned)gear, (unsigned)is_long_press);
+        }
+        s_gear_press_key = 0U;
+        s_gear_long_handled = false;
+        return;
+    }
+    if (s_stable_mask != s_gear_press_key) {
+        s_gear_press_key = 0U;
+        s_gear_long_handled = false;
+        return;
+    }
+    if (!s_gear_long_handled && now_ms - s_gear_press_started_ms >= HAND_GEAR_LONG_PRESS_MS) {
+        publish_simple_command(OD2_CMD_DESK_GEAR_SAVE, (int32_t)gear, true);
+        s_gear_long_handled = true;
+        APP_LOGD(TAG, "Gear long press saved gear=%u", (unsigned)gear);
+    }
 }
 
 /* 按下按键时分发方向控制或预留功能；童锁期间不响应。 */
 static void handle_press(uint8_t key, uint32_t now_ms)
 {
-    (void)now_ms;
     if (s_child_locked) {
         return;
     }
@@ -124,18 +211,12 @@ static void handle_press(uint8_t key, uint32_t now_ms)
     } else if (key == OD2_HAND_KEY_SW2) {
         publish_simple_command(OD2_CMD_DESK_DOWN, 0, true);
         s_last_reported_mask = key;
-    } else if ((key & (OD2_HAND_KEY_SW3 | OD2_HAND_KEY_SW4 |
-                       OD2_HAND_KEY_SW5 | OD2_HAND_KEY_SW6)) != 0U) {
-        APP_LOGD(TAG, "Reserved hand key pressed key=%u", (unsigned)key);
-        if (key == OD2_HAND_KEY_SW3) {
-            handle_sit_press();
-        } else if (key == OD2_HAND_KEY_SW4) {
-            handle_stand_press();
-        } else if (key == OD2_HAND_KEY_SW5) {
-            handle_follow_press();
-        } else if (key == OD2_HAND_KEY_SW6) {
-            handle_custom_press();
-        }
+    } else if (key == OD2_HAND_KEY_SW3 || key == OD2_HAND_KEY_SW4 || key == OD2_HAND_KEY_SW5) {
+        begin_gear_press(key, now_ms);
+    } else if (key == OD2_HAND_KEY_SW6) {
+        handle_follow_press();
+    } else {
+        APP_LOGD(TAG, "Unsupported hand key combination mask=%u", (unsigned)key);
     }
 }
 
@@ -174,6 +255,7 @@ static void tick_gestures(uint32_t now_ms)
             s_combo_handled = true;
             s_wait_all_released = true;
             publish_simple_command(OD2_CMD_FOLLOW_SET, 0, false);
+            publish_simple_command(OD2_CMD_LIFT_COORDINATION_SET, 0, false);
             publish_simple_command(OD2_CMD_KEYBOARD_STOP, 0, false);
             publish_simple_command(OD2_CMD_DESK_STOP, 0, false);
         }
@@ -200,6 +282,7 @@ static void hand_task(void *context)
     (void)context;
     while (s_started) {
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        poll_gear_save_result(now_ms);
         uint8_t raw_mask = 0U;
         (void)od2_gn1650_read_keys(&raw_mask);
         if (raw_mask != s_last_raw_mask) {
@@ -218,6 +301,7 @@ static void hand_task(void *context)
             }
         }
         tick_gestures(now_ms);
+        tick_gear_press(now_ms);
         update_display(now_ms);
         vTaskDelay(pdMS_TO_TICKS(HAND_TICK_MS));
     }
@@ -234,6 +318,11 @@ esp_err_t od2_hand_controller_start(void)
         return display_error;
     }
     s_started = true;
+    s_gear_press_key = 0U;
+    s_gear_long_handled = false;
+    uint8_t saved_gear = 0U;
+    (void)od2_control_get_hand_gear_save(&saved_gear, &s_gear_save_sequence);
+    s_gear_save_display_gear = 0U;
     s_task = xTaskCreateStatic(hand_task, "hand_ctrl", HAND_TASK_STACK_BYTES / sizeof(StackType_t), NULL,
                                HAND_TASK_PRIORITY, s_task_stack, &s_task_control);
     if (s_task == NULL) {
@@ -252,5 +341,8 @@ void od2_hand_controller_stop(void)
     s_started = false;
     vTaskDelete(s_task);
     s_task = NULL;
+    s_gear_press_key = 0U;
+    s_gear_long_handled = false;
+    s_gear_save_display_gear = 0U;
     od2_gn1650_stop();
 }

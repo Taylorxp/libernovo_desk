@@ -208,6 +208,7 @@ typedef enum od2_follow_state {
     OD2_FOLLOW_ACTIVE,
     OD2_FOLLOW_STOPPING,
     OD2_FOLLOW_FAULT,
+    OD2_FOLLOW_COMPLETED,
 } od2_follow_state_t;
 
 /** 全量只读系统快照。 */
