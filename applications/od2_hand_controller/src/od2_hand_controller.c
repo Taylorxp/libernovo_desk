@@ -117,6 +117,7 @@ static void handle_press(uint8_t key, uint32_t now_ms)
     if (s_child_locked) {
         return;
     }
+    APP_LOGD(TAG, "Hand key pressed mask=%u", (unsigned)key);
     if (key == OD2_HAND_KEY_SW1) {
         publish_simple_command(OD2_CMD_DESK_UP, 0, true);
         s_last_reported_mask = key;

@@ -230,7 +230,7 @@ esp_err_t od2_gn1650_display_text(const char text[3])
     return written ? ESP_OK : ESP_FAIL;
 }
 
-/* 读取六键原始码并转换为当前手控器语义；bit6=0 表示全部释放。 */
+/* 按原理图把 KI1～KI6 原始码映射为 SW1、SW3、SW5、SW2、SW4、SW6；bit6=0 表示全部释放。 */
 esp_err_t od2_gn1650_read_keys(uint8_t *pressed_mask)
 {
     if (!s_started || pressed_mask == NULL) {
@@ -253,12 +253,12 @@ esp_err_t od2_gn1650_read_keys(uint8_t *pressed_mask)
     }
     switch (key_data) {
     case 0x47U: *pressed_mask = OD2_HAND_KEY_SW1; break;
-    case 0x4FU: *pressed_mask = OD2_HAND_KEY_SW2; break;
-    case 0x67U: *pressed_mask = OD2_HAND_KEY_SW3; break;
-    case 0x5FU: *pressed_mask = OD2_HAND_KEY_SW4; break;
+    case 0x5FU: *pressed_mask = OD2_HAND_KEY_SW2; break;
+    case 0x4FU: *pressed_mask = OD2_HAND_KEY_SW3; break;
+    case 0x67U: *pressed_mask = OD2_HAND_KEY_SW4; break;
     case 0x57U: *pressed_mask = OD2_HAND_KEY_SW5; break;
     case 0x6FU: *pressed_mask = OD2_HAND_KEY_SW6; break;
-    case 0x7FU: *pressed_mask = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW2; break;
+    case 0x7FU: *pressed_mask = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3; break;
     default:
         ++s_unknown_key_count;
         if (s_unknown_key_count == 1U || s_unknown_key_count % 100U == 0U) {

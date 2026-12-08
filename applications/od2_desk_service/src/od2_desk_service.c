@@ -18,11 +18,16 @@ typedef enum desk_app_state {
     DESK_APP_FAULT,
 } desk_app_state_t;
 
+enum {
+    DESK_MANUAL_REFRESH_MS = 200U,
+};
+
 static const char *TAG = "desk_app";
 static desk_app_state_t s_state;
 static od2_desk_snapshot_t s_snapshot;
 static uint32_t s_last_query_ms;
 static uint32_t s_motion_started_ms;
+static uint32_t s_manual_refresh_ms;
 static bool s_started;
 static portMUX_TYPE s_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -42,6 +47,30 @@ static void snapshot_store(const od2_desk_snapshot_t *snapshot)
     portENTER_CRITICAL(&s_snapshot_lock);
     s_snapshot = *snapshot;
     portEXIT_CRITICAL(&s_snapshot_lock);
+}
+
+/* 每 200 ms 续发手动方向命令，避免 JCB35N 在 500 ms 内未收到命令时自动停车。 */
+static bool refresh_manual_motion(uint32_t now_ms)
+{
+    if (s_state != DESK_APP_MANUAL_UP && s_state != DESK_APP_MANUAL_DOWN) {
+        return true;
+    }
+    if (now_ms - s_manual_refresh_ms < DESK_MANUAL_REFRESH_MS) {
+        return true;
+    }
+    const bool is_refreshed = s_state == DESK_APP_MANUAL_UP ? drv_jcb35n_desk_move_up()
+                                                             : drv_jcb35n_desk_move_down();
+    s_manual_refresh_ms = now_ms;
+    if (is_refreshed) {
+        return true;
+    }
+    (void)drv_jcb35n_desk_emergency_stop();
+    od2_desk_snapshot_t next = snapshot_copy();
+    next.moving = false;
+    snapshot_store(&next);
+    s_state = DESK_APP_FAULT;
+    APP_LOGE(TAG, "Manual desk command refresh failed");
+    return false;
 }
 
 /* 处理一帧桌面反馈并按错误码锁存故障。 */
@@ -81,6 +110,7 @@ esp_err_t od2_desk_service_start(void)
     const od2_desk_snapshot_t initial = { .online = true };
     snapshot_store(&initial);
     s_state = DESK_APP_IDLE;
+    s_manual_refresh_ms = 0U;
     s_started = true;
     return ESP_OK;
 }
@@ -98,6 +128,7 @@ void od2_desk_service_stop(void)
     snapshot_store(&next);
     s_started = false;
     s_state = DESK_APP_STOPPED;
+    s_manual_refresh_ms = 0U;
 }
 
 esp_err_t od2_desk_service_handle(const od2_command_t *command)
@@ -105,6 +136,7 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
     if (command == NULL || !s_started) {
         return ESP_ERR_INVALID_STATE;
     }
+    const uint32_t now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
     od2_desk_snapshot_t next = snapshot_copy();
     switch (command->type) {
     case OD2_CMD_DESK_UP:
@@ -115,6 +147,7 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
             return ESP_FAIL;
         }
         s_state = command->bool_value ? DESK_APP_MANUAL_UP : DESK_APP_IDLE;
+        s_manual_refresh_ms = command->bool_value ? now_ms : 0U;
         next.moving = command->bool_value;
         snapshot_store(&next);
         return ESP_OK;
@@ -126,6 +159,7 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
             return ESP_FAIL;
         }
         s_state = command->bool_value ? DESK_APP_MANUAL_DOWN : DESK_APP_IDLE;
+        s_manual_refresh_ms = command->bool_value ? now_ms : 0U;
         next.moving = command->bool_value;
         snapshot_store(&next);
         return ESP_OK;
@@ -134,6 +168,7 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
             return ESP_FAIL;
         }
         s_state = DESK_APP_IDLE;
+        s_manual_refresh_ms = 0U;
         next.moving = false;
         snapshot_store(&next);
         return ESP_OK;
@@ -142,6 +177,7 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
             return ESP_FAIL;
         }
         s_state = DESK_APP_IDLE;
+        s_manual_refresh_ms = 0U;
         next.moving = false;
         snapshot_store(&next);
         return ESP_OK;
@@ -193,6 +229,9 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
 void od2_desk_service_tick(uint32_t now_ms)
 {
     if (!s_started) {
+        return;
+    }
+    if (!refresh_manual_motion(now_ms)) {
         return;
     }
     const uint32_t period_ms = snapshot_copy().moving ? 200U : 5000U;
