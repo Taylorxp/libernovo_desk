@@ -28,6 +28,7 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 
+#include "desk_ble_frame.h"
 #include "od2_ble_internal.h"
 #include "od2_ble_ota_internal.h"
 #include "od2_supervisor.h"
@@ -72,6 +73,7 @@ static uint16_t s_connection = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_mtu;
 static bool s_response_subscribed;
 static bool s_advertising_configured;
+static bool s_mtu_exchange_requested;
 static bool s_started;
 static char s_device_name[16];
 static uint8_t s_identity_buffer[BLE_IDENTITY_LIMIT];
@@ -103,6 +105,9 @@ static int request_access(uint16_t connection, uint16_t attribute, struct ble_ga
     if (connection != s_connection || !s_response_subscribed ||
         context->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+    }
+    if (s_mtu < DESK_BLE_ATT_MTU_MIN_BYTES) {
+        return BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     const uint16_t length = OS_MBUF_PKTLEN(context->om);
     if (length == 0U || length > sizeof(s_request_buffer) ||
@@ -173,6 +178,71 @@ static int set_advertising_data(bool scan_response)
 
 static int gap_event(struct ble_gap_event *event, void *argument);
 
+/* 输出连接地址、断开原因和安全状态，便于定位重启后的自动回连差异。 */
+static void prv_log_connection_state(const char *stage, const struct ble_gap_conn_desc *connection, int detail)
+{
+    ESP_LOGI(TAG, "%s conn=%u peer_id=%02x%02x%02x%02x%02x%02x type=%u peer_ota=%02x%02x%02x%02x%02x%02x "
+                  "encrypted=%u authenticated=%u bonded=%u detail=%d",
+             stage, (unsigned)connection->conn_handle, connection->peer_id_addr.val[5],
+             connection->peer_id_addr.val[4], connection->peer_id_addr.val[3],
+             connection->peer_id_addr.val[2], connection->peer_id_addr.val[1],
+             connection->peer_id_addr.val[0], (unsigned)connection->peer_id_addr.type,
+             connection->peer_ota_addr.val[5], connection->peer_ota_addr.val[4],
+             connection->peer_ota_addr.val[3], connection->peer_ota_addr.val[2],
+             connection->peer_ota_addr.val[1], connection->peer_ota_addr.val[0],
+             (unsigned)connection->sec_state.encrypted, (unsigned)connection->sec_state.authenticated,
+             (unsigned)connection->sec_state.bonded, detail);
+}
+
+/* 建链后发起配对或加密恢复，复用适配器已保存的 bond。 */
+static void prv_start_security(uint16_t connection)
+{
+    struct ble_gap_conn_desc description = { 0 };
+    int status = ble_gap_conn_find(connection, &description);
+    if (status == 0 && !description.sec_state.encrypted) {
+        status = ble_gap_security_initiate(connection);
+    }
+    ESP_LOGI(TAG, "BLE security request conn=%u status=%d encrypted=%u", (unsigned)connection, status,
+             (unsigned)description.sec_state.encrypted);
+}
+
+/* MTU 交换失败时释放重试门禁，订阅完成后可再次发起。 */
+static int prv_on_mtu_exchange(uint16_t connection, const struct ble_gatt_error *error, uint16_t mtu, void *argument)
+{
+    (void)mtu;
+    (void)argument;
+    if (connection == s_connection && error != NULL && error->status != 0) {
+        s_mtu_exchange_requested = false;
+        ESP_LOGW(TAG, "BLE MTU exchange failed conn=%u status=%d", (unsigned)connection, error->status);
+    }
+    return 0;
+}
+
+/* 主动请求协议要求的最小 MTU，失败时在订阅阶段再次尝试。 */
+static void prv_request_mtu_exchange(uint16_t connection)
+{
+    if (s_mtu_exchange_requested || s_mtu >= DESK_BLE_ATT_MTU_MIN_BYTES) {
+        return;
+    }
+    const int status = ble_gattc_exchange_mtu(connection, prv_on_mtu_exchange, NULL);
+    s_mtu_exchange_requested = status == 0;
+    ESP_LOGI(TAG, "BLE MTU exchange requested conn=%u status=%d mtu=%u", (unsigned)connection, status,
+             (unsigned)s_mtu);
+}
+
+/* 加密失败时清理失配 bond 并断开，让适配器用下一次连接重新配对。 */
+static void prv_recover_security_failure(uint16_t connection)
+{
+    struct ble_gap_conn_desc description = { 0 };
+    int delete_status = ble_gap_conn_find(connection, &description);
+    if (delete_status == 0) {
+        delete_status = ble_store_util_delete_peer(&description.peer_id_addr);
+    }
+    const int terminate_status = ble_gap_terminate(connection, BLE_ERR_AUTH_FAIL);
+    ESP_LOGW(TAG, "BLE security recovery conn=%u delete_status=%d terminate_status=%d", (unsigned)connection,
+             delete_status, terminate_status);
+}
+
 /* 配置单一可连接广播；Mesh 协议栈广播在同一 Host 内独立运行。 */
 static int start_advertising(void)
 {
@@ -208,6 +278,9 @@ static int start_advertising(void)
     if (result != 0 && s_advertising_configured) {
         (void)ble_gap_ext_adv_remove(BLE_ADV_INSTANCE);
         s_advertising_configured = false;
+    }
+    if (result != 0) {
+        ESP_LOGW(TAG, "BLE advertising start failed result=%d", result);
     }
     return result;
 }
@@ -249,17 +322,27 @@ static int gap_event(struct ble_gap_event *event, void *argument)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             s_connection = event->connect.conn_handle;
-            s_mtu = 23U;
+            s_mtu = BLE_ATT_MTU_DFLT;
             s_response_subscribed = false;
+            s_mtu_exchange_requested = false;
+            struct ble_gap_conn_desc description = { 0 };
+            if (ble_gap_conn_find(s_connection, &description) == 0) {
+                prv_log_connection_state("BLE connected", &description, 0);
+            }
+            prv_start_security(s_connection);
+            prv_request_mtu_exchange(s_connection);
         } else if (ble_hs_synced()) {
+            ESP_LOGW(TAG, "BLE connect failed status=%d", event->connect.status);
             (void)start_advertising();
         }
         break;
     case BLE_GAP_EVENT_DISCONNECT:
+        prv_log_connection_state("BLE disconnected", &event->disconnect.conn, event->disconnect.reason);
         if (event->disconnect.conn.conn_handle == s_connection) {
             s_connection = BLE_HS_CONN_HANDLE_NONE;
-            s_mtu = 23U;
+            s_mtu = BLE_ATT_MTU_DFLT;
             s_response_subscribed = false;
+            s_mtu_exchange_requested = false;
         }
         if (ble_hs_synced()) {
             (void)start_advertising();
@@ -270,12 +353,28 @@ static int gap_event(struct ble_gap_event *event, void *argument)
     case BLE_GAP_EVENT_MTU:
         if (event->mtu.conn_handle == s_connection) {
             s_mtu = event->mtu.value;
+            s_mtu_exchange_requested = false;
+            ESP_LOGI(TAG, "BLE MTU updated conn=%u mtu=%u", (unsigned)s_connection, (unsigned)s_mtu);
+        }
+        break;
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        if (event->enc_change.conn_handle == s_connection) {
+            if (event->enc_change.status == 0) {
+                ESP_LOGI(TAG, "BLE encryption established conn=%u", (unsigned)s_connection);
+            } else {
+                prv_recover_security_failure(event->enc_change.conn_handle);
+            }
         }
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (event->subscribe.conn_handle == s_connection &&
             event->subscribe.attr_handle == s_response_handle) {
             s_response_subscribed = event->subscribe.cur_notify;
+            ESP_LOGI(TAG, "BLE response subscription conn=%u enabled=%u mtu=%u",
+                     (unsigned)s_connection, (unsigned)s_response_subscribed, (unsigned)s_mtu);
+            if (s_response_subscribed) {
+                prv_request_mtu_exchange(s_connection);
+            }
         }
         break;
     default:
@@ -296,6 +395,9 @@ static void host_sync(void)
 static void host_reset(int reason)
 {
     s_connection = BLE_HS_CONN_HANDLE_NONE;
+    s_mtu = BLE_ATT_MTU_DFLT;
+    s_response_subscribed = false;
+    s_mtu_exchange_requested = false;
     ESP_LOGW(TAG, "NimBLE Host reset reason=%d", reason);
 }
 
@@ -309,7 +411,7 @@ static void host_task(void *argument)
 esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length)
 {
     if (bytes == NULL || length == 0U || s_connection == BLE_HS_CONN_HANDLE_NONE ||
-        !s_response_subscribed || s_mtu <= 3U ||
+        !s_response_subscribed || s_mtu < DESK_BLE_ATT_MTU_MIN_BYTES ||
         length > (size_t)(s_mtu - 3U)) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -326,7 +428,8 @@ uint16_t od2_ble_negotiated_mtu(void)
 
 bool od2_ble_can_notify(void)
 {
-    return s_connection != BLE_HS_CONN_HANDLE_NONE && s_response_subscribed && s_mtu > 3U;
+    return s_connection != BLE_HS_CONN_HANDLE_NONE && s_response_subscribed &&
+           s_mtu >= DESK_BLE_ATT_MTU_MIN_BYTES;
 }
 
 const char *od2_ble_device_name(void)
@@ -416,8 +519,10 @@ void od2_ble_stop(void)
     }
     s_started = false;
     s_connection = BLE_HS_CONN_HANDLE_NONE;
+    s_mtu = BLE_ATT_MTU_DFLT;
     s_response_subscribed = false;
     s_advertising_configured = false;
+    s_mtu_exchange_requested = false;
 #if CONFIG_APP_ENABLE_BLE_MESH
     od2_ble_mesh_stop();
 #endif
