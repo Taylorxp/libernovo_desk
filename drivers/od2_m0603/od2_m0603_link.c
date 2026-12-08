@@ -27,6 +27,7 @@ typedef enum link_command_type {
     LINK_COMMAND_HOME,
     LINK_COMMAND_STOP,
     LINK_COMMAND_EMERGENCY_STOP,
+    LINK_COMMAND_CLEAR_FAULT,
     LINK_COMMAND_SPEED_PI_SET,
     LINK_COMMAND_SPEED_PI_RESET,
     LINK_COMMAND_CONFIG_SET,
@@ -57,6 +58,7 @@ static float s_last_command_target_mm;
 static float s_stall_reference_mm;
 static uint32_t s_stall_started_ms;
 static bool s_stall_tracking;
+static bool s_config_save_pending;
 
 /* 把驱动原始遥测转换为与具体电机无关的应用快照。 */
 static void update_snapshot(void)
@@ -72,12 +74,15 @@ static void update_snapshot(void)
         .origin_valid = telemetry.origin_valid,
         .limit_active = telemetry.limit_active,
         .moving = telemetry.moving,
-        .fault = telemetry.fault_code != 0U || telemetry.homing_failed,
+        .fault = telemetry.fault_code != 0U || telemetry.homing_failed || telemetry.fault_latched,
+        .fault_latched = telemetry.fault_latched,
+        .homing_failed = telemetry.homing_failed,
         .outer_limit_reached = false,
         .position_mm = telemetry.position_um >= 0 ? (float)telemetry.position_um / 1000.0F : -1.0F,
         .target_mm = s_last_command_target_mm,
         .velocity_rpm = (float)telemetry.speed_raw / 10.0F,
         .current_ma = telemetry.bus_current_ma,
+        .acceleration_ms_per_rpm = config.acceleration_ms_per_rpm,
         .fault_code = telemetry.fault_code,
         .homing_phase = telemetry.origin_valid ? 2U : 1U,
         .sampled_ms = (uint32_t)(esp_timer_get_time() / 1000),
@@ -178,6 +183,11 @@ static void execute_command(const link_command_t *command)
     case LINK_COMMAND_EMERGENCY_STOP:
         (void)drv_m0603b223_motor_stop();
         break;
+    case LINK_COMMAND_CLEAR_FAULT:
+        if (!drv_m0603b223_motor_clear_fault()) {
+            APP_LOGW(TAG, "Motor fault clear rejected");
+        }
+        break;
     case LINK_COMMAND_SPEED_PI_SET:
         if (!drv_m0603b223_motor_set_speed_pi(command->index, command->flag, command->unsigned_value)) {
             APP_LOGW(TAG, "Speed PI write rejected");
@@ -192,6 +202,8 @@ static void execute_command(const link_command_t *command)
         if (!drv_m0603b223_motor_set_config_param((od2_m0603_config_param_t)command->index,
                                                  command->signed_value)) {
             APP_LOGW(TAG, "Motor config set rejected: param=%u", (unsigned int)command->index);
+        } else if (command->flag) {
+            s_config_save_pending = true;
         }
         break;
     case LINK_COMMAND_CONFIG_RESET:
@@ -227,6 +239,9 @@ static void link_task(void *context)
         execute_command(&normal);
         drv_m0603b223_motor_poll();
         update_snapshot();
+        if (s_config_save_pending && drv_m0603b223_motor_save_config()) {
+            s_config_save_pending = false;
+        }
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
         update_outward_stall(now_ms);
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(LINK_POLL_MS));
@@ -262,6 +277,7 @@ esp_err_t od2_m0603_link_start(void)
     if (!drv_m0603b223_motor_init()) {
         return ESP_FAIL;
     }
+    s_config_save_pending = false;
     s_started = true;
     s_task = xTaskCreateStatic(link_task, "m0603_link", LINK_TASK_STACK_BYTES / sizeof(StackType_t), NULL,
                                LINK_TASK_PRIORITY, s_task_stack, &s_task_control);
@@ -285,6 +301,7 @@ void od2_m0603_link_stop(void)
         vTaskDelete(s_task);
         s_task = NULL;
     }
+    s_config_save_pending = false;
     drv_m0603b223_motor_deinit();
 }
 
@@ -297,6 +314,17 @@ esp_err_t od2_m0603_link_set_target_mm(float target_mm)
 esp_err_t od2_m0603_link_set_speed_rpm(uint16_t speed_rpm)
 {
     const link_command_t command = { .type = LINK_COMMAND_SPEED, .value = (float)speed_rpm };
+    return submit_command(&command, false);
+}
+
+esp_err_t od2_m0603_link_set_acceleration_ms_per_rpm(uint8_t acceleration_ms_per_rpm)
+{
+    const link_command_t command = {
+        .type = LINK_COMMAND_CONFIG_SET,
+        .signed_value = acceleration_ms_per_rpm,
+        .index = (uint8_t)OD2_M0603_PARAM_ACCELERATION,
+        .flag = true,
+    };
     return submit_command(&command, false);
 }
 
@@ -315,6 +343,12 @@ esp_err_t od2_m0603_link_stop_motion(void)
 esp_err_t od2_m0603_link_emergency_stop(void)
 {
     const link_command_t command = { .type = LINK_COMMAND_EMERGENCY_STOP };
+    return submit_command(&command, true);
+}
+
+esp_err_t od2_m0603_link_clear_fault(void)
+{
+    const link_command_t command = { .type = LINK_COMMAND_CLEAR_FAULT };
     return submit_command(&command, true);
 }
 

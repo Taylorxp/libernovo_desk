@@ -32,8 +32,9 @@ enum {
     CONTROL_TASK_PRIORITY = 6U,
     CONTROL_TICK_MS = 10U,
     CONTROL_STARTUP_GUARD_MS = 5000U,
-    CONTROL_OPERATION_TIMEOUT_MS = 65000U,
-    CONTROL_GEAR_TIMEOUT_MS = 95000U,
+    CONTROL_DESK_OPERATION_TIMEOUT_MS = 65000U,
+    CONTROL_KEYBOARD_OPERATION_TIMEOUT_MS = 140000U,
+    CONTROL_GEAR_TIMEOUT_MS = 300000U,
     CONTROL_GEAR_STALL_CONFIRM_MS = 3000U,
     CONTROL_FOLLOW_RESUME_DELAY_MS = 2000U,
 };
@@ -122,14 +123,19 @@ static void publish_control_event(uint16_t event_id, const void *payload, size_t
     (void)sys_notify_publish(&publish);
 }
 
-/* 将控制任务内的档位状态复制为 BLE 可安全读取的快照。 */
-static void refresh_gear_snapshot(void)
+/* 将控制任务内的档位和速度配置复制为 BLE 可安全读取的快照。 */
+static void refresh_control_snapshot(void)
 {
     od2_control_snapshot_t next;
 
     portENTER_CRITICAL(&s_control_snapshot_lock);
     next = s_control_snapshot;
     portEXIT_CRITICAL(&s_control_snapshot_lock);
+    next.keyboard_speed_rpm = s_app_stored.keyboard_speed_rpm;
+    next.desk_speed_limit = s_app_stored.desk_speed_limit;
+    next.desk_run_speed = s_app_stored.desk_run_speed;
+    next.desk_speed_limit_valid = s_app_stored.desk_speed_limit_valid;
+    next.desk_run_speed_valid = s_app_stored.desk_run_speed_valid;
     next.gear_sequence_active =
         s_gear_phase != GEAR_IDLE && s_gear_phase != GEAR_COMPLETE && s_gear_phase != GEAR_FAULT;
     next.gear_phase = (uint8_t)s_gear_phase;
@@ -206,7 +212,7 @@ static void finish_operation(control_operation_t *operation,
                         : os_error == OD2_ERROR_SUPERSEDED ? OD2_GEAR_ACTION_CANCELED
                                                           : OD2_GEAR_ACTION_FAILED;
     if (operation == &s_gear_operation) {
-        refresh_gear_snapshot();
+        refresh_control_snapshot();
         APP_LOGI(TAG, "Gear operation finished status=%u os_error=0x%08lx", (unsigned)operation->result,
                  (unsigned long)os_error);
     }
@@ -232,7 +238,7 @@ static void begin_operation(control_operation_t *operation,
     };
     (void)snprintf(operation->action_id, sizeof(operation->action_id), "%s", command->request_text);
     if (operation == &s_gear_operation) {
-        refresh_gear_snapshot();
+        refresh_control_snapshot();
         APP_LOGI(TAG, "Gear action started action_id=%s", operation->action_id);
     }
 }
@@ -319,7 +325,7 @@ static esp_err_t save_gear(uint8_t gear)
     }
     s_gear_height_mm[gear - 1U] = (uint16_t)desk.height_mm;
     s_gear_keyboard_mm[gear - 1U] = fminf(keyboard.position_mm, od2_keyboard_command_max_mm());
-    refresh_gear_snapshot();
+    refresh_control_snapshot();
     const esp_err_t error = od2_app_stored_save_gears(s_gear_height_mm, s_gear_keyboard_mm);
     if (error != ESP_OK) {
         return error;
@@ -383,7 +389,7 @@ static void service_desk_operation(uint32_t now_ms, const od2_desk_snapshot_t *d
         finish_operation(&s_desk_operation, ESP_FAIL, OD2_ERROR_DESK_FAULT);
         return;
     }
-    if (now_ms - s_desk_operation.started_ms >= CONTROL_OPERATION_TIMEOUT_MS) {
+    if (now_ms - s_desk_operation.started_ms >= CONTROL_DESK_OPERATION_TIMEOUT_MS) {
         finish_operation(&s_desk_operation, ESP_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
         return;
     }
@@ -431,7 +437,7 @@ static void service_keyboard_operation(uint32_t now_ms,
         finish_operation(&s_keyboard_operation, ESP_FAIL, OD2_ERROR_KEYBOARD_FAULT);
         return;
     }
-    if (now_ms - s_keyboard_operation.started_ms >= CONTROL_OPERATION_TIMEOUT_MS) {
+    if (now_ms - s_keyboard_operation.started_ms >= CONTROL_KEYBOARD_OPERATION_TIMEOUT_MS) {
         finish_operation(&s_keyboard_operation, ESP_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
         return;
     }
@@ -452,7 +458,7 @@ static void enter_gear_phase(gear_phase_t phase)
     s_gear_phase = phase;
     s_gear_phase_started_ms = (uint32_t)(esp_timer_get_time() / 1000);
     s_gear_stall_since_ms = 0U;
-    refresh_gear_snapshot();
+    refresh_control_snapshot();
     APP_LOGI(TAG, "Gear phase changed phase=%u", (unsigned)phase);
 }
 
@@ -752,12 +758,17 @@ static esp_err_t execute_desk_command(const od2_command_t *command)
     return od2_desk_service_handle(command);
 }
 
-/* 处理一次性随动和升降联动两个独立开关。 */
+/* 处理一次性随动命令和独立升降联动开关。 */
 static esp_err_t execute_follow_command(const od2_command_t *command)
 {
     if (command->type == OD2_CMD_FOLLOW_SET) {
-        if (command->bool_value && s_follow_operation.active) {
-            return ESP_ERR_INVALID_STATE;
+        if (command->bool_value) {
+            const bool gear_active =
+                s_gear_phase != GEAR_IDLE && s_gear_phase != GEAR_COMPLETE && s_gear_phase != GEAR_FAULT;
+            if (s_follow_operation.active || s_keyboard_operation.active || gear_active) {
+                return ESP_ERR_INVALID_STATE;
+            }
+            APP_LOGI(TAG, "Follow start accepted request_id=%lu", (unsigned long)command->request_id);
         }
         if (!command->bool_value) {
             cancel_follow_operation(OD2_ERROR_SUPERSEDED);
@@ -782,6 +793,12 @@ static esp_err_t dispatch_command(const od2_command_t *command)
     if (is_follow_command(command->type)) {
         return execute_follow_command(command);
     }
+    if (command->type == OD2_CMD_FOLLOW_SAFE_DISTANCE) {
+        if (command->int_value < 0 || command->int_value > UINT8_MAX) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        return od2_follow_service_set_safe_distance((uint8_t)command->int_value);
+    }
     if (command->type == OD2_CMD_DESK_GEAR_SAVE) {
         return save_gear((uint8_t)command->int_value);
     }
@@ -797,6 +814,8 @@ static esp_err_t dispatch_command(const od2_command_t *command)
     case OD2_CMD_KEYBOARD_STOP:
     case OD2_CMD_KEYBOARD_EMERGENCY_STOP:
     case OD2_CMD_KEYBOARD_HOME:
+    case OD2_CMD_KEYBOARD_ACCELERATION:
+    case OD2_CMD_KEYBOARD_CLEAR_FAULT:
         return od2_keyboard_handle(command);
     default:
         return ESP_ERR_NOT_SUPPORTED;
@@ -856,6 +875,9 @@ static void execute_command(const od2_command_t *command, bool publish)
     if (command->type == OD2_CMD_KEYBOARD_SPEED && error == ESP_OK) {
         s_app_stored.keyboard_speed_rpm = (uint16_t)command->int_value;
         error = od2_app_stored_save_speed((uint16_t)command->int_value);
+    } else if (command->type == OD2_CMD_FOLLOW_SAFE_DISTANCE && error == ESP_OK) {
+        s_app_stored.keyboard_follow_safe_distance_mm = (uint8_t)command->int_value;
+        error = od2_app_stored_save_follow_safe_distance((uint8_t)command->int_value);
     } else if (command->type == OD2_CMD_DESK_SPEED_LIMIT && error == ESP_OK) {
         s_app_stored.desk_speed_limit = (uint8_t)command->int_value;
         s_app_stored.desk_speed_limit_valid = true;
@@ -871,6 +893,7 @@ static void execute_command(const od2_command_t *command, bool publish)
     } else if (is_follow_command(command->type) && error != ESP_OK) {
         os_error = OD2_ERROR_BUSY;
     }
+    refresh_control_snapshot();
     if (error != ESP_OK) {
         APP_LOGW(TAG, "Command rejected type=%u error=%s", (unsigned)command->type,
                  esp_err_to_name(error));
@@ -988,11 +1011,12 @@ esp_err_t od2_control_start(void)
         return console_error;
     }
     (void)od2_app_stored_load(&s_app_stored);
+    (void)od2_follow_service_set_safe_distance(s_app_stored.keyboard_follow_safe_distance_mm);
     memcpy(s_gear_height_mm, s_app_stored.gear_height_mm, sizeof(s_gear_height_mm));
     for (size_t index = 0U; index < OD2_GEAR_COUNT; ++index) {
         s_gear_keyboard_mm[index] = (float)s_app_stored.gear_keyboard_tenth_mm[index] / 10.0F;
     }
-    refresh_gear_snapshot();
+    refresh_control_snapshot();
     const od2_command_t speed_command = {
         .type = OD2_CMD_KEYBOARD_SPEED,
         .source = OD2_SOURCE_UNKNOWN,

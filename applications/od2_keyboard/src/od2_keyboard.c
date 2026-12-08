@@ -183,6 +183,17 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
         return s_driver->ops->set_speed_rpm != NULL
                    ? s_driver->ops->set_speed_rpm(s_driver->context, (uint16_t)command->int_value)
                    : ESP_ERR_NOT_SUPPORTED;
+    case OD2_CMD_KEYBOARD_ACCELERATION:
+        if (command->int_value < 0 ||
+            command->int_value > (int32_t)OD2_KEYBOARD_MAX_ACCELERATION_MS_PER_RPM) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        return s_driver->ops->set_acceleration_ms_per_rpm != NULL
+                   ? s_driver->ops->set_acceleration_ms_per_rpm(
+                         s_driver->context, (uint8_t)command->int_value)
+                   : ESP_ERR_NOT_SUPPORTED;
+    case OD2_CMD_KEYBOARD_CLEAR_FAULT:
+        return od2_keyboard_clear_fault();
     default:
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -238,6 +249,11 @@ bool od2_keyboard_is_ready(void)
             s_state == KEYBOARD_APP_OUTER_LIMIT);
 }
 
+const char *od2_keyboard_driver_identifier(void)
+{
+    return s_driver != NULL ? s_driver->identifier : "";
+}
+
 float od2_keyboard_command_max_mm(void)
 {
     return s_driver != NULL ? s_driver->command_max_mm : 0.0F;
@@ -278,4 +294,14 @@ esp_err_t od2_keyboard_emergency_stop(void)
         return s_driver->ops->emergency_stop(s_driver->context);
     }
     return od2_keyboard_stop_motion();
+}
+
+esp_err_t od2_keyboard_clear_fault(void)
+{
+    if (s_driver == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return s_driver->ops->clear_fault != NULL
+               ? s_driver->ops->clear_fault(s_driver->context)
+               : ESP_ERR_NOT_SUPPORTED;
 }

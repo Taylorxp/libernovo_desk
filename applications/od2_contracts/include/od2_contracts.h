@@ -15,6 +15,10 @@
 #define OD2_REQUEST_ID_BYTES 65U
 #define OD2_KEYBOARD_DEFAULT_SPEED_RPM 40U
 #define OD2_KEYBOARD_MAX_SPEED_RPM 210U
+#define OD2_KEYBOARD_MAX_ACCELERATION_MS_PER_RPM 255U
+#define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM 15U
+#define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM 50U
+#define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM 20U
 
 /** 事件归属组件。 */
 typedef enum od2_component {
@@ -70,7 +74,10 @@ typedef enum od2_command_type {
     OD2_CMD_KEYBOARD_STOP,
     OD2_CMD_KEYBOARD_EMERGENCY_STOP,
     OD2_CMD_KEYBOARD_HOME,
+    OD2_CMD_KEYBOARD_ACCELERATION,
+    OD2_CMD_KEYBOARD_CLEAR_FAULT,
     OD2_CMD_FOLLOW_SET,
+    OD2_CMD_FOLLOW_SAFE_DISTANCE,
     OD2_CMD_LIFT_COORDINATION_SET,
     OD2_CMD_STATE_QUERY,
     OD2_CMD_MESH_RESET,
@@ -123,6 +130,11 @@ typedef struct od2_gear_action_snapshot {
 typedef struct od2_control_snapshot {
     bool gear_sequence_active;
     uint8_t gear_phase;
+    uint16_t keyboard_speed_rpm; /**< 当前小桌板跟随、行程和回零共用速度，单位 rpm。 */
+    uint8_t desk_speed_limit; /**< 当前桌面速度上限协议值。 */
+    uint8_t desk_run_speed; /**< 当前桌面运行速度协议值。 */
+    bool desk_speed_limit_valid; /**< 是否存在可上报的桌面速度上限。 */
+    bool desk_run_speed_valid; /**< 是否存在可上报的桌面运行速度。 */
     od2_gear_action_snapshot_t gear_action;
     uint16_t gear_heights_mm[OD2_GEAR_COUNT];
     float gear_keyboard_mm[OD2_GEAR_COUNT];
@@ -135,6 +147,8 @@ typedef enum od2_keyboard_driver_capability {
     OD2_KEYBOARD_CAP_CURRENT = 1U << 2,
     OD2_KEYBOARD_CAP_SPEED_LIMIT = 1U << 3,
     OD2_KEYBOARD_CAP_EMERGENCY_STOP = 1U << 4,
+    OD2_KEYBOARD_CAP_ACCELERATION = 1U << 5,
+    OD2_KEYBOARD_CAP_CLEAR_FAULT = 1U << 6,
 } od2_keyboard_driver_capability_t;
 
 /** 小桌板驱动状态分类。 */
@@ -154,12 +168,14 @@ typedef struct od2_keyboard_snapshot {
     bool limit_active;
     bool moving;
     bool fault;
+    bool homing_failed;
     bool outer_limit_reached;
     od2_keyboard_state_t state;
     float position_mm;
     float target_mm;
     float velocity_rpm;
     uint16_t current_ma;
+    uint8_t acceleration_ms_per_rpm;
     uint8_t fault_code;
     uint8_t homing_phase;
     uint32_t sampled_ms;
@@ -171,9 +187,11 @@ typedef struct od2_keyboard_driver_ops {
     void (*stop)(void *context);
     esp_err_t (*set_target_um)(void *context, int32_t target_um);
     esp_err_t (*set_speed_rpm)(void *context, uint16_t speed_rpm);
+    esp_err_t (*set_acceleration_ms_per_rpm)(void *context, uint8_t acceleration_ms_per_rpm);
     esp_err_t (*home)(void *context);
     esp_err_t (*stop_motion)(void *context);
     esp_err_t (*emergency_stop)(void *context);
+    esp_err_t (*clear_fault)(void *context);
     bool (*get_snapshot)(void *context, od2_keyboard_snapshot_t *snapshot);
 } od2_keyboard_driver_ops_t;
 
@@ -194,6 +212,7 @@ typedef struct od2_tof_slot {
     bool distance_valid;
     bool too_close;
     float distance_mm;
+    uint16_t error_code;
     uint32_t sampled_ms;
 } od2_tof_slot_t;
 

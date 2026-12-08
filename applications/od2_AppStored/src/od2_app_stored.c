@@ -31,6 +31,7 @@ static void set_defaults(od2_app_stored_t *app_stored)
     memcpy(app_stored->gear_height_mm, heights, sizeof(heights));
     memcpy(app_stored->gear_keyboard_tenth_mm, keyboards, sizeof(keyboards));
     app_stored->keyboard_speed_rpm = OD2_KEYBOARD_DEFAULT_SPEED_RPM;
+    app_stored->keyboard_follow_safe_distance_mm = OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM;
     app_stored->desk_speed_limit = 0U;
     app_stored->desk_run_speed = 0U;
     app_stored->desk_speed_limit_valid = false;
@@ -56,6 +57,12 @@ esp_err_t od2_app_stored_load(od2_app_stored_t *app_stored)
         saved_speed >= 1U && saved_speed <= OD2_KEYBOARD_MAX_SPEED_RPM;
     if (has_saved_speed) {
         app_stored->keyboard_speed_rpm = saved_speed;
+    }
+    uint8_t follow_safe_distance = 0U;
+    if (nvs_get_u8(handle, "follow_safe", &follow_safe_distance) == ESP_OK &&
+        follow_safe_distance >= OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM &&
+        follow_safe_distance <= OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM) {
+        app_stored->keyboard_follow_safe_distance_mm = follow_safe_distance;
     }
     uint8_t desk_speed = 0U;
     if (nvs_get_u8(handle, "desk_lim_spd", &desk_speed) == ESP_OK) {
@@ -126,6 +133,27 @@ esp_err_t od2_app_stored_save_speed(uint16_t speed_rpm)
     esp_err_t error = nvs_open("od2_prefs", NVS_READWRITE, &handle);
     if (error == ESP_OK) {
         error = nvs_set_u16(handle, "tray_speed", speed_rpm);
+    }
+    if (error == ESP_OK) {
+        error = nvs_commit(handle);
+    }
+    if (handle != 0U) {
+        nvs_close(handle);
+    }
+    return error;
+}
+
+/* 保存一次随动最终保持距离。 */
+esp_err_t od2_app_stored_save_follow_safe_distance(uint8_t distance_mm)
+{
+    if (distance_mm < OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM ||
+        distance_mm > OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t handle = 0;
+    esp_err_t error = nvs_open("od2_prefs", NVS_READWRITE, &handle);
+    if (error == ESP_OK) {
+        error = nvs_set_u8(handle, "follow_safe", distance_mm);
     }
     if (error == ESP_OK) {
         error = nvs_commit(handle);

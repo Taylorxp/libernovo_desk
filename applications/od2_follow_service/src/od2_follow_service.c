@@ -11,13 +11,11 @@
 #include "od2_keyboard.h"
 
 enum {
-    FOLLOW_TARGET_DISTANCE_MM = 20,
     FOLLOW_TARGET_DEADBAND_MM = 1,
     FOLLOW_OUTER_COMPLETE_TOLERANCE_MM = 2,
     FOLLOW_NO_TARGET_CONFIRM_MS = 500U,
-    FOLLOW_TIMEOUT_MS = 30000U,
+    FOLLOW_TIMEOUT_MS = 140000U,
     FOLLOW_TARGET_UPDATE_MS = 50U,
-    FOLLOW_SAFE_DISTANCE_MM = 20,
     FOLLOW_FAR_TRIGGER_MM = 100,
     FOLLOW_FAR_CLEAR_MM = 90,
     FOLLOW_NEAR_STOP_MM = 8,
@@ -25,7 +23,6 @@ enum {
     FOLLOW_DESK_STABLE_MS = 500U,
     FOLLOW_SAMPLE_MAX_AGE_MS = 1000U,
     FOLLOW_DEADBAND_MM = 4,
-    FOLLOW_REACQUIRE_MIN_MM = FOLLOW_SAFE_DISTANCE_MM + FOLLOW_DEADBAND_MM,
 };
 
 static const char *TAG = "od2_follow";
@@ -33,6 +30,7 @@ static const float s_follow_step_mm = 20.0F;
 static bool s_started;
 static bool s_follow_enabled;
 static bool s_coordination_enabled;
+static uint8_t s_follow_safe_distance_mm = OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM;
 static od2_follow_state_t s_state;
 static od2_tof_slot_t s_tof[3];
 static size_t s_tof_count;
@@ -172,7 +170,7 @@ static void complete_follow(bool success, esp_err_t error, uint32_t os_error)
     s_completion_os_error = os_error;
     ++s_completion_sequence;
     APP_LOGI(TAG, "Follow completed success=%u distance_target_mm=%d position_mm=%.1f target_mm=%.1f",
-             (unsigned int)success, FOLLOW_TARGET_DISTANCE_MM, (double)s_last_position_mm,
+             (unsigned int)success, (int)s_follow_safe_distance_mm, (double)s_last_position_mm,
              (double)s_last_target_mm);
 }
 
@@ -186,7 +184,7 @@ static bool follow_target_reached(uint32_t now_ms)
         }
         if (slot->too_close ||
             (slot->distance_valid && isfinite(slot->distance_mm) &&
-             slot->distance_mm <= FOLLOW_TARGET_DISTANCE_MM)) {
+             slot->distance_mm <= (float)s_follow_safe_distance_mm)) {
             return true;
         }
     }
@@ -255,7 +253,7 @@ static void update_one_shot_follow(const od2_desk_snapshot_t *desk,
             APP_LOGI(TAG, "One-shot follow target acquired distance=%.1f mm", (double)distance_mm);
         }
         float current_mm = keyboard->position_mm >= 0.0F ? keyboard->position_mm : s_last_target_mm;
-        float target_mm = current_mm + distance_mm - FOLLOW_TARGET_DISTANCE_MM;
+        float target_mm = current_mm + distance_mm - (float)s_follow_safe_distance_mm;
         if (target_mm < s_last_target_mm) {
             target_mm = s_last_target_mm;
         }
@@ -325,6 +323,7 @@ void od2_follow_service_stop(void)
     }
     s_follow_enabled = false;
     s_coordination_enabled = false;
+    s_follow_safe_distance_mm = OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM;
     s_started = false;
     s_state = OD2_FOLLOW_DISABLED;
 }
@@ -361,6 +360,20 @@ esp_err_t od2_follow_service_set_enabled(bool follow_enabled, bool coordination_
     if (!follow_enabled || settings_changed) {
         s_target_present = false;
     }
+    return ESP_OK;
+}
+
+esp_err_t od2_follow_service_set_safe_distance(uint8_t distance_mm)
+{
+    if (!s_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (distance_mm < OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM ||
+        distance_mm > OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_follow_safe_distance_mm = distance_mm;
+    APP_LOGI(TAG, "Follow safe distance set: %u mm", (unsigned)distance_mm);
     return ESP_OK;
 }
 
@@ -448,12 +461,13 @@ void od2_follow_service_update(const od2_desk_snapshot_t *desk,
         s_far_started_ms = 0U;
         APP_LOGI(TAG, "Follow target acquired distance=%.1f mm", distance_mm);
     }
-    if (distance_mm < FOLLOW_SAFE_DISTANCE_MM - FOLLOW_DEADBAND_MM) {
+    if (distance_mm < (float)s_follow_safe_distance_mm - FOLLOW_DEADBAND_MM) {
         s_state = OD2_FOLLOW_RETRACTING;
         move_toward(-s_follow_step_mm);
         return;
     }
-    if (target_reacquired && distance_mm > FOLLOW_REACQUIRE_MIN_MM) {
+    if (target_reacquired &&
+        distance_mm > (float)(s_follow_safe_distance_mm + FOLLOW_DEADBAND_MM)) {
         s_state = OD2_FOLLOW_EXTENDING;
         move_toward(s_follow_step_mm);
         return;
@@ -492,6 +506,7 @@ bool od2_follow_service_get_status(od2_follow_status_t *status)
     status->state = s_state;
     status->follow_enabled = s_follow_enabled;
     status->coordination_enabled = s_coordination_enabled;
+    status->follow_safe_distance_mm = s_follow_safe_distance_mm;
     status->completion_success = s_completion_success;
     status->completion_sequence = s_completion_sequence;
     status->completion_error = s_completion_error;

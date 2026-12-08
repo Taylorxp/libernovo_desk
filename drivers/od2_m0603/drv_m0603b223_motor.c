@@ -40,8 +40,8 @@
 #define DEFAULT_MAX_SPEED_RAW        400
 #define HARD_MAX_SPEED_RAW           2100
 #define NORMAL_MAX_SPEED_RPM         210U
-#define HOMING_SPEED_RAW             400
-#define HOMING_TIMEOUT_MS            25000U
+#define HOMING_MIN_TIMEOUT_MS        25000U
+#define HOMING_TIMEOUT_MARGIN_MS     5000U
 #define HOMING_SETTLE_TOUT_MS        2000U
 #define HOMING_BRAKE_RETRY_MS        100U
 #define HOMING_SETTLE_SAMPLES        5U
@@ -216,6 +216,23 @@ static bool elapsed(uint32_t now_ms, uint32_t deadline_ms)
     return (int32_t)(now_ms - deadline_ms) >= 0;
 }
 
+/* 按当前共用速度覆盖完整行程并保留停车余量，计算回零总超时。 */
+static uint32_t homing_timeout_ms(void)
+{
+    const int32_t speed_raw =
+        motor_.motion.max_speed_raw > 0 ? motor_.motion.max_speed_raw : DEFAULT_MAX_SPEED_RAW;
+    const int64_t travel_ms =
+        TRAVEL_UM * 600000LL / ((int64_t)MICROMETERS_PER_REVOLUTION * speed_raw);
+    const int64_t timeout_ms = travel_ms + HOMING_TIMEOUT_MARGIN_MS;
+    if (timeout_ms < HOMING_MIN_TIMEOUT_MS) {
+        return HOMING_MIN_TIMEOUT_MS;
+    }
+    if (timeout_ms > UINT32_MAX) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)timeout_ms;
+}
+
 /** @brief 将固定长度帧放入发送队列。 */
 static bool enqueue_frame(const uint8_t *frame)
 {
@@ -335,6 +352,13 @@ static bool stop_motion_safely(void)
         return false;
     }
     return true;
+}
+
+/* 判断当前回零流程是否仍占用电机控制。 */
+static bool homing_phase_active(motor_homing_phase_t phase)
+{
+    return phase == MOTOR_HOMING_WAITING || phase == MOTOR_HOMING_SEEKING ||
+           phase == MOTOR_HOMING_LIMIT_SETTLING;
 }
 
 /** @brief 判断速度环、使能与反馈是否同时就绪。 */
@@ -626,7 +650,7 @@ static void begin_limit_settle(uint32_t now_ms)
         return;
     }
     if (motor_.homing.phase == MOTOR_HOMING_DONE) {
-        motor_.homing.overall_deadline_ms = now_ms + HOMING_TIMEOUT_MS;
+        motor_.homing.overall_deadline_ms = now_ms + homing_timeout_ms();
     }
     if (!stop_motion_safely()) {
         fail_homing("limit brake queue failed");
@@ -667,7 +691,7 @@ static void begin_homing_seek(void)
     motor_.homing.stable_samples = 0U;
     motor_.motion.moving         = true;
     motor_.motion.zero_sent      = false;
-    APP_LOGI(TAG, "Homing started: retract at %u rpm", HOMING_SPEED_RAW / 10U);
+    APP_LOGI(TAG, "Homing started: retract at %u rpm", motor_.motion.max_speed_raw / 10U);
 }
 
 /** @brief 限位在静止确认阶段释放时继续寻找真实限位。 */
@@ -757,7 +781,7 @@ static void process_homing(uint32_t now_ms)
     case MOTOR_HOMING_SEEKING:
         if (active) {
             begin_limit_settle(now_ms);
-        } else if (!enqueue_control(HOMING_SPEED_RAW, false)) {
+        } else if (!enqueue_control(motor_.motion.max_speed_raw, false)) {
             fail_homing("seek command queue failed");
         }
         break;
@@ -913,7 +937,7 @@ static void restart_homing_after_feedback_error(uint32_t now_ms)
 {
     (void)stop_motion_safely();
     motor_.homing.phase                   = MOTOR_HOMING_WAITING;
-    motor_.homing.overall_deadline_ms     = now_ms + HOMING_TIMEOUT_MS;
+    motor_.homing.overall_deadline_ms     = now_ms + homing_timeout_ms();
     motor_.homing.deadline_ms             = motor_.homing.overall_deadline_ms;
     motor_.homing.stable_samples          = 0U;
     motor_.homing.settle_retry_count      = 0U;
@@ -1563,7 +1587,7 @@ bool drv_m0603b223_motor_start_homing(void)
         request_loop_mode(MOTOR_LOOP_MODE_SPEED, "homing requested", now_ms);
     }
     motor_.homing.phase                    = MOTOR_HOMING_WAITING;
-    motor_.homing.overall_deadline_ms      = now_ms + HOMING_TIMEOUT_MS;
+    motor_.homing.overall_deadline_ms      = now_ms + homing_timeout_ms();
     motor_.homing.deadline_ms              = motor_.homing.overall_deadline_ms;
     motor_.homing.stable_samples           = 0U;
     motor_.homing.settle_retry_count       = 0U;
@@ -1605,11 +1629,16 @@ bool drv_m0603b223_motor_set_target(int32_t target_um)
 
 bool drv_m0603b223_motor_set_speed_limit_rpm(uint16_t speed_rpm)
 {
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     if (!motor_.initialized || speed_rpm == 0U || speed_rpm > NORMAL_MAX_SPEED_RPM) {
         return false;
     }
     motor_.motion.max_speed_raw       = (int16_t)(speed_rpm * 10U);
     motor_.telemetry.target_speed_rpm = speed_rpm;
+    if (motor_.homing.phase == MOTOR_HOMING_WAITING || motor_.homing.phase == MOTOR_HOMING_SEEKING) {
+        motor_.homing.overall_deadline_ms = now_ms + homing_timeout_ms();
+        motor_.homing.deadline_ms         = motor_.homing.overall_deadline_ms;
+    }
     return true;
 }
 
@@ -1645,12 +1674,58 @@ bool drv_m0603b223_motor_stop(void)
     return true;
 }
 
+bool drv_m0603b223_motor_clear_fault(void)
+{
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    const bool feedback_online = motor_.telemetry.online && motor_.telemetry.mode_ready;
+    const bool position_ready =
+        motor_.position.raw_valid && now_ms - motor_.comm.last_position_ms < POSITION_TIMEOUT_MS;
+    const bool control_stopped =
+        motor_.telemetry.control_valid && motor_.telemetry.speed_raw == 0;
+    const bool hardware_fault_free =
+        motor_.telemetry.fault_code == 0U && !motor_.homing.limit_read_failed;
+    if (!motor_.initialized || motor_.motion.moving || motor_.motion.settling ||
+        homing_phase_active(motor_.homing.phase)) {
+        APP_LOGW(TAG, "Fault clear rejected: driver not ready or motion active");
+        return false;
+    }
+    if (!feedback_online || !position_ready || !control_stopped || !hardware_fault_free) {
+        APP_LOGW(TAG, "Fault clear rejected: feedback unsafe or hardware fault active");
+        return false;
+    }
+    const bool restart_homing =
+        motor_.homing.phase == MOTOR_HOMING_FAILED || !motor_.position.origin_valid;
+    motor_.motion.fault_latched = false;
+    motor_.motion.stall_low_current_timing = false;
+    motor_.motion.stall_clear_armed = false;
+    motor_.telemetry.fault_code = 0U;
+    motor_.telemetry.homing_failed = false;
+    motor_.motion.zero_sent = false;
+    motor_.comm.last_zero_control_ms = now_ms - CONTROL_RETRY_MS;
+    if (restart_homing) {
+        motor_.homing.phase = MOTOR_HOMING_NOT_STARTED;
+        motor_.homing.stable_samples = 0U;
+        motor_.homing.settle_retry_count = 0U;
+        motor_.motion.target_um = 0;
+        motor_.position.origin_valid = false;
+        motor_.telemetry.origin_valid = false;
+        motor_.telemetry.position_um = -1;
+    }
+    APP_LOGI(TAG, "Recoverable fault cleared: restart_homing=%u", (unsigned)restart_homing);
+    if (restart_homing && !drv_m0603b223_motor_start_homing()) {
+        fail_homing("homing restart rejected after fault clear");
+        return false;
+    }
+    return true;
+}
+
 bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *telemetry)
 {
     if (!motor_.initialized || telemetry == NULL)
         return false;
     *telemetry        = motor_.telemetry;
     telemetry->moving = motor_.motion.moving || motor_.motion.settling;
+    telemetry->fault_latched = motor_.motion.fault_latched;
     return true;
 }
 

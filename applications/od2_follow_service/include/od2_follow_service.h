@@ -17,6 +17,7 @@ typedef struct od2_follow_status {
     od2_follow_state_t state;
     bool follow_enabled;
     bool coordination_enabled;
+    uint8_t follow_safe_distance_mm;
     bool completion_success;
     uint32_t completion_sequence;
     esp_err_t completion_error;
@@ -26,6 +27,7 @@ typedef struct od2_follow_status {
 esp_err_t od2_follow_service_start(void);
 void od2_follow_service_stop(void);
 esp_err_t od2_follow_service_set_enabled(bool follow_enabled, bool coordination_enabled);
+esp_err_t od2_follow_service_set_safe_distance(uint8_t distance_mm);
 void od2_follow_service_set_tof_count(size_t count);
 void od2_follow_service_set_tof(const od2_tof_slot_t *slot, size_t index);
 void od2_follow_service_update(const od2_desk_snapshot_t *desk,

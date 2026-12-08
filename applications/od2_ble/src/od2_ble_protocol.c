@@ -32,6 +32,7 @@
 #include "od2_keyboard.h"
 #include "od2_supervisor.h"
 #include "od2_sys_notify_bridge.h"
+#include "od2_tof_service.h"
 #include "sys_notify.h"
 
 enum {
@@ -383,6 +384,33 @@ static const char *keyboard_motion_text(const od2_keyboard_snapshot_t *keyboard)
     return keyboard->moving ? "forward" : "idle";
 }
 
+/* 将一次性随动状态映射为 adapter 可解析的稳定文字。 */
+static const char *follow_status_text(od2_follow_state_t state)
+{
+    switch (state) {
+    case OD2_FOLLOW_PRECHECK:
+        return "precheck";
+    case OD2_FOLLOW_WAIT_DESK_ACTIVITY:
+        return "waiting_desk_activity";
+    case OD2_FOLLOW_RETRACTING:
+        return "retracting";
+    case OD2_FOLLOW_WAIT_DESK_STABLE:
+        return "waiting_desk_stable";
+    case OD2_FOLLOW_EXTENDING:
+        return "extending";
+    case OD2_FOLLOW_ACTIVE:
+        return "active";
+    case OD2_FOLLOW_STOPPING:
+        return "stopping";
+    case OD2_FOLLOW_FAULT:
+        return "fault";
+    case OD2_FOLLOW_COMPLETED:
+        return "completed";
+    default:
+        return "idle";
+    }
+}
+
 /* 将档位终态映射为 adapter 可解析文字。 */
 static const char *gear_action_status_text(od2_gear_action_status_t status)
 {
@@ -409,11 +437,13 @@ static void send_state(void)
     od2_desk_snapshot_t desk = { 0 };
     od2_keyboard_snapshot_t keyboard = { 0 };
     od2_follow_status_t follow = { 0 };
+    od2_tof_status_t tof = { 0 };
     od2_system_snapshot_t system = { 0 };
     od2_control_snapshot_t control = { 0 };
     (void)od2_desk_service_snapshot(&desk);
     (void)od2_keyboard_snapshot(&keyboard);
     (void)od2_follow_service_get_status(&follow);
+    (void)od2_tof_service_get_status(&tof);
     (void)od2_supervisor_snapshot(&system);
     (void)od2_control_snapshot(&control);
     int32_t first_component_error = 0;
@@ -446,9 +476,39 @@ static void send_state(void)
     (void)cJSON_AddNumberToObject(root, "keyboard_position_mm", keyboard_position_mm);
     (void)cJSON_AddBoolToObject(root, "keyboard_moving", keyboard.moving);
     (void)cJSON_AddStringToObject(root, "keyboard_motion", keyboard_motion_text(&keyboard));
+    (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_SPEED_RPM, control.keyboard_speed_rpm);
+    (void)cJSON_AddNumberToObject(root, "keyboard_stepper_acceleration_ms_per_rpm",
+                                  keyboard.acceleration_ms_per_rpm);
+    if (control.desk_speed_limit_valid) {
+        (void)cJSON_AddNumberToObject(root, "desk_speed_limit", control.desk_speed_limit);
+    }
+    if (control.desk_run_speed_valid) {
+        (void)cJSON_AddNumberToObject(root, "desk_run_speed", control.desk_run_speed);
+    }
     (void)cJSON_AddStringToObject(root, "keyboard_move_error", keyboard.fault ? "keyboard fault" : "none");
     (void)cJSON_AddStringToObject(root, "keyboard_stepper_fault", keyboard.fault ? "fault" : "none");
-    (void)cJSON_AddBoolToObject(root, "keyboard_follow_mode", follow.follow_enabled);
+    (void)cJSON_AddStringToObject(root, "keyboard_motor_model", od2_keyboard_driver_identifier());
+    (void)cJSON_AddNumberToObject(root, "keyboard_motor_error_code", keyboard.fault_code);
+    (void)cJSON_AddStringToObject(root, "keyboard_follow_status", follow_status_text(follow.state));
+    (void)cJSON_AddNumberToObject(root, "keyboard_follow_safe_distance_mm",
+                                  follow.follow_safe_distance_mm);
+    for (size_t index = 0U; index < 3U; ++index) {
+        const bool present = index < tof.slot_count;
+        const float distance_mm =
+            present && tof.slots[index].distance_valid ? tof.slots[index].distance_mm : -1.0F;
+        const uint32_t error_code = present ? tof.slots[index].error_code : UINT16_MAX;
+        char distance_field[40];
+        char error_field[40];
+        if (index == 0U) {
+            (void)snprintf(distance_field, sizeof(distance_field), "keyboard_tof_distance_mm");
+        } else {
+            (void)snprintf(distance_field, sizeof(distance_field), "keyboard_tof_distance%umm",
+                           (unsigned)(index + 1U));
+        }
+        (void)snprintf(error_field, sizeof(error_field), "keyboard_tof_%u_error_code", (unsigned)(index + 1U));
+        (void)cJSON_AddNumberToObject(root, distance_field, distance_mm);
+        (void)cJSON_AddNumberToObject(root, error_field, error_code);
+    }
     (void)cJSON_AddBoolToObject(root, "keyboard_tray_lift_coordination", follow.coordination_enabled);
     (void)cJSON_AddBoolToObject(root, "keyboard_follow_origin_confirmed", keyboard.origin_valid);
     (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_CURRENT_MA, keyboard.current_ma);
@@ -618,8 +678,19 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
     const cJSON *keyboard_pos = cJSON_GetObjectItemCaseSensitive(root, "keyboard_position_mm");
     const cJSON *keyboard_speed =
         cJSON_GetObjectItemCaseSensitive(root, DESK_BLE_FIELD_KEYBOARD_SPEED_RPM);
+    if (!cJSON_IsNumber(keyboard_speed)) {
+        keyboard_speed =
+            cJSON_GetObjectItemCaseSensitive(root, DESK_BLE_FIELD_KEYBOARD_LEGACY_SPEED_RPM);
+    }
     const cJSON *keyboard_motion = cJSON_GetObjectItemCaseSensitive(root, "keyboard_motion");
-    const cJSON *follow = cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_mode");
+    const cJSON *keyboard_acceleration =
+        cJSON_GetObjectItemCaseSensitive(root, "keyboard_stepper_acceleration_ms_per_rpm");
+    const cJSON *keyboard_clear_fault =
+        cJSON_GetObjectItemCaseSensitive(root, "keyboard_stepper_clear_fault");
+    const cJSON *follow_start = cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_start");
+    const cJSON *follow_legacy = cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_mode");
+    const cJSON *follow_safe_distance =
+        cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_safe_distance_mm");
     const cJSON *coordination = cJSON_GetObjectItemCaseSensitive(root, "keyboard_tray_lift_coordination");
     const cJSON *desk_emergency = cJSON_GetObjectItemCaseSensitive(root, "desk_emergency_stop");
     const cJSON *desk_memory_run = cJSON_GetObjectItemCaseSensitive(root, "desk_memory_run");
@@ -673,6 +744,29 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
             .int_value = (int32_t)keyboard_speed->valuedouble,
         };
         result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(keyboard_acceleration)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_KEYBOARD_ACCELERATION,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)keyboard_acceleration->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(follow_safe_distance)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_FOLLOW_SAFE_DISTANCE,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)follow_safe_distance->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsTrue(keyboard_clear_fault)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_KEYBOARD_CLEAR_FAULT,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+        };
+        result = submit_direct_command(&command);
     } else if (cJSON_IsString(keyboard_motion)) {
         od2_command_type_t type;
         float target_mm = 0.0F;
@@ -685,12 +779,12 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
             };
             result = submit_direct_command(&command);
         }
-    } else if (cJSON_IsBool(follow)) {
+    } else if (cJSON_IsTrue(follow_start) || cJSON_IsTrue(follow_legacy)) {
         const direct_command_request_t command = {
             .type = OD2_CMD_FOLLOW_SET,
             .request_id = request_id,
             .action_id = action_id[0] != '\0' ? action_id : NULL,
-            .bool_value = cJSON_IsTrue(follow),
+            .bool_value = true,
         };
         result = submit_direct_command(&command);
     } else if (cJSON_IsBool(coordination)) {

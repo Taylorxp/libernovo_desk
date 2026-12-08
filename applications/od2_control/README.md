@@ -6,7 +6,9 @@
 
 控制组件持有自己的 `sys_notify_message_t` 静态队列并在控制任务内消费；订阅回调不运行在 Broker 任务中。
 
-手控器 SW6 和远端 `keyboard_follow_mode` 都启动一次性距离随动，完成后自动关闭并通过原请求标识向 adapter 上报成功或失败。手控器触发随动不修改升降联动，`keyboard_tray_lift_coordination` 只切换升降联动。
+手控器 SW6 和远端一次性命令 `keyboard_follow_start=true` 都启动一次距离随动，设备直接回复是否受理；旧字段 `keyboard_follow_mode=true` 仅作为兼容别名。手控器触发随动不修改升降联动，`keyboard_tray_lift_coordination` 只切换升降联动。
+
+`keyboard_follow_safe_distance_mm` 同时是一次随动最终保持距离，范围 15～50 mm，默认 20 mm，保存到 ESP32 NVS。
 
 档位 1～3 执行原有联动流程；档位 4 当前为保留空操作，所有输入来源均不启动运动、不保存档位，也不打断正在执行的档位流程。
 
@@ -16,6 +18,6 @@
 
 桌面、键盘和档位动作分别记录受理请求与执行终态。目标未到达、桌面/键盘故障、外端堵转、超时或被新命令替代时发送异步失败事件；失败仅锁存本次动作，不阻断下一笔合法命令。手动命令执行期间暂时挂起自动跟随，避免自动目标覆盖 adapter 指令。
 
-档位 Action 支持 `gear_request_id` 和 `gear_cancel_request_id`，通过 `od2_control_snapshot()` 发布协议版本、双轴目标、执行状态和四组持久化档位；BLE 不直接访问控制任务内部变量。
+档位 Action 支持 `gear_request_id` 和 `gear_cancel_request_id`，通过 `od2_control_snapshot()` 发布协议版本、双轴目标、执行状态、四组持久化档位以及当前小桌板和桌面速度配置；BLE 不直接访问控制任务内部变量。
 
 控制任务为 6144 字节静态栈、10 ms 节拍、8 条系统通知消息队列。任务在自身上下文消费命令，只直接调用应用状态机，不访问芯片寄存器。

@@ -19,8 +19,15 @@ BLE 协议和 Mesh 分别持有自己的 `sys_notify_message_t` 静态队列，�
 控制命令采用双阶段结果：先返回 BLE 外层请求是否受理，后续运动阻挡、故障、超时或替代通过 `DeviceEvent` 上报，并在 `related_request_id` 中优先携带 adapter Action 编号。
 
 LegacyObject 状态补齐 `desk_motion`、目标高度、故障、运动文字、档位数组和 `gear_action`；
+同时上报 `keyboard_speed_rpm`、`keyboard_stepper_acceleration_ms_per_rpm`、`desk_speed_limit` 和
+`desk_run_speed` 当前配置值。
 尚未收到显式定高目标时，`desk_target_height_mm` 上报为 `null`。
 `keyboard_motion: query` 直接回执并触发一帧状态。分片大小按实际 ATT MTU 动态计算，最小 MTU 为 160。
+
+一次性随动使用 `keyboard_follow_start=true`，不占用持久开关状态；状态以 `keyboard_follow_status` 上报。
+`keyboard_stepper_clear_fault=true` 仅清除反馈安全时仍由软件锁存的故障，硬件仍报错时拒绝。
+BLE 状态固定上报三槽 `keyboard_tof_*_distance_mm` 和 `keyboard_tof_*_error_code`；未安装或读取失败槽使用距离
+`-1`、错误码 `65535`。随动安全距离通过 `keyboard_follow_safe_distance_mm` 设置和回显。
 
 Windows 删除配对不会通知设备；同一对端再次配对时，固件会删除冲突的旧 bond 并在当前连接上继续配对，且拒绝密钥长度、Secure Connections 或认证等级降级。
 

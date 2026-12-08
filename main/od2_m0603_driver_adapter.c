@@ -40,6 +40,13 @@ static esp_err_t prv_set_speed(void *context, uint16_t speed_rpm)
     return od2_m0603_link_set_speed_rpm(speed_rpm);
 }
 
+/* 直接设置 M0603 速度环加速度，不进行单位换算。 */
+static esp_err_t prv_set_acceleration(void *context, uint8_t acceleration_ms_per_rpm)
+{
+    (void)context;
+    return od2_m0603_link_set_acceleration_ms_per_rpm(acceleration_ms_per_rpm);
+}
+
 /* 请求 M0603 物理限位回零。 */
 static esp_err_t prv_home(void *context)
 {
@@ -59,6 +66,13 @@ static esp_err_t prv_emergency_stop(void *context)
 {
     (void)context;
     return od2_m0603_link_emergency_stop();
+}
+
+/* 清除 M0603 在反馈安全后可恢复的软件锁存。 */
+static esp_err_t prv_clear_fault(void *context)
+{
+    (void)context;
+    return od2_m0603_link_clear_fault();
 }
 
 /* 将 M0603 遥测转换为键盘通用快照。 */
@@ -87,13 +101,19 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
         .limit_active = driver_snapshot.limit_active,
         .moving = driver_snapshot.moving,
         .fault = driver_snapshot.fault,
+        .homing_failed = driver_snapshot.homing_failed,
         .outer_limit_reached = driver_snapshot.outer_limit_reached,
         .state = state,
         .position_mm = driver_snapshot.position_mm,
         .target_mm = driver_snapshot.target_mm,
         .velocity_rpm = driver_snapshot.velocity_rpm,
         .current_ma = driver_snapshot.current_ma,
-        .fault_code = driver_snapshot.fault_code,
+        .acceleration_ms_per_rpm = driver_snapshot.acceleration_ms_per_rpm,
+        .fault_code = driver_snapshot.outer_limit_reached
+                          ? 0U
+                          : (driver_snapshot.fault_code != 0U
+                                 ? driver_snapshot.fault_code
+                                 : ((driver_snapshot.fault_latched || driver_snapshot.homing_failed) ? UINT8_MAX : 0U)),
         .homing_phase = driver_snapshot.homing_phase,
         .sampled_ms = driver_snapshot.sampled_ms,
     };
@@ -105,16 +125,19 @@ static const od2_keyboard_driver_ops_t s_ops = {
     .stop = prv_stop,
     .set_target_um = prv_set_target,
     .set_speed_rpm = prv_set_speed,
+    .set_acceleration_ms_per_rpm = prv_set_acceleration,
     .home = prv_home,
     .stop_motion = prv_stop_motion,
     .emergency_stop = prv_emergency_stop,
+    .clear_fault = prv_clear_fault,
     .get_snapshot = prv_get_snapshot,
 };
 
 static const od2_keyboard_driver_t s_driver = {
     .identifier = "m0603b223",
     .capabilities = OD2_KEYBOARD_CAP_POSITION | OD2_KEYBOARD_CAP_HOMING | OD2_KEYBOARD_CAP_CURRENT |
-                    OD2_KEYBOARD_CAP_SPEED_LIMIT | OD2_KEYBOARD_CAP_EMERGENCY_STOP,
+                    OD2_KEYBOARD_CAP_SPEED_LIMIT | OD2_KEYBOARD_CAP_EMERGENCY_STOP |
+                    OD2_KEYBOARD_CAP_ACCELERATION | OD2_KEYBOARD_CAP_CLEAR_FAULT,
     .command_max_mm = OD2_TRAY_COMMAND_MAX_MM,
     .structural_max_mm = OD2_TRAY_STRUCTURAL_MAX_MM,
     .context = NULL,

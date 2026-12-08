@@ -31,20 +31,36 @@ static void tof_task(void *context)
 {
     (void)context;
     while (s_started) {
-        od2_tof_status_t status = { 0 };
+        od2_tof_status_t status;
         portENTER_CRITICAL(&s_lock);
-        status.slot_count = s_status.slot_count;
+        status = s_status;
         portEXIT_CRITICAL(&s_lock);
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
         for (size_t index = 0U; index < status.slot_count; ++index) {
             drv_gp2ap04vt_samp_t sample = { 0 };
             if (drv_gp2ap04vt_read_slot(index, &sample)) {
+                od2_tof_slot_t *slot = &status.slots[index];
+                slot->ready = sample.rdy;
+                slot->sample_present = true;
+                if (!sample.rdy) {
+                    slot->distance_valid = false;
+                    slot->too_close = false;
+                    slot->error_code = UINT16_MAX;
+                    slot->sampled_ms = now_ms;
+                } else if (sample.new_frm) {
+                    slot->distance_valid = sample.distance_valid;
+                    slot->too_close = sample.too_close;
+                    slot->distance_mm = sample.distance_mm;
+                    slot->error_code = sample.range_sts;
+                    slot->sampled_ms = now_ms;
+                }
+            } else {
                 status.slots[index] = (od2_tof_slot_t){
-                    .ready = sample.rdy,
-                    .sample_present = true,
-                    .distance_valid = sample.distance_valid,
-                    .too_close = sample.too_close,
-                    .distance_mm = sample.distance_mm,
+                    .ready = false,
+                    .sample_present = false,
+                    .distance_valid = false,
+                    .too_close = false,
+                    .error_code = UINT16_MAX,
                     .sampled_ms = now_ms,
                 };
             }
@@ -73,6 +89,9 @@ esp_err_t od2_tof_service_start(void)
     }
     portENTER_CRITICAL(&s_lock);
     s_status = (od2_tof_status_t){ .slot_count = slot_count };
+    for (size_t index = 0U; index < slot_count; ++index) {
+        s_status.slots[index].error_code = UINT16_MAX;
+    }
     portEXIT_CRITICAL(&s_lock);
     s_started = true;
     s_task = xTaskCreateStatic(tof_task, "tof_service", TOF_TASK_STACK_BYTES / sizeof(StackType_t), NULL,

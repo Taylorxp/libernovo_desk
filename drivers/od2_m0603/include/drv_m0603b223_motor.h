@@ -17,6 +17,7 @@ typedef struct drv_m0603b223_telemetry {
     bool     assist_active; /**< 双向手推电流助力是否正在输出。 */
     bool     moving;
     bool     control_valid;
+    bool     fault_latched;
     int32_t  position_um;
     int16_t  speed_raw;
     int16_t  iq_current_raw;
@@ -51,6 +52,8 @@ bool drv_m0603b223_motor_start_homing(void);
 bool drv_m0603b223_motor_set_speed_limit_rpm(uint16_t speed_rpm);
 /** @brief 请求停止运动。 */
 bool drv_m0603b223_motor_stop(void);
+/** @brief 清除反馈安全时仍由软件锁存的可恢复故障。 */
+bool drv_m0603b223_motor_clear_fault(void);
 /** @brief 获取最新的电机状态。 */
 bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *telemetry);
 /** @brief 设置电机串口原始帧日志是否启用。 */
