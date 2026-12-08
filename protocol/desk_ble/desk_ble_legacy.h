@@ -14,7 +14,8 @@
 /* 保留旧 App 线协议字段，应用层只引用无语义型号的常量名。 */
 #define DESK_BLE_FIELD_KEYBOARD_CURRENT_MA "keyboard_motor_bus_current_ma"
 #define DESK_BLE_FIELD_KEYBOARD_ONLINE "keyboard_motor_online"
-#define DESK_BLE_FIELD_KEYBOARD_SPEED_RPM "keyboard_motor_target_speed_rpm"
+#define DESK_BLE_FIELD_KEYBOARD_SPEED_RPM "keyboard_speed_rpm"
+#define DESK_BLE_FIELD_KEYBOARD_LEGACY_SPEED_RPM "keyboard_motor_target_speed_rpm"
 
 #ifdef __cplusplus
 extern "C" {

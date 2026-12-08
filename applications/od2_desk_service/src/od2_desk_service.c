@@ -212,6 +212,9 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         }
         return ESP_OK;
     case OD2_CMD_DESK_SPEED_LIMIT:
+        if (s_state != DESK_APP_IDLE) {
+            return ESP_ERR_INVALID_STATE;
+        }
         return command->int_value >= 0 && command->int_value <= 255 &&
                        drv_jcb35n_desk_set_spd_limit((uint8_t)command->int_value)
                    ? ESP_OK
