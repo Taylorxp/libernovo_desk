@@ -476,6 +476,8 @@ static void send_state(void)
     (void)cJSON_AddNumberToObject(root, "keyboard_position_mm", keyboard_position_mm);
     (void)cJSON_AddBoolToObject(root, "keyboard_moving", keyboard.moving);
     (void)cJSON_AddStringToObject(root, "keyboard_motion", keyboard_motion_text(&keyboard));
+    // 手控器童锁只限制本地按键，字段名与参考工程 od2 保持一致。
+    (void)cJSON_AddBoolToObject(root, "keypad_child_lock", control.hand_child_lock);
     (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_SPEED_RPM, control.keyboard_speed_rpm);
     (void)cJSON_AddNumberToObject(root, "keyboard_stepper_acceleration_ms_per_rpm",
                                   keyboard.acceleration_ms_per_rpm);

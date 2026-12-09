@@ -95,6 +95,7 @@ static control_operation_t s_follow_operation;
 static uint32_t s_follow_completion_sequence;
 static uint8_t s_last_hand_saved_gear;
 static uint32_t s_hand_gear_save_sequence;
+static bool s_hand_child_lock;
 static uint32_t s_follow_resume_after_ms;
 static uint32_t s_gear_stall_since_ms;
 static od2_control_snapshot_t s_control_snapshot;
@@ -152,6 +153,8 @@ static void refresh_control_snapshot(void)
     memcpy(next.gear_keyboard_mm, s_gear_keyboard_mm, sizeof(next.gear_keyboard_mm));
     portENTER_CRITICAL(&s_control_snapshot_lock);
     s_control_snapshot = next;
+    // 在同一个临界区内取最新童锁状态，避免整份快照回写覆盖手控器的并发更新。
+    s_control_snapshot.hand_child_lock = s_hand_child_lock;
     portEXIT_CRITICAL(&s_control_snapshot_lock);
 }
 
@@ -1103,4 +1106,14 @@ bool od2_control_get_hand_gear_save(uint8_t *gear, uint32_t *sequence)
     *sequence = s_hand_gear_save_sequence;
     portEXIT_CRITICAL(&s_control_snapshot_lock);
     return true;
+}
+
+void od2_control_set_hand_child_lock(bool locked)
+{
+    // 童锁只限制本地手控器按键，这里仅更新快照供 BLE 和串口回显。
+    portENTER_CRITICAL(&s_control_snapshot_lock);
+    s_hand_child_lock = locked;
+    s_control_snapshot.hand_child_lock = locked;
+    portEXIT_CRITICAL(&s_control_snapshot_lock);
+    APP_LOGD(TAG, "Hand child lock updated locked=%u", (unsigned)locked);
 }

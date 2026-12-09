@@ -135,6 +135,7 @@ typedef struct od2_control_snapshot {
     uint8_t desk_run_speed; /**< 当前桌面运行速度协议值。 */
     bool desk_speed_limit_valid; /**< 是否存在可上报的桌面速度上限。 */
     bool desk_run_speed_valid; /**< 是否存在可上报的桌面运行速度。 */
+    bool hand_child_lock; /**< 手控器本地童锁已启用；只屏蔽本地按键，不影响远程命令。 */
     od2_gear_action_snapshot_t gear_action;
     uint16_t gear_heights_mm[OD2_GEAR_COUNT];
     float gear_keyboard_mm[OD2_GEAR_COUNT];
