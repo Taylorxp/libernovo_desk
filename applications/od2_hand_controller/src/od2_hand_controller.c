@@ -48,6 +48,8 @@ static bool s_gear_long_handled;
 static uint32_t s_gear_save_sequence;
 static uint32_t s_gear_save_flash_started_ms;
 static uint8_t s_gear_save_display_gear;
+static char s_last_display_text[4] = { ' ', ' ', ' ', '\0' };
+static uint8_t s_last_decimal_point_mask;
 
 /* 发布统一命令，所有输入源共用相同控制路径。 */
 static void publish_command(const od2_command_t *source_command)
@@ -96,7 +98,8 @@ static bool update_gear_save_flash(uint32_t now_ms)
         text[1] = '-';
         text[2] = (char)('0' + s_gear_save_display_gear);
     }
-    (void)od2_gn1650_display_text(text);
+    // 档位保存反馈不点亮小数点。
+    (void)od2_gn1650_display_text(text, 0U);
     return true;
 }
 
@@ -116,24 +119,39 @@ static void poll_gear_save_result(uint32_t now_ms)
     }
 }
 
-/* 三数码管优先显示档位保存反馈，否则显示桌高厘米值。 */
+/* 三数码管优先显示档位保存反馈，否则按变精度显示桌高。 */
 static void update_display(uint32_t now_ms)
 {
     if (update_gear_save_flash(now_ms)) {
         return;
     }
     char text[4] = { ' ', ' ', ' ', '\0' };
+    uint8_t decimal_point_mask = 0U;
     od2_desk_snapshot_t desk = { 0 };
     if (!od2_desk_service_snapshot(&desk) || !desk.height_valid) {
         memcpy(text, "---", sizeof(text));
+    } else if (desk.height_mm < 1000) {
+        // 不足 100 cm 时保留 0.1 cm 精度，小数点叠加在第 2 位，如 755 mm 显示 75.5。
+        const unsigned height_display = desk.height_mm > 0 ? (unsigned)desk.height_mm : 0U;
+        (void)snprintf(text, sizeof(text), "%03u", height_display > 999U ? 999U : height_display);
+        decimal_point_mask = 0x02U;
     } else {
+        // 达到 100 cm 后三位无法容纳小数，退回整数厘米四舍五入显示。
         unsigned height_cm = (unsigned)((desk.height_mm + 5) / 10);
         if (height_cm > 999U) {
             height_cm = 999U;
         }
         (void)snprintf(text, sizeof(text), "%03u", height_cm);
     }
-    (void)od2_gn1650_display_text(text);
+    // 仅在显示内容变化时打印，避免 10 ms 轮询刷屏。
+    if (s_last_decimal_point_mask != decimal_point_mask ||
+        memcmp(s_last_display_text, text, sizeof(s_last_display_text)) != 0) {
+        APP_LOGD(TAG, "Display height_mm=%ld text=%s dp_mask=0x%02X", (long)desk.height_mm, text,
+                 (unsigned)decimal_point_mask);
+        memcpy(s_last_display_text, text, sizeof(s_last_display_text));
+        s_last_decimal_point_mask = decimal_point_mask;
+    }
+    (void)od2_gn1650_display_text(text, decimal_point_mask);
 }
 
 /* SW6 按下一次启动一次性随动，不修改升降联动状态。 */
