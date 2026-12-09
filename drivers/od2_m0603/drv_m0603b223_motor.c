@@ -528,6 +528,7 @@ static bool is_stall_only_fault(uint8_t fault_code)
 /** @brief 判断供电电流是否有效且低于堵转恢复阈值。 */
 static bool is_bus_current_low(void)
 {
+    /* 电流采样已由压力膜占用，本判据恒为 false，堵转恢复需显式清故障。 */
     return motor_.telemetry.bus_current_valid &&
            motor_.telemetry.bus_current_ma < motor_.config.stall_clear_current_ma;
 }
@@ -824,7 +825,8 @@ static void sample_bus_current(uint32_t now_ms)
     if (elapsed(now_ms, motor_.comm.last_current_log_ms + 1000U)) {
         motor_.comm.last_current_log_ms = now_ms;
         if (!motor_.telemetry.bus_current_valid) {
-            APP_LOGW(TAG, "Current ADC sample unavailable");
+            /* GPIO16 固定用于压力膜 A 路，电流遥测关闭，避免每秒重复告警。 */
+            APP_LOGD(TAG, "Bus current unavailable: pressure film owns GPIO16");
         }
     }
 }

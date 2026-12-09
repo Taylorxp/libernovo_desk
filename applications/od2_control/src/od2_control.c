@@ -21,6 +21,7 @@
 #include "od2_follow_service.h"
 #include "od2_keyboard.h"
 #include "od2_app_stored.h"
+#include "od2_pressure_guard.h"
 #include "od2_control_console.h"
 #include "od2_sys_notify_bridge.h"
 #include "od2_tof_service.h"
@@ -840,6 +841,14 @@ static void execute_command(const od2_command_t *command, bool publish)
         APP_LOGD(TAG, "Gear 4 reserved no-op");
         return;
     }
+    /* 压力膜保护进行中拒绝新的运动命令；停止命令放行并请求取消回升。 */
+    if (od2_pressure_guard_blocks_command(command)) {
+        if (publish) {
+            publish_result(command, ESP_ERR_INVALID_STATE, OD2_ERROR_PRESSURE_PROTECTION);
+        }
+        APP_LOGW(TAG, "Command blocked by pressure protection type=%u", (unsigned)command->type);
+        return;
+    }
     const bool is_motion = is_desk_motion(command->type) ||
                            command->type == OD2_CMD_DESK_GEAR_RUN ||
                            command->type == OD2_CMD_KEYBOARD_POSITION ||
@@ -915,6 +924,9 @@ static void execute_command(const od2_command_t *command, bool publish)
     if (s_last_dispatch_deferred) {
         return;
     }
+    od2_desk_snapshot_t pressure_desk = { 0 };
+    (void)od2_desk_service_snapshot(&pressure_desk);
+    od2_pressure_guard_note_motion(command, &pressure_desk);
     if (is_tracked_desk_command(command->type)) {
         begin_operation(&s_desk_operation, command, now_ms);
     } else if (is_tracked_keyboard_command(command->type)) {
@@ -932,6 +944,59 @@ static void execute_command(const od2_command_t *command, bool publish)
         control_operation_t immediate = { 0 };
         begin_operation(&immediate, command, now_ms);
         finish_operation(&immediate, ESP_OK, OD2_ERROR_NONE);
+    }
+}
+
+/* 判断控制层当前没有档位、待执行命令或已受理动作，供压力膜候选窗口使用。 */
+static bool pressure_controls_are_idle(void)
+{
+    const bool gear_active =
+        s_gear_phase != GEAR_IDLE && s_gear_phase != GEAR_COMPLETE && s_gear_phase != GEAR_FAULT;
+
+    return !gear_active && !s_gear_operation.active && !s_desk_operation.active &&
+           !s_keyboard_operation.active && !s_has_pending_desk_command;
+}
+
+/* 压力膜保护接管时取消旧运动、档位和随动，停止命令仍可继续进入控制层。 */
+static void takeover_by_pressure_protection(const od2_pressure_guard_action_t *action, uint32_t now_ms)
+{
+    cancel_pending_desk_command();
+    /* 仅双轴保护需要结束桌面动作记录；桌板单独保护不改变桌面运动。 */
+    if (action->stop_desk) {
+        finish_operation(&s_desk_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
+    }
+    finish_operation(&s_keyboard_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
+    cancel_gear_sequence();
+    cancel_follow_operation(OD2_ERROR_SUPERSEDED);
+    s_follow_enabled = false;
+    (void)set_follow_flags(false, s_coordination_enabled);
+    s_last_dispatch_deferred = false;
+    APP_LOGW(TAG, "Pressure protection takeover stop_desk=%u at %lu ms", (unsigned)action->stop_desk,
+             (unsigned long)now_ms);
+}
+
+/* 将压力膜保护组件本拍动作转换为桌面和小桌板服务的直接调用。 */
+static void apply_pressure_action(const od2_pressure_guard_action_t *action)
+{
+    if (action->stop_desk) {
+        const od2_command_t stop = {
+            .type = OD2_CMD_DESK_EMERGENCY_STOP,
+            .source = OD2_SOURCE_UNKNOWN,
+        };
+
+        (void)od2_desk_service_handle(&stop);
+    }
+    if (action->stop_keyboard) {
+        (void)od2_keyboard_emergency_stop();
+    }
+    if (action->raise_valid) {
+        const od2_command_t raise = {
+            .type = OD2_CMD_DESK_HEIGHT,
+            .source = OD2_SOURCE_UNKNOWN,
+            .int_value = action->raise_target_mm,
+        };
+
+        (void)od2_desk_service_handle(&raise);
     }
 }
 
@@ -956,17 +1021,34 @@ static void control_task(void *context)
         od2_keyboard_snapshot_t keyboard = { 0 };
         (void)od2_desk_service_snapshot(&desk);
         (void)od2_keyboard_snapshot(&keyboard);
+        /* 压力膜每 20 ms 采样一次，并在越限时要求急停或回升。 */
+        const od2_pressure_guard_view_t pressure_view = {
+            .desk = &desk,
+            .keyboard = &keyboard,
+            .controls_idle = pressure_controls_are_idle(),
+            .now_ms = now_ms,
+        };
+        od2_pressure_guard_action_t pressure_action = { 0 };
+        od2_pressure_guard_tick(&pressure_view, &pressure_action);
+        if (pressure_action.takeover) {
+            takeover_by_pressure_protection(&pressure_action, now_ms);
+        }
+        apply_pressure_action(&pressure_action);
+        const bool pressure_active = pressure_action.active;
         service_desk_operation(now_ms, &desk);
         service_keyboard_operation(now_ms, &keyboard);
         const bool manual_operation_active = s_desk_operation.active || s_keyboard_operation.active;
-        if (!manual_operation_active && (int32_t)(now_ms - s_follow_resume_after_ms) >= 0 &&
+        if (!pressure_active && !manual_operation_active && (int32_t)(now_ms - s_follow_resume_after_ms) >= 0 &&
             (s_gear_phase == GEAR_IDLE || s_gear_phase == GEAR_COMPLETE ||
              s_gear_phase == GEAR_FAULT)) {
             od2_follow_service_update(&desk, &keyboard, now_ms);
         }
         sync_follow_operation_outcome();
-        tick_gear();
-        service_pending_desk_command();
+        /* 保护事务进行中不推进档位和待执行桌面动作，避免与急停竞争。 */
+        if (!pressure_active) {
+            tick_gear();
+            service_pending_desk_command();
+        }
         if (last_resource_ms == 0U || now_ms - last_resource_ms >= 30000U) {
             last_resource_ms = now_ms;
             APP_LOGD(TAG, "Resource heap=%lu min_heap=%lu stack_hwm=%u",
@@ -1011,6 +1093,10 @@ esp_err_t od2_control_start(void)
         return console_error;
     }
     (void)od2_app_stored_load(&s_app_stored);
+    const esp_err_t pressure_error = od2_pressure_guard_start();
+    if (pressure_error != ESP_OK) {
+        APP_LOGW(TAG, "Pressure guard start failed: %s", esp_err_to_name(pressure_error));
+    }
     (void)od2_follow_service_set_safe_distance(s_app_stored.keyboard_follow_safe_distance_mm);
     memcpy(s_gear_height_mm, s_app_stored.gear_height_mm, sizeof(s_gear_height_mm));
     for (size_t index = 0U; index < OD2_GEAR_COUNT; ++index) {
@@ -1079,6 +1165,7 @@ void od2_control_stop(void)
     s_started = false;
     vTaskDelete(s_task);
     s_task = NULL;
+    od2_pressure_guard_stop();
     release_notify_resources();
 }
 
