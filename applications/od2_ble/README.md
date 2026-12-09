@@ -20,7 +20,8 @@ BLE 协议和 Mesh 分别持有自己的 `sys_notify_message_t` 静态队列，�
 
 LegacyObject 状态补齐 `desk_motion`、目标高度、故障、运动文字、档位数组和 `gear_action`；
 同时上报 `keyboard_speed_rpm`、`keyboard_stepper_acceleration_ms_per_rpm`、`desk_speed_limit` 和
-`desk_run_speed` 当前配置值。
+`desk_run_speed` 当前配置值。手控器本地童锁通过根字段 `keypad_child_lock` 上报，与参考工程 od2 同名，
+只表示本地按键被屏蔽，不表示远程命令受限。
 尚未收到显式定高目标时，`desk_target_height_mm` 上报为 `null`。
 `keyboard_motion: query` 直接回执并触发一帧状态。分片大小按实际 ATT MTU 动态计算，最小 MTU 为 160。
 
