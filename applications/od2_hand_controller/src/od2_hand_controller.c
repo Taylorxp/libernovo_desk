@@ -15,6 +15,7 @@
 #include "od2_contracts.h"
 #include "od2_desk_service.h"
 #include "od2_events.h"
+#include "od2_follow_service.h"
 #include "od2_gn1650.h"
 #include "sys_notify.h"
 
@@ -27,6 +28,9 @@ enum {
     HAND_GEAR_LONG_PRESS_MS = 350U,
     HAND_GEAR_SAVE_FLASH_PHASE_MS = 200U,
     HAND_GEAR_SAVE_FLASH_COUNT = 3U,
+    HAND_RESET_HOLD_MS = 5000U,
+    HAND_FOLLOW_STATUS_DISPLAY_MS = 2000U,
+    HAND_DESK_BOTTOM_HEIGHT_MM = 635,
 };
 
 static const char *TAG = "hand_ctrl";
@@ -48,6 +52,13 @@ static bool s_gear_long_handled;
 static uint32_t s_gear_save_sequence;
 static uint32_t s_gear_save_flash_started_ms;
 static uint8_t s_gear_save_display_gear;
+static uint32_t s_down_at_bottom_since_ms;
+static uint32_t s_reset_display_sample_ms;
+static bool s_reset_display_active;
+static bool s_reset_reported_for_press;
+static uint32_t s_follow_display_until_ms;
+static bool s_follow_display_valid;
+static bool s_follow_toggle_armed;
 
 /* 发布统一命令，所有输入源共用相同控制路径。 */
 static void publish_command(const od2_command_t *source_command)
@@ -116,15 +127,59 @@ static void poll_gear_save_result(uint32_t now_ms)
     }
 }
 
-/* 三数码管优先显示档位保存反馈，否则显示桌高厘米值。 */
+/* 在桌高到底并持续按下降键满五秒后进入 RST；收到新高度样本即恢复桌高。 */
+static void update_reset_display_state(const od2_desk_snapshot_t *desk, uint32_t now_ms)
+{
+    if (s_reset_display_active && desk != NULL && desk->height_valid &&
+        (int32_t)(desk->sampled_ms - s_reset_display_sample_ms) > 0) {
+        s_reset_display_active = false;
+        APP_LOGI(TAG, "Desk reset display restored by fresh height sample");
+    }
+    const bool down_pressed = (s_stable_mask & OD2_HAND_KEY_SW2) != 0U;
+    if (!down_pressed) {
+        s_down_at_bottom_since_ms = 0U;
+        s_reset_reported_for_press = false;
+        return;
+    }
+    if (desk == NULL || !desk->height_valid || desk->height_mm > HAND_DESK_BOTTOM_HEIGHT_MM) {
+        s_down_at_bottom_since_ms = 0U;
+        return;
+    }
+    if (s_down_at_bottom_since_ms == 0U) {
+        s_down_at_bottom_since_ms = now_ms;
+    }
+    if (!s_reset_reported_for_press &&
+        now_ms - s_down_at_bottom_since_ms >= HAND_RESET_HOLD_MS) {
+        s_reset_reported_for_press = true;
+        s_reset_display_active = true;
+        s_reset_display_sample_ms = desk->sampled_ms;
+        s_follow_display_valid = false;
+        APP_LOGI(TAG, "Desk reset mode entered height_mm=%ld", (long)desk->height_mm);
+    }
+}
+
+/* 三数码管优先显示 RST、档位保存反馈和随动状态，否则显示桌高。 */
 static void update_display(uint32_t now_ms)
 {
+    od2_desk_snapshot_t desk = { 0 };
+    (void)od2_desk_service_snapshot(&desk);
+    update_reset_display_state(&desk, now_ms);
+    if (s_reset_display_active) {
+        (void)od2_gn1650_display_text("RST");
+        return;
+    }
     if (update_gear_save_flash(now_ms)) {
         return;
     }
+    if (s_follow_display_valid && (int32_t)(now_ms - s_follow_display_until_ms) < 0) {
+        od2_follow_status_t status = { 0 };
+        const bool enabled = od2_follow_service_get_status(&status) && status.follow_enabled;
+        (void)od2_gn1650_display_text(enabled ? "ON " : "OFF");
+        return;
+    }
+    s_follow_display_valid = false;
     char text[4] = { ' ', ' ', ' ', '\0' };
-    od2_desk_snapshot_t desk = { 0 };
-    if (!od2_desk_service_snapshot(&desk) || !desk.height_valid) {
+    if (!desk.height_valid) {
         memcpy(text, "---", sizeof(text));
     } else {
         unsigned height_cm = (unsigned)((desk.height_mm + 5) / 10);
@@ -136,11 +191,28 @@ static void update_display(uint32_t now_ms)
     (void)od2_gn1650_display_text(text);
 }
 
-/* SW6 按下一次启动一次性随动，不修改升降联动状态。 */
-static void handle_follow_press(void)
+/* 第一次显示当前随动状态，窗口内第二次按下切换模式。 */
+static void handle_follow_press(uint32_t now_ms)
 {
-    publish_simple_command(OD2_CMD_FOLLOW_SET, 0, true);
-    APP_LOGD(TAG, "One-shot follow requested");
+    if (s_reset_display_active) {
+        return;
+    }
+    od2_follow_status_t status = { 0 };
+    if (!od2_follow_service_get_status(&status)) {
+        return;
+    }
+    if (s_follow_toggle_armed && s_follow_display_valid &&
+        (int32_t)(now_ms - s_follow_display_until_ms) < 0) {
+        const bool next_enabled = !status.follow_enabled;
+        publish_simple_command(OD2_CMD_FOLLOW_SET, 0, next_enabled);
+        s_follow_toggle_armed = false;
+        APP_LOGD(TAG, "Follow toggle requested enabled=%u", (unsigned)next_enabled);
+    } else {
+        s_follow_toggle_armed = true;
+        APP_LOGD(TAG, "Follow mode preview enabled=%u", (unsigned)status.follow_enabled);
+    }
+    s_follow_display_valid = true;
+    s_follow_display_until_ms = now_ms + HAND_FOLLOW_STATUS_DISPLAY_MS;
 }
 
 /* 把档位按键映射为 1～3 档，其他按键返回 0。 */
@@ -214,7 +286,7 @@ static void handle_press(uint8_t key, uint32_t now_ms)
     } else if (key == OD2_HAND_KEY_SW3 || key == OD2_HAND_KEY_SW4 || key == OD2_HAND_KEY_SW5) {
         begin_gear_press(key, now_ms);
     } else if (key == OD2_HAND_KEY_SW6) {
-        handle_follow_press();
+        handle_follow_press(now_ms);
     } else {
         APP_LOGD(TAG, "Unsupported hand key combination mask=%u", (unsigned)key);
     }
@@ -320,6 +392,13 @@ esp_err_t od2_hand_controller_start(void)
     s_started = true;
     s_gear_press_key = 0U;
     s_gear_long_handled = false;
+    s_down_at_bottom_since_ms = 0U;
+    s_reset_display_sample_ms = 0U;
+    s_reset_display_active = false;
+    s_reset_reported_for_press = false;
+    s_follow_display_until_ms = 0U;
+    s_follow_display_valid = false;
+    s_follow_toggle_armed = false;
     uint8_t saved_gear = 0U;
     (void)od2_control_get_hand_gear_save(&saved_gear, &s_gear_save_sequence);
     s_gear_save_display_gear = 0U;
@@ -344,5 +423,10 @@ void od2_hand_controller_stop(void)
     s_gear_press_key = 0U;
     s_gear_long_handled = false;
     s_gear_save_display_gear = 0U;
+    s_down_at_bottom_since_ms = 0U;
+    s_reset_display_active = false;
+    s_reset_reported_for_press = false;
+    s_follow_display_valid = false;
+    s_follow_toggle_armed = false;
     od2_gn1650_stop();
 }

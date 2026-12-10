@@ -12,10 +12,12 @@
 #include "od2_contracts.h"
 
 typedef struct od2_app_stored {
+    /* 触发随动的桌高变化阈值，单位毫米。 */
+    uint16_t keyboard_follow_height_delta_mm;
     uint16_t gear_height_mm[OD2_GEAR_COUNT];
     uint16_t gear_keyboard_tenth_mm[OD2_GEAR_COUNT];
     uint16_t keyboard_speed_rpm; /**< 小桌板跟随、行程和回零共用速度，单位 rpm。 */
-    uint8_t keyboard_follow_safe_distance_mm; /**< 一次随动最终保持距离，单位 mm。 */
+    uint8_t keyboard_follow_safe_distance_mm; /**< 随动最终保持的安全距离，单位 mm。 */
     uint8_t desk_speed_limit; /**< 桌面速度上限 Type 原始值。 */
     uint8_t desk_run_speed; /**< 桌面运行速度 Type 原始值。 */
     bool desk_speed_limit_valid; /**< 是否存在已保存的桌面速度上限。 */
@@ -27,6 +29,8 @@ esp_err_t od2_app_stored_save_gears(const uint16_t heights_mm[OD2_GEAR_COUNT],
                                     const float keyboard_positions_mm[OD2_GEAR_COUNT]);
 esp_err_t od2_app_stored_save_speed(uint16_t speed_rpm);
 esp_err_t od2_app_stored_save_follow_safe_distance(uint8_t distance_mm);
+/** @brief 保存随动触发高度差，单位毫米。 */
+esp_err_t od2_app_stored_save_follow_height_delta(uint16_t height_delta_mm);
 esp_err_t od2_app_stored_save_desk_speed_limit(uint8_t speed_type);
 esp_err_t od2_app_stored_save_desk_run_speed(uint8_t speed_type);
 

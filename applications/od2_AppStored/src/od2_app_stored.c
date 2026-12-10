@@ -32,6 +32,7 @@ static void set_defaults(od2_app_stored_t *app_stored)
     memcpy(app_stored->gear_keyboard_tenth_mm, keyboards, sizeof(keyboards));
     app_stored->keyboard_speed_rpm = OD2_KEYBOARD_DEFAULT_SPEED_RPM;
     app_stored->keyboard_follow_safe_distance_mm = OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM;
+    app_stored->keyboard_follow_height_delta_mm = OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_DEFAULT_MM;
     app_stored->desk_speed_limit = 0U;
     app_stored->desk_run_speed = 0U;
     app_stored->desk_speed_limit_valid = false;
@@ -63,6 +64,12 @@ esp_err_t od2_app_stored_load(od2_app_stored_t *app_stored)
         follow_safe_distance >= OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM &&
         follow_safe_distance <= OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM) {
         app_stored->keyboard_follow_safe_distance_mm = follow_safe_distance;
+    }
+    uint16_t follow_height_delta = 0U;
+    if (nvs_get_u16(handle, "follow_delta", &follow_height_delta) == ESP_OK &&
+        follow_height_delta >= OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM &&
+        follow_height_delta <= OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM) {
+        app_stored->keyboard_follow_height_delta_mm = follow_height_delta;
     }
     uint8_t desk_speed = 0U;
     if (nvs_get_u8(handle, "desk_lim_spd", &desk_speed) == ESP_OK) {
@@ -143,7 +150,7 @@ esp_err_t od2_app_stored_save_speed(uint16_t speed_rpm)
     return error;
 }
 
-/* 保存一次随动最终保持距离。 */
+/* 保存随动最终保持的安全距离。 */
 esp_err_t od2_app_stored_save_follow_safe_distance(uint8_t distance_mm)
 {
     if (distance_mm < OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM ||
@@ -154,6 +161,27 @@ esp_err_t od2_app_stored_save_follow_safe_distance(uint8_t distance_mm)
     esp_err_t error = nvs_open("od2_prefs", NVS_READWRITE, &handle);
     if (error == ESP_OK) {
         error = nvs_set_u8(handle, "follow_safe", distance_mm);
+    }
+    if (error == ESP_OK) {
+        error = nvs_commit(handle);
+    }
+    if (handle != 0U) {
+        nvs_close(handle);
+    }
+    return error;
+}
+
+/* 保存触发随动所需的桌高变化阈值，单位毫米。 */
+esp_err_t od2_app_stored_save_follow_height_delta(uint16_t height_delta_mm)
+{
+    if (height_delta_mm < OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM ||
+        height_delta_mm > OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t handle = 0;
+    esp_err_t error = nvs_open("od2_prefs", NVS_READWRITE, &handle);
+    if (error == ESP_OK) {
+        error = nvs_set_u16(handle, "follow_delta", height_delta_mm);
     }
     if (error == ESP_OK) {
         error = nvs_commit(handle);
