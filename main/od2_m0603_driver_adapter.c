@@ -196,6 +196,7 @@ static void prv_print_motor_config(const od2_m0603_config_t *config)
     printf("  assist_min_um=%ld\r\n", (long)config->assist_min_um);
     printf("  assist_max_um=%ld\r\n", (long)config->assist_max_um);
     printf("  assist_max_speed_rpm=%u\r\n", (unsigned int)config->assist_max_speed_rpm);
+    printf("  user_modified_mask=0x%08lx\r\n", (unsigned long)config->user_modified_mask);
     printf("  limit_release_current_raw=%d\r\n", config->limit_release_current_raw);
     printf("  limit_release_max_ms=%u\r\n", (unsigned int)config->limit_release_max_ms);
     printf("  limit_release_retry_ms=%u\r\n", (unsigned int)config->limit_release_retry_ms);

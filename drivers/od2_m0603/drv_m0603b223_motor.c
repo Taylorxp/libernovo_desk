@@ -1986,6 +1986,10 @@ bool drv_m0603b223_motor_set_speed_pi(uint8_t segment, bool integral, uint32_t v
         }
         return false;
     }
+    const uint32_t modified_bit = integral
+                                      ? UINT32_C(1) << (OD2_M0603_USER_MODIFIED_SPEED_I_BASE + segment)
+                                      : UINT32_C(1) << (OD2_M0603_USER_MODIFIED_SPEED_P_BASE + segment);
+    motor_.config.user_modified_mask |= modified_bit;
     motor_.tuning.active = false;
     motor_.tuning.logged = true;
     APP_LOGI(TAG, "Speed PI write queued: segment=%u type=%c value=%lu",
@@ -2005,6 +2009,7 @@ bool drv_m0603b223_motor_reset_speed_pi(void)
     od2_m0603_config_set_defaults(&defaults);
     memcpy(motor_.config.speed_p_num, defaults.speed_p_num, sizeof(defaults.speed_p_num));
     memcpy(motor_.config.speed_i_num, defaults.speed_i_num, sizeof(defaults.speed_i_num));
+    motor_.config.user_modified_mask &= OD2_M0603_USER_MODIFIED_PARAM_MASK;
     reset_config_sync_state();
     motor_.tuning.active = false;
     motor_.tuning.logged = true;

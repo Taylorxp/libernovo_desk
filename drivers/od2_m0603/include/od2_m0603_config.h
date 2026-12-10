@@ -11,6 +11,9 @@
 #include "esp_err.h"
 
 #define OD2_M0603_SPEED_PI_SEGMENTS 8U
+#define OD2_M0603_USER_MODIFIED_SPEED_P_BASE 16U
+#define OD2_M0603_USER_MODIFIED_SPEED_I_BASE 24U
+#define OD2_M0603_USER_MODIFIED_PARAM_MASK ((UINT32_C(1) << OD2_M0603_PARAM_COUNT) - 1U)
 
 /** 可运行时修改的电机参数标识。 */
 typedef enum od2_m0603_config_param {
@@ -31,6 +34,11 @@ typedef enum od2_m0603_config_param {
     OD2_M0603_PARAM_COUNT,
 } od2_m0603_config_param_t;
 
+_Static_assert(OD2_M0603_PARAM_COUNT <= OD2_M0603_USER_MODIFIED_SPEED_P_BASE,
+               "config modified bits overlap speed P bits");
+_Static_assert(OD2_M0603_USER_MODIFIED_SPEED_I_BASE + OD2_M0603_SPEED_PI_SEGMENTS <= 32U,
+               "config modified bits exceed mask width");
+
 /** ESP32 内部维护的完整 M0603 参数表。 */
 typedef struct od2_m0603_config {
     uint16_t assist_current_raw; /**< 手推助力电流幅值，原始值。 */
@@ -49,6 +57,7 @@ typedef struct od2_m0603_config {
     uint8_t  acceleration_ms_per_rpm; /**< 速度环每 rpm 加速时间，单位 ms。 */
     uint32_t speed_p_num[OD2_M0603_SPEED_PI_SEGMENTS]; /**< 八段速度环 P 被除数。 */
     uint16_t speed_i_num[OD2_M0603_SPEED_PI_SEGMENTS]; /**< 八段速度环 I 被除数。 */
+    uint32_t user_modified_mask; /**< 用户显式修改过的参数位，全 0 表示均可应用新默认值。 */
 } od2_m0603_config_t;
 
 /** @brief 把参数表恢复为代码默认值。 */
