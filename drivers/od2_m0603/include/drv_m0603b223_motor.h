@@ -18,9 +18,16 @@ typedef struct drv_m0603b223_telemetry {
     bool     moving;
     bool     control_valid;
     bool     fault_latched;
+    bool     mode_failed; /**< 本次目标模式握手失败，可由新的控制请求重新恢复。 */
+    bool     iq_current_valid; /**< Iq 反馈是否仍在有效期内。 */
+    bool     speed_loop_active; /**< 当前是否已确认处于速度环模式。 */
+    bool     current_loop_active; /**< 是否已稳定处于电流环。 */
+    bool     homing_active; /**< 是否处于回零流程。 */
     int32_t  position_um;
+    int64_t  raw_position_ticks; /**< 未建立原点时仍可使用的连续编码器位置。 */
+    bool     raw_position_valid; /**< raw_position_ticks 是否有效。 */
     int16_t  speed_raw;
-    int16_t  iq_current_raw;
+    int16_t  iq_current_raw; /**< 电机反馈 Iq 电流原始值，不转换为 mA。 */
     int16_t  bus_current_raw;
     int16_t  control_position_raw; /**< 0x64 控制帧返回的位置反馈原始值。 */
     uint16_t bus_current_ma; /**< SA8558A 供电桥输入电流，单位 mA。 */
@@ -30,7 +37,16 @@ typedef struct drv_m0603b223_telemetry {
     uint8_t  mode;
     int16_t  assist_current_raw;
     bool     bus_current_valid; /**< 本轮供电电流采样是否有效。 */
+    uint32_t iq_current_sampled_ms; /**< 最近一次 Iq 反馈采样时刻，单位 ms。 */
+    uint32_t iq_current_sequence; /**< Iq 采样序号，用于识别新的反馈帧。 */
 } drv_m0603b223_telemetry_t;
+
+/** 速度环安全停车原因。 */
+typedef enum drv_m0603b223_speed_loop_stop_reason {
+    DRV_M0603B223_SPEED_LOOP_STOP_IQ_CURRENT = 0,
+    DRV_M0603B223_SPEED_LOOP_STOP_PROGRESS,
+    DRV_M0603B223_SPEED_LOOP_STOP_OUTWARD_LIMIT,
+} drv_m0603b223_speed_loop_stop_reason_t;
 
 /** @brief 初始化串口并启动一次上电 ID、模式与控制握手流程。 */
 bool drv_m0603b223_motor_init(void);
@@ -52,6 +68,8 @@ bool drv_m0603b223_motor_start_homing(void);
 bool drv_m0603b223_motor_set_speed_limit_rpm(uint16_t speed_rpm);
 /** @brief 请求停止运动。 */
 bool drv_m0603b223_motor_stop(void);
+/** @brief 速度环异常后停车并按指定原因切换到电流环。 */
+bool drv_m0603b223_motor_speed_loop_stall_stop(drv_m0603b223_speed_loop_stop_reason_t reason);
 /** @brief 清除反馈安全时仍由软件锁存的可恢复故障。 */
 bool drv_m0603b223_motor_clear_fault(void);
 /** @brief 获取最新的电机状态。 */

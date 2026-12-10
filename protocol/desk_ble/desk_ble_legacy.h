@@ -13,6 +13,9 @@
 
 /* 保留旧 App 线协议字段，应用层只引用无语义型号的常量名。 */
 #define DESK_BLE_FIELD_KEYBOARD_CURRENT_MA "keyboard_motor_bus_current_ma"
+#define DESK_BLE_FIELD_KEYBOARD_IQ_CURRENT_RAW "keyboard_motor_iq_current_raw"
+#define DESK_BLE_FIELD_KEYBOARD_IQ_CURRENT_VALID "keyboard_motor_iq_current_valid"
+#define DESK_BLE_FIELD_KEYBOARD_STALL_CURRENT_RAW "keyboard_speed_loop_stall_current_raw"
 #define DESK_BLE_FIELD_KEYBOARD_ONLINE "keyboard_motor_online"
 #define DESK_BLE_FIELD_KEYBOARD_SPEED_RPM "keyboard_speed_rpm"
 #define DESK_BLE_FIELD_KEYBOARD_LEGACY_SPEED_RPM "keyboard_motor_target_speed_rpm"

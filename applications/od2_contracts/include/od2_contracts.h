@@ -16,9 +16,15 @@
 #define OD2_KEYBOARD_DEFAULT_SPEED_RPM 40U
 #define OD2_KEYBOARD_MAX_SPEED_RPM 210U
 #define OD2_KEYBOARD_MAX_ACCELERATION_MS_PER_RPM 255U
+#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_DEFAULT_RAW 8192U /**< 速度环 Iq 遇阻实验初值，对应约 1 A。 */
+#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW 1U /**< 速度环 Iq 遇阻最小阈值。 */
+#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW 32767U /**< 速度环 Iq 遇阻最大阈值。 */
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM 15U
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM 50U
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM 20U
+#define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM 10U
+#define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM 800U
+#define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_DEFAULT_MM 20U
 
 /** 事件归属组件。 */
 typedef enum od2_component {
@@ -75,9 +81,11 @@ typedef enum od2_command_type {
     OD2_CMD_KEYBOARD_EMERGENCY_STOP,
     OD2_CMD_KEYBOARD_HOME,
     OD2_CMD_KEYBOARD_ACCELERATION,
+    OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT,
     OD2_CMD_KEYBOARD_CLEAR_FAULT,
     OD2_CMD_FOLLOW_SET,
     OD2_CMD_FOLLOW_SAFE_DISTANCE,
+    OD2_CMD_FOLLOW_HEIGHT_DELTA,
     OD2_CMD_LIFT_COORDINATION_SET,
     OD2_CMD_STATE_QUERY,
     OD2_CMD_MESH_RESET,
@@ -149,6 +157,7 @@ typedef enum od2_keyboard_driver_capability {
     OD2_KEYBOARD_CAP_EMERGENCY_STOP = 1U << 4,
     OD2_KEYBOARD_CAP_ACCELERATION = 1U << 5,
     OD2_KEYBOARD_CAP_CLEAR_FAULT = 1U << 6,
+    OD2_KEYBOARD_CAP_SPEED_LOOP_STALL_CURRENT = 1U << 7,
 } od2_keyboard_driver_capability_t;
 
 /** 小桌板驱动状态分类。 */
@@ -168,13 +177,22 @@ typedef struct od2_keyboard_snapshot {
     bool limit_active;
     bool moving;
     bool fault;
+    bool fault_latched; /**< 硬件已恢复后仍由软件保持的故障锁存。 */
+    bool mode_failed; /**< 当前目标模式握手失败，可由新的控制请求恢复。 */
     bool homing_failed;
     bool outer_limit_reached;
+    bool speed_loop_active; /**< 小桌板是否处于速度环模式。 */
+    bool current_loop_active; /**< 速度运动结束后是否已确认进入电流环。 */
     od2_keyboard_state_t state;
     float position_mm;
     float target_mm;
     float velocity_rpm;
     uint16_t current_ma;
+    int16_t iq_current_raw; /**< 电机反馈 Iq 电流原始值，不转换为 mA。 */
+    bool iq_current_valid; /**< Iq 反馈是否新鲜有效。 */
+    uint16_t speed_loop_stall_current_raw; /**< 当前速度环 Iq 遇阻阈值。 */
+    uint32_t iq_current_sampled_ms; /**< Iq 反馈采样时刻，单位 ms。 */
+    uint32_t iq_current_sequence; /**< Iq 反馈序号，用于识别新样本。 */
     uint8_t acceleration_ms_per_rpm;
     uint8_t fault_code;
     uint8_t homing_phase;
@@ -188,6 +206,7 @@ typedef struct od2_keyboard_driver_ops {
     esp_err_t (*set_target_um)(void *context, int32_t target_um);
     esp_err_t (*set_speed_rpm)(void *context, uint16_t speed_rpm);
     esp_err_t (*set_acceleration_ms_per_rpm)(void *context, uint8_t acceleration_ms_per_rpm);
+    esp_err_t (*set_speed_loop_stall_current_raw)(void *context, uint16_t current_raw);
     esp_err_t (*home)(void *context);
     esp_err_t (*stop_motion)(void *context);
     esp_err_t (*emergency_stop)(void *context);
