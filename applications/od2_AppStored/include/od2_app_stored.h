@@ -9,7 +9,21 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "od2_config_store.h"
 #include "od2_contracts.h"
+
+/** 应用配置域的修改位。 */
+typedef enum od2_app_stored_setting {
+    OD2_APP_SETTING_KEYBOARD_SPEED = 0,
+    OD2_APP_SETTING_FOLLOW_SAFE_DISTANCE,
+    OD2_APP_SETTING_FOLLOW_HEIGHT_DELTA,
+    OD2_APP_SETTING_DESK_SPEED_LIMIT,
+    OD2_APP_SETTING_DESK_RUN_SPEED,
+    OD2_APP_SETTING_GEAR_TABLE,
+} od2_app_stored_setting_t;
+
+_Static_assert(OD2_APP_SETTING_GEAR_TABLE < OD2_CONFIG_STORE_MASK_BITS,
+               "application setting exceeds config mask width");
 
 typedef struct od2_app_stored {
     /* 触发随动的桌高变化阈值，单位毫米。 */
@@ -22,6 +36,7 @@ typedef struct od2_app_stored {
     uint8_t desk_run_speed; /**< 桌面运行速度 Type 原始值。 */
     bool desk_speed_limit_valid; /**< 是否存在已保存的桌面速度上限。 */
     bool desk_run_speed_valid; /**< 是否存在已保存的桌面运行速度。 */
+    od2_config_store_metadata_t metadata; /**< 应用配置版本和用户修改位。 */
 } od2_app_stored_t;
 
 esp_err_t od2_app_stored_load(od2_app_stored_t *stored);

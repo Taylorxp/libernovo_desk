@@ -4,7 +4,7 @@
 
 随动开关由 `OD2_CMD_FOLLOW_SET` 的布尔值直接控制 ON/OFF，不再采用完成一次后自动关闭的语义。控制任务在桌面升降期间继续运行随动监控，仅在用户手动控制小桌板时暂停当前自动周期。
 
-随动高度差通过 `keyboard follow-delta <10..800>`、BLE `keyboard_follow_height_delta_mm` 和 adapter `desk.keyboard/follow_height_delta_mm` 修改，默认 20 mm，并保存到 NVS。安全距离继续使用 15..50 mm 范围。
+随动高度差通过 `keyboard follow-delta <10..800>`、BLE `keyboard_follow_height_delta_mm` 和 adapter `desk.keyboard/follow_height_delta_mm` 修改，默认 20 mm，并保存到 NVS。安全距离使用 15..50 mm 范围，默认 30 mm。
 
 随动开启时，档位流程只发送桌面高度命令，不执行档位保存的小桌板位置。桌面实际变化达到阈值后由随动接管；旧升降联动在随动开启时跳过，随动关闭时保持原行为。
 
