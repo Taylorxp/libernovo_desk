@@ -17,9 +17,11 @@
 #define FRAME_INTERVAL_MS            10U
 #define POSITION_QUERY_MS            20U
 #define MODE_QUERY_MS                1000U
-#define MODE_QUERY_PENDING_MS        200U
-#define MODE_COMMAND_RETRY_MS        200U
+#define MODE_QUERY_PENDING_MS        50U
+#define MODE_COMMAND_RETRY_MS        100U
 #define MODE_COMMAND_RETRY_MAX       3U
+#define CURRENT_MODE_CONFIRM_TIMEOUT_MS 350U
+#define MODE_FAILED_RETRY_MS         500U
 #define ID_SETTLE_MS                 50U
 #define VERSION_QUERY_MS             5000U
 #define CURRENT_SAMPLE_MS            20U
@@ -27,7 +29,7 @@
 #define POSITION_TIMEOUT_MS          300U
 #define CONTROL_RETRY_MS             300U
 #define TARGET_TOLERANCE_UM          1000
-#define TARGET_SETTLE_MS             300U
+#define TARGET_SETTLE_MS             200U
 #define UART_TX_TIMEOUT_MS           50U
 #define TX_QUEUE_CAPACITY            8U
 #define RX_BUFFER_CAPACITY           64U
@@ -56,6 +58,13 @@
 #define SPEED_PI_START_DELAY_MS      1000U
 #define SPEED_PI_CONFIG_RETRY_MS     200U
 #define SPEED_PI_CONFIG_RETRY_MAX    3U
+#define IQ_CURRENT_FEEDBACK_TIMEOUT_MS 100U
+#define BUS_CURRENT_FEEDBACK_TIMEOUT_MS 100U
+#define SPEED_LOOP_TELEMETRY_KEEPALIVE_MS 50U
+#define HOMING_RECOVERY_ZERO_HOLD_MS 50U
+#define MOTOR_CURRENT_LOG_INTERVAL_MS 1000U
+#define MOTOR_CURRENT_RAW_FULL_SCALE 32767.0
+#define MOTOR_CURRENT_FULL_SCALE_MA 4000.0
 
 static const char *TAG = "m0603b223";
 static portMUX_TYPE s_uart_log_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -88,14 +97,22 @@ typedef struct motor_comm {
     uint32_t         last_zero_control_ms;
     uint32_t         last_current_sample_ms;
     uint32_t         last_current_log_ms;
+    uint32_t         last_iq_current_ms;
+    uint32_t         last_bus_current_ms;
+    uint32_t         last_speed_telemetry_ms;
+    uint32_t         last_motor_current_log_ms;
+    uint32_t         iq_current_sequence;
     uint32_t         id_done_ms;
     uint8_t          last_feedback_1_type;
     uint8_t          last_feedback_2_type;
+    bool             homing_recovery_zero_logged;
 } motor_comm_t;
 
 typedef struct motor_control {
     motor_loop_mode_t desired_mode;
+    uint32_t          mode_requested_ms;
     uint32_t          last_mode_command_ms;
+    uint32_t          mode_failed_since_ms;
     uint8_t           mode_retry_count;
     bool              mode_failed;
     uint8_t           config_index;
@@ -297,9 +314,7 @@ static bool enqueue_control(int16_t setpoint, bool brake)
     const uint8_t secondary_type =
         motor_.control.desired_mode == MOTOR_LOOP_MODE_CURRENT
             ? M0603B223_PROTO_FEEDBACK_POSITION
-            : (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_IQ_CURRENT
-                   ? M0603B223_PROTO_FEEDBACK_BUS_CURRENT
-                   : M0603B223_PROTO_FEEDBACK_IQ_CURRENT);
+            : M0603B223_PROTO_FEEDBACK_IQ_CURRENT;
     const m0603b223_control_request_t request = {
         .motor_id = MOTOR_ID,
         .setpoint = setpoint,
@@ -331,8 +346,7 @@ static bool enqueue_control(int16_t setpoint, bool brake)
 static bool stop_motion_safely(void)
 {
     motor_tx_queue_t *queue = &motor_.comm.tx;
-    const bool        should_brake =
-        motor_.motion.moving && speed_mode_ready() && motor_.comm.id_frames_pending == 0U;
+    const bool should_brake = speed_mode_ready() && motor_.comm.id_frames_pending == 0U;
     motor_.motion.moving          = false;
     motor_.motion.settling        = false;
     motor_.motion.zero_sent       = false;
@@ -390,11 +404,47 @@ static void reset_assist_tracking(void)
     motor_.telemetry.assist_current_raw  = 0;
 }
 
+/* 回零失败后保持电流环零给定，持续刷新停车速度反馈。 */
+static void maintain_homing_recovery_zero(uint32_t now_ms)
+{
+    if (motor_.homing.phase != MOTOR_HOMING_FAILED || !current_mode_ready() ||
+        !elapsed(now_ms, motor_.comm.last_zero_control_ms + HOMING_RECOVERY_ZERO_HOLD_MS)) {
+        return;
+    }
+    if (enqueue_control(0, false)) {
+        motor_.comm.last_zero_control_ms = now_ms;
+        motor_.motion.zero_sent          = true;
+        if (!motor_.comm.homing_recovery_zero_logged) {
+            motor_.comm.homing_recovery_zero_logged = true;
+            APP_LOGI(TAG, "Homing recovery zero-current hold started");
+        }
+    }
+}
+
+/* 返回速度环安全停车原因的可读文本。 */
+static const char *speed_loop_stop_reason_text(drv_m0603b223_speed_loop_stop_reason_t reason)
+{
+    switch (reason) {
+    case DRV_M0603B223_SPEED_LOOP_STOP_IQ_CURRENT:
+        return "speed loop Iq stall";
+    case DRV_M0603B223_SPEED_LOOP_STOP_PROGRESS:
+        return "speed loop progress stall";
+    case DRV_M0603B223_SPEED_LOOP_STOP_OUTWARD_LIMIT:
+        return "speed loop outward stall";
+    default:
+        return "speed loop stall";
+    }
+}
+
 /** @brief 记录新的目标控制模式并启动一次握手。 */
 static void request_loop_mode(motor_loop_mode_t mode, const char *reason, uint32_t now_ms)
 {
+    if (mode != MOTOR_LOOP_MODE_CURRENT || motor_.control.desired_mode != mode) {
+        motor_.control.mode_requested_ms = now_ms;
+    }
     motor_.control.desired_mode          = mode;
     motor_.control.last_mode_command_ms = now_ms - MODE_COMMAND_RETRY_MS;
+    motor_.control.mode_failed_since_ms  = now_ms;
     motor_.control.mode_retry_count      = 0U;
     motor_.control.mode_failed           = false;
     motor_.telemetry.mode_ready          = motor_.telemetry.motor_enabled &&
@@ -468,7 +518,14 @@ static void process_config_sync(uint32_t now_ms)
              integral ? 'I' : 'P', (unsigned int)motor_.control.config_retry_count);
 }
 
-/** @brief 推进使能与目标模式握手，并在明确失败后阻止运动。 */
+/** @brief 记录电流环从请求到确认的实际耗时。 */
+static void log_current_loop_restored(uint32_t now_ms)
+{
+    APP_LOGI(TAG, "Current loop restored: elapsed_ms=%lu",
+             (unsigned long)(now_ms - motor_.control.mode_requested_ms));
+}
+
+/** @brief 推进使能与目标模式握手，并在明确失败后允许新请求重新恢复。 */
 static void process_mode_control(uint32_t now_ms)
 {
     if (motor_.comm.id_frames_pending != 0U || motor_.comm.id_write_failed ||
@@ -479,7 +536,22 @@ static void process_mode_control(uint32_t now_ms)
     const bool mode_confirmed =
         motor_.telemetry.motor_enabled && motor_.telemetry.mode == desired_mode;
     if (motor_.control.mode_failed) {
-        return;
+        if (mode_confirmed) {
+            motor_.control.mode_failed      = false;
+            motor_.control.mode_retry_count = 0U;
+            motor_.telemetry.mode_ready     = true;
+            if (desired_mode == (uint8_t)MOTOR_LOOP_MODE_CURRENT) {
+                log_current_loop_restored(now_ms);
+            }
+            return;
+        }
+        if (!elapsed(now_ms, motor_.control.mode_failed_since_ms + MODE_FAILED_RETRY_MS)) {
+            return;
+        }
+        motor_.control.mode_failed          = false;
+        motor_.control.mode_retry_count     = 0U;
+        motor_.control.mode_requested_ms    = now_ms;
+        motor_.control.last_mode_command_ms = now_ms - MODE_COMMAND_RETRY_MS;
     }
     if (!motor_.telemetry.motor_enabled) {
         motor_.telemetry.mode_ready = false;
@@ -488,21 +560,36 @@ static void process_mode_control(uint32_t now_ms)
         process_config_sync(now_ms);
         return;
     }
+    const bool was_mode_ready = motor_.telemetry.mode_ready;
     motor_.telemetry.mode_ready = mode_confirmed;
     if (mode_confirmed) {
         motor_.control.mode_retry_count = 0U;
         motor_.control.mode_failed      = false;
+        if (desired_mode == (uint8_t)MOTOR_LOOP_MODE_CURRENT && !was_mode_ready) {
+            log_current_loop_restored(now_ms);
+        }
         return;
     }
     if (!elapsed(now_ms, motor_.control.last_mode_command_ms + MODE_COMMAND_RETRY_MS)) {
         return;
     }
-    if (motor_.control.mode_retry_count >= MODE_COMMAND_RETRY_MAX) {
+    const bool current_mode_timeout =
+        desired_mode == (uint8_t)MOTOR_LOOP_MODE_CURRENT &&
+        elapsed(now_ms, motor_.control.mode_requested_ms + CURRENT_MODE_CONFIRM_TIMEOUT_MS);
+    const bool speed_mode_retry_exhausted =
+        desired_mode != (uint8_t)MOTOR_LOOP_MODE_CURRENT &&
+        motor_.control.mode_retry_count >= MODE_COMMAND_RETRY_MAX;
+    if (current_mode_timeout || speed_mode_retry_exhausted) {
         motor_.control.mode_failed = true;
+        motor_.control.mode_failed_since_ms = now_ms;
         (void)stop_motion_safely();
         APP_LOGE(TAG, "Motor mode handshake failed: desired_mode=%u enabled=%u mode=%u",
                  (unsigned int)desired_mode, (unsigned int)motor_.telemetry.motor_enabled,
                  (unsigned int)motor_.telemetry.mode);
+        return;
+    }
+    if (desired_mode == (uint8_t)MOTOR_LOOP_MODE_CURRENT && motor_.telemetry.motor_enabled &&
+        !enqueue_control(0, true)) {
         return;
     }
     const bool queued = motor_.telemetry.motor_enabled
@@ -1049,6 +1136,51 @@ static void log_uart_feedback(const m0603b223_proto_telemetry_t *feedback)
     }
 }
 
+/* 按 4 A / 32767 满量程把有符号原始电流转换为 mA。 */
+static double current_raw_to_ma(int16_t current_raw)
+{
+    return (double)current_raw * MOTOR_CURRENT_FULL_SCALE_MA / MOTOR_CURRENT_RAW_FULL_SCALE;
+}
+
+/* 记录新的 Iq 样本、采样时刻和用于遇阻判定的序号。 */
+static void update_iq_current_sample(int16_t current_raw, uint32_t now_ms)
+{
+    motor_.telemetry.iq_current_raw   = current_raw;
+    motor_.comm.last_iq_current_ms    = now_ms;
+    ++motor_.comm.iq_current_sequence;
+}
+
+/* 记录新的母线总电流样本和采样时刻。 */
+static void update_bus_current_sample(int16_t current_raw, uint32_t now_ms)
+{
+    motor_.telemetry.bus_current_raw = current_raw;
+    motor_.comm.last_bus_current_ms  = now_ms;
+}
+
+/* 任一电流反馈新鲜时，每 1 s 独立打印可用样本。 */
+static void log_motor_current_feedback(uint32_t now_ms)
+{
+    const bool iq_fresh =
+        motor_.comm.last_iq_current_ms != 0U &&
+        now_ms - motor_.comm.last_iq_current_ms < IQ_CURRENT_FEEDBACK_TIMEOUT_MS;
+    const bool bus_fresh =
+        motor_.comm.last_bus_current_ms != 0U &&
+        now_ms - motor_.comm.last_bus_current_ms < BUS_CURRENT_FEEDBACK_TIMEOUT_MS;
+    if ((!iq_fresh && !bus_fresh) ||
+        !elapsed(now_ms, motor_.comm.last_motor_current_log_ms + MOTOR_CURRENT_LOG_INTERVAL_MS)) {
+        return;
+    }
+    motor_.comm.last_motor_current_log_ms = now_ms;
+    if (iq_fresh) {
+        APP_LOGI(TAG, "Motor IQ current: raw=%d ma=%.1f", motor_.telemetry.iq_current_raw,
+                 current_raw_to_ma(motor_.telemetry.iq_current_raw));
+    }
+    if (bus_fresh) {
+        APP_LOGI(TAG, "Motor total current: raw=%d ma=%.1f", motor_.telemetry.bus_current_raw,
+                 current_raw_to_ma(motor_.telemetry.bus_current_raw));
+    }
+}
+
 /** @brief 根据有效反馈更新电机状态。 */
 static void accept_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t now_ms)
 {
@@ -1117,18 +1249,18 @@ static void accept_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t n
         if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_SPEED) {
             motor_.telemetry.speed_raw = feedback->feedback_1_raw;
         } else if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_IQ_CURRENT) {
-            motor_.telemetry.iq_current_raw = feedback->feedback_1_raw;
+            update_iq_current_sample(feedback->feedback_1_raw, now_ms);
         } else if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_BUS_CURRENT) {
-            motor_.telemetry.bus_current_raw = feedback->feedback_1_raw;
+            update_bus_current_sample(feedback->feedback_1_raw, now_ms);
         } else if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_POSITION) {
             motor_.telemetry.control_position_raw = feedback->feedback_1_raw;
         }
         if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_SPEED) {
             motor_.telemetry.speed_raw = feedback->feedback_2_raw;
         } else if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_IQ_CURRENT) {
-            motor_.telemetry.iq_current_raw = feedback->feedback_2_raw;
+            update_iq_current_sample(feedback->feedback_2_raw, now_ms);
         } else if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_BUS_CURRENT) {
-            motor_.telemetry.bus_current_raw = feedback->feedback_2_raw;
+            update_bus_current_sample(feedback->feedback_2_raw, now_ms);
         } else if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_POSITION) {
             motor_.telemetry.control_position_raw = feedback->feedback_2_raw;
         }
@@ -1236,11 +1368,9 @@ static int16_t desired_speed(uint32_t now_ms)
     const bool beyond_max = motor_.telemetry.position_um >= TRAVEL_UM && error > 0;
     if (within_tolerance || beyond_min || beyond_max) {
         motor_.motion.moving = false;
-        if (within_tolerance) {
-            motor_.motion.settling        = true;
-            motor_.motion.settle_since_ms = now_ms;
-            motor_.motion.zero_sent       = false;
-        }
+        motor_.motion.settling        = true;
+        motor_.motion.settle_since_ms = now_ms;
+        motor_.motion.zero_sent       = false;
         return 0;
     }
     int64_t speed = -(error / 50);
@@ -1248,6 +1378,13 @@ static int16_t desired_speed(uint32_t now_ms)
         speed = motor_.motion.max_speed_raw;
     if (speed < -motor_.motion.max_speed_raw)
         speed = -motor_.motion.max_speed_raw;
+    if (speed == 0) {
+        motor_.motion.moving = false;
+        motor_.motion.settling = true;
+        motor_.motion.settle_since_ms = now_ms;
+        motor_.motion.zero_sent = false;
+        return 0;
+    }
     if (speed > 0 && limit_active) {
         begin_limit_settle(now_ms);
         return 0;
@@ -1414,6 +1551,7 @@ bool drv_m0603b223_motor_init(void)
     motor_.comm.last_version_query_ms  = now_ms - VERSION_QUERY_MS;
     motor_.comm.last_current_sample_ms = now_ms - CURRENT_SAMPLE_MS;
     motor_.comm.last_current_log_ms    = now_ms - 1000U;
+    motor_.comm.last_motor_current_log_ms = now_ms - MOTOR_CURRENT_LOG_INTERVAL_MS;
     if (!id_setup_started_this_boot_ && !start_id_setup()) {
         bsp_tray_m0603b223_deinit();
         bsp_tray_limit_deinit();
@@ -1445,6 +1583,7 @@ void drv_m0603b223_motor_poll(void)
         return;
     const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     (void)receive_bytes(now_ms);
+    log_motor_current_feedback(now_ms);
     sample_limit(now_ms);
     sample_bus_current(now_ms);
     update_stall_clear_state(now_ms);
@@ -1483,6 +1622,7 @@ void drv_m0603b223_motor_poll(void)
             motor_.comm.last_version_query_ms = now_ms;
         }
         process_mode_control(now_ms);
+        maintain_homing_recovery_zero(now_ms);
         const bool homing_active = motor_.homing.phase != MOTOR_HOMING_NOT_STARTED &&
                                    motor_.homing.phase != MOTOR_HOMING_DONE &&
                                    motor_.homing.phase != MOTOR_HOMING_FAILED;
@@ -1505,7 +1645,8 @@ void drv_m0603b223_motor_poll(void)
                     motor_.motion.settling  = false;
                     motor_.motion.moving    = true;
                     motor_.motion.zero_sent = false;
-                } else if (feedback_fresh && motor_.motion.zero_sent &&
+                } else if (feedback_fresh && motor_.telemetry.speed_raw == 0 &&
+                           motor_.motion.zero_sent &&
                            elapsed(now_ms, motor_.motion.settle_since_ms + TARGET_SETTLE_MS)) {
                     motor_.motion.settling = false;
                     APP_LOGI(TAG, "Target settled: position_um=%ld", (long)motor_.telemetry.position_um);
@@ -1517,6 +1658,14 @@ void drv_m0603b223_motor_poll(void)
                         motor_.comm.last_zero_control_ms = now_ms;
                     }
                 }
+            } else if (elapsed(now_ms, motor_.comm.last_speed_telemetry_ms +
+                                          SPEED_LOOP_TELEMETRY_KEEPALIVE_MS) &&
+                       enqueue_control(0, true)) {
+                motor_.comm.last_speed_telemetry_ms = now_ms;
+            } else if (motor_.control.desired_mode == MOTOR_LOOP_MODE_SPEED &&
+                       target_within_tolerance() &&
+                       now_ms - motor_.comm.last_position_ms < POSITION_TIMEOUT_MS) {
+                request_loop_mode(MOTOR_LOOP_MODE_CURRENT, "idle speed watchdog", now_ms);
             }
         } else if (motor_.homing.phase == MOTOR_HOMING_DONE && current_mode_ready() &&
                    !motor_.motion.fault_latched) {
@@ -1566,11 +1715,14 @@ bool drv_m0603b223_motor_start_homing(void)
 {
     const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     if (!motor_.initialized || motor_.motion.fault_latched || motor_.comm.id_write_failed ||
-        motor_.control.mode_failed || motor_.control.config_sync_failed) {
+        motor_.control.config_sync_failed) {
         return false;
     }
     if (motor_.homing.phase == MOTOR_HOMING_FAILED) {
         return false;
+    }
+    if (motor_.control.mode_failed) {
+        request_loop_mode(MOTOR_LOOP_MODE_SPEED, "homing mode recovery", now_ms);
     }
     if (motor_.homing.phase == MOTOR_HOMING_DONE) {
         request_loop_mode(MOTOR_LOOP_MODE_SPEED, "homing requested", now_ms);
@@ -1608,12 +1760,19 @@ bool drv_m0603b223_motor_set_target(int32_t target_um)
                                 motor_.position.origin_valid && motor_.homing.phase == MOTOR_HOMING_DONE;
     const bool setup_ready =
         !motor_.motion.fault_latched && motor_.comm.id_frames_pending == 0U && !motor_.comm.id_write_failed &&
-        !motor_.control.mode_failed && motor_.control.config_sync_done &&
-        !motor_.control.config_sync_failed;
+        motor_.control.config_sync_done && !motor_.control.config_sync_failed;
     const bool target_in_range = target_um >= 0 && target_um <= TRAVEL_UM;
     const bool feedback_fresh  = now_ms - motor_.comm.last_position_ms < POSITION_TIMEOUT_MS;
     if (!feedback_ready || !setup_ready || !target_in_range || !feedback_fresh) {
-        APP_LOGW(TAG, "Motor target rejected: feedback unavailable, stale or fault latched");
+        APP_LOGW(TAG,
+                 "Motor target rejected: online=%u enabled=%u origin=%u homing_done=%u "
+                 "fault=%u mode_failed=%u config_done=%u",
+                 (unsigned int)motor_.telemetry.online, (unsigned int)motor_.telemetry.motor_enabled,
+                 (unsigned int)motor_.position.origin_valid,
+                 (unsigned int)(motor_.homing.phase == MOTOR_HOMING_DONE),
+                 (unsigned int)motor_.motion.fault_latched,
+                 (unsigned int)motor_.control.mode_failed,
+                 (unsigned int)motor_.control.config_sync_done);
         return false;
     }
     request_loop_mode(MOTOR_LOOP_MODE_SPEED, "position target", now_ms);
@@ -1674,10 +1833,41 @@ bool drv_m0603b223_motor_stop(void)
     return true;
 }
 
+bool drv_m0603b223_motor_speed_loop_stall_stop(drv_m0603b223_speed_loop_stop_reason_t reason)
+{
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    const bool homing_active = homing_phase_active(motor_.homing.phase);
+    const char *reason_text = speed_loop_stop_reason_text(reason);
+    if (!motor_.initialized || !motor_.telemetry.motor_enabled || current_mode_ready()) {
+        return false;
+    }
+    motor_.comm.tx.count = 0U;
+    if (!stop_motion_safely()) {
+        return false;
+    }
+    motor_.motion.zero_sent          = true;
+    motor_.comm.last_zero_control_ms = now_ms;
+    reset_assist_tracking();
+    if (homing_active) {
+        fail_homing(reason_text);
+        /* 保留回零失败状态，但允许模式握手进入电流环。 */
+        motor_.motion.fault_latched = false;
+    }
+    request_loop_mode(MOTOR_LOOP_MODE_CURRENT, reason_text, now_ms);
+    APP_LOGW(TAG,
+             "Speed-loop stall stop: reason=%s iq_raw=%d iq_ma=%.1f total_raw=%d total_ma=%.1f "
+             "position_um=%ld homing=%u",
+             reason_text,
+             motor_.telemetry.iq_current_raw, current_raw_to_ma(motor_.telemetry.iq_current_raw),
+             motor_.telemetry.bus_current_raw, current_raw_to_ma(motor_.telemetry.bus_current_raw),
+             (long)motor_.telemetry.position_um, (unsigned int)homing_active);
+    return true;
+}
+
 bool drv_m0603b223_motor_clear_fault(void)
 {
     const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    const bool feedback_online = motor_.telemetry.online && motor_.telemetry.mode_ready;
+    const bool feedback_online = motor_.telemetry.online && motor_.telemetry.motor_enabled;
     const bool position_ready =
         motor_.position.raw_valid && now_ms - motor_.comm.last_position_ms < POSITION_TIMEOUT_MS;
     const bool control_stopped =
@@ -1695,11 +1885,17 @@ bool drv_m0603b223_motor_clear_fault(void)
     }
     const bool restart_homing =
         motor_.homing.phase == MOTOR_HOMING_FAILED || !motor_.position.origin_valid;
+    const bool mode_recovery_needed = motor_.control.mode_failed;
     motor_.motion.fault_latched = false;
+    motor_.control.mode_failed = false;
+    motor_.control.mode_failed_since_ms = now_ms;
+    motor_.control.mode_retry_count = 0U;
+    motor_.control.mode_requested_ms = now_ms;
     motor_.motion.stall_low_current_timing = false;
     motor_.motion.stall_clear_armed = false;
     motor_.telemetry.fault_code = 0U;
     motor_.telemetry.homing_failed = false;
+    motor_.comm.homing_recovery_zero_logged = false;
     motor_.motion.zero_sent = false;
     motor_.comm.last_zero_control_ms = now_ms - CONTROL_RETRY_MS;
     if (restart_homing) {
@@ -1716,6 +1912,9 @@ bool drv_m0603b223_motor_clear_fault(void)
         fail_homing("homing restart rejected after fault clear");
         return false;
     }
+    if (mode_recovery_needed && !restart_homing) {
+        request_loop_mode(MOTOR_LOOP_MODE_CURRENT, "fault clear mode recovery", now_ms);
+    }
     return true;
 }
 
@@ -1723,9 +1922,21 @@ bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *telemetry)
 {
     if (!motor_.initialized || telemetry == NULL)
         return false;
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     *telemetry        = motor_.telemetry;
     telemetry->moving = motor_.motion.moving || motor_.motion.settling;
     telemetry->fault_latched = motor_.motion.fault_latched;
+    telemetry->mode_failed = motor_.control.mode_failed;
+    telemetry->homing_active = homing_phase_active(motor_.homing.phase);
+    telemetry->raw_position_ticks = motor_.position.raw_ticks;
+    telemetry->raw_position_valid = motor_.position.raw_valid;
+    telemetry->speed_loop_active = speed_mode_ready();
+    telemetry->current_loop_active = current_mode_ready() && !telemetry->homing_active;
+    telemetry->iq_current_valid =
+        motor_.comm.last_iq_current_ms != 0U &&
+        now_ms - motor_.comm.last_iq_current_ms < IQ_CURRENT_FEEDBACK_TIMEOUT_MS;
+    telemetry->iq_current_sampled_ms = motor_.comm.last_iq_current_ms;
+    telemetry->iq_current_sequence   = motor_.comm.iq_current_sequence;
     return true;
 }
 
@@ -1775,6 +1986,10 @@ bool drv_m0603b223_motor_set_speed_pi(uint8_t segment, bool integral, uint32_t v
         }
         return false;
     }
+    const uint32_t modified_bit = integral
+                                      ? UINT32_C(1) << (OD2_M0603_USER_MODIFIED_SPEED_I_BASE + segment)
+                                      : UINT32_C(1) << (OD2_M0603_USER_MODIFIED_SPEED_P_BASE + segment);
+    motor_.config.user_modified_mask |= modified_bit;
     motor_.tuning.active = false;
     motor_.tuning.logged = true;
     APP_LOGI(TAG, "Speed PI write queued: segment=%u type=%c value=%lu",
@@ -1794,6 +2009,7 @@ bool drv_m0603b223_motor_reset_speed_pi(void)
     od2_m0603_config_set_defaults(&defaults);
     memcpy(motor_.config.speed_p_num, defaults.speed_p_num, sizeof(defaults.speed_p_num));
     memcpy(motor_.config.speed_i_num, defaults.speed_i_num, sizeof(defaults.speed_i_num));
+    motor_.config.user_modified_mask &= OD2_M0603_USER_MODIFIED_PARAM_MASK;
     reset_config_sync_state();
     motor_.tuning.active = false;
     motor_.tuning.logged = true;

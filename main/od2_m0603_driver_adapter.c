@@ -47,6 +47,13 @@ static esp_err_t prv_set_acceleration(void *context, uint8_t acceleration_ms_per
     return od2_m0603_link_set_acceleration_ms_per_rpm(acceleration_ms_per_rpm);
 }
 
+/* 原样设置速度环 Iq 遇阻阈值，不进行单位换算。 */
+static esp_err_t prv_set_speed_loop_stall_current(void *context, uint16_t current_raw)
+{
+    (void)context;
+    return od2_m0603_link_set_speed_loop_stall_current_raw(current_raw);
+}
+
 /* 请求 M0603 物理限位回零。 */
 static esp_err_t prv_home(void *context)
 {
@@ -101,13 +108,22 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
         .limit_active = driver_snapshot.limit_active,
         .moving = driver_snapshot.moving,
         .fault = driver_snapshot.fault,
+        .fault_latched = driver_snapshot.fault_latched,
+        .mode_failed = driver_snapshot.mode_failed,
         .homing_failed = driver_snapshot.homing_failed,
         .outer_limit_reached = driver_snapshot.outer_limit_reached,
+        .speed_loop_active = driver_snapshot.speed_loop_active,
+        .current_loop_active = driver_snapshot.current_loop_active,
         .state = state,
         .position_mm = driver_snapshot.position_mm,
         .target_mm = driver_snapshot.target_mm,
         .velocity_rpm = driver_snapshot.velocity_rpm,
         .current_ma = driver_snapshot.current_ma,
+        .iq_current_raw = driver_snapshot.iq_current_raw,
+        .iq_current_valid = driver_snapshot.iq_current_valid,
+        .speed_loop_stall_current_raw = driver_snapshot.speed_loop_stall_current_raw,
+        .iq_current_sampled_ms = driver_snapshot.iq_current_sampled_ms,
+        .iq_current_sequence = driver_snapshot.iq_current_sequence,
         .acceleration_ms_per_rpm = driver_snapshot.acceleration_ms_per_rpm,
         .fault_code = driver_snapshot.outer_limit_reached
                           ? 0U
@@ -126,6 +142,7 @@ static const od2_keyboard_driver_ops_t s_ops = {
     .set_target_um = prv_set_target,
     .set_speed_rpm = prv_set_speed,
     .set_acceleration_ms_per_rpm = prv_set_acceleration,
+    .set_speed_loop_stall_current_raw = prv_set_speed_loop_stall_current,
     .home = prv_home,
     .stop_motion = prv_stop_motion,
     .emergency_stop = prv_emergency_stop,
@@ -137,7 +154,8 @@ static const od2_keyboard_driver_t s_driver = {
     .identifier = "m0603b223",
     .capabilities = OD2_KEYBOARD_CAP_POSITION | OD2_KEYBOARD_CAP_HOMING | OD2_KEYBOARD_CAP_CURRENT |
                     OD2_KEYBOARD_CAP_SPEED_LIMIT | OD2_KEYBOARD_CAP_EMERGENCY_STOP |
-                    OD2_KEYBOARD_CAP_ACCELERATION | OD2_KEYBOARD_CAP_CLEAR_FAULT,
+                    OD2_KEYBOARD_CAP_ACCELERATION | OD2_KEYBOARD_CAP_CLEAR_FAULT |
+                    OD2_KEYBOARD_CAP_SPEED_LOOP_STALL_CURRENT,
     .command_max_mm = OD2_TRAY_COMMAND_MAX_MM,
     .structural_max_mm = OD2_TRAY_STRUCTURAL_MAX_MM,
     .context = NULL,
@@ -178,6 +196,7 @@ static void prv_print_motor_config(const od2_m0603_config_t *config)
     printf("  assist_min_um=%ld\r\n", (long)config->assist_min_um);
     printf("  assist_max_um=%ld\r\n", (long)config->assist_max_um);
     printf("  assist_max_speed_rpm=%u\r\n", (unsigned int)config->assist_max_speed_rpm);
+    printf("  user_modified_mask=0x%08lx\r\n", (unsigned long)config->user_modified_mask);
     printf("  limit_release_current_raw=%d\r\n", config->limit_release_current_raw);
     printf("  limit_release_max_ms=%u\r\n", (unsigned int)config->limit_release_max_ms);
     printf("  limit_release_retry_ms=%u\r\n", (unsigned int)config->limit_release_retry_ms);
@@ -185,7 +204,8 @@ static void prv_print_motor_config(const od2_m0603_config_t *config)
     printf("  acceleration_ms_per_rpm=%u\r\n", (unsigned int)config->acceleration_ms_per_rpm);
     printf("  stall_clear_current_ma=%u\r\n", (unsigned int)config->stall_clear_current_ma);
     printf("  stall_clear_hold_ms=%u\r\n", (unsigned int)config->stall_clear_hold_ms);
-    printf("  outward_stall_current_ma=%u\r\n", (unsigned int)config->outward_stall_current_ma);
+    printf("  speed_loop_stall_current_raw=%u\r\n",
+           (unsigned int)config->speed_loop_stall_current_raw);
     printf("  outward_stall_confirm_ms=%u\r\n", (unsigned int)config->outward_stall_confirm_ms);
     printf("  outward_stall_position_um=%u\r\n", (unsigned int)config->outward_stall_position_um);
     for (uint8_t segment = 0U; segment < OD2_M0603_SPEED_PI_SEGMENTS; ++segment) {
@@ -257,7 +277,7 @@ static bool prv_parse_config_param(const char *name, od2_m0603_config_param_t *p
         { "acceleration", OD2_M0603_PARAM_ACCELERATION },
         { "stall_clear_current", OD2_M0603_PARAM_STALL_CLEAR_CURRENT_MA },
         { "stall_clear_hold_ms", OD2_M0603_PARAM_STALL_CLEAR_HOLD_MS },
-        { "outward_stall_current", OD2_M0603_PARAM_OUTWARD_STALL_CURRENT_MA },
+        { "speed_loop_stall_current", OD2_M0603_PARAM_SPEED_LOOP_STALL_CURRENT_RAW },
         { "outward_stall_confirm_ms", OD2_M0603_PARAM_OUTWARD_STALL_CONFIRM_MS },
         { "outward_stall_position_um", OD2_M0603_PARAM_OUTWARD_STALL_POSITION_UM },
     };

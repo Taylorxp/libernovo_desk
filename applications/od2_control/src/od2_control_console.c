@@ -169,6 +169,34 @@ static void handle_keyboard_command(char *line)
                              publish_console_command(&command));
         return;
     }
+    if (operation != NULL && strcasecmp(operation, "follow-delta") == 0) {
+        const char *delta_text = next_token(&cursor);
+        long delta_mm = 0;
+        if (!parse_integer(delta_text, &delta_mm) ||
+            delta_mm < OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM ||
+            delta_mm > OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM) {
+            puts("usage: keyboard follow-delta <10..800>");
+            return;
+        }
+        command.type = OD2_CMD_FOLLOW_HEIGHT_DELTA;
+        command.int_value = (int32_t)delta_mm;
+        print_command_result("keyboard follow-delta", publish_console_command(&command));
+        return;
+    }
+    if (operation != NULL && strcasecmp(operation, "stall-current") == 0) {
+        const char *current_text = next_token(&cursor);
+        long current_raw = 0;
+        if (!parse_integer(current_text, &current_raw) ||
+            current_raw < (long)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW ||
+            current_raw > (long)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW) {
+            puts("keyboard stall-current: range must be 1..32767");
+            return;
+        }
+        command.type = OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT;
+        command.int_value = (int32_t)current_raw;
+        print_command_result("keyboard stall-current", publish_console_command(&command));
+        return;
+    }
     long position = 0;
     if (!parse_integer(operation, &position) || position < 0 || position > 230) {
         puts("keyboard: range must be 0..230, effective outward limit is 225");
@@ -200,12 +228,20 @@ static void handle_status_command(char *line)
            desk.error_code);
     printf("keypad: child_lock=%u\r\n", (unsigned)control.hand_child_lock);
     printf("keyboard: online=%u moving=%u origin=%u limit=%u outer_limit=%u "
-           "position=%.1fmm target=%.1fmm current=%umA fault=0x%02x\r\n",
+           "position=%.1fmm target=%.1fmm velocity=%.1frpm current=%umA "
+           "speed_loop=%u current_loop=%u fault=0x%02x\r\n",
            keyboard.online, keyboard.moving, keyboard.origin_valid, keyboard.limit_active,
            keyboard.outer_limit_reached, (double)keyboard.position_mm, (double)keyboard.target_mm,
-           keyboard.current_ma, keyboard.fault_code);
-    printf("follow: state=%u enabled=%u coordination=%u\r\n",
-           (unsigned)follow.state, follow.follow_enabled, follow.coordination_enabled);
+           (double)keyboard.velocity_rpm, keyboard.current_ma, keyboard.speed_loop_active,
+           keyboard.current_loop_active, keyboard.fault_code);
+    printf("keyboard_protection: iq_raw=%d iq_valid=%u stall_current_raw=%u "
+           "fault_latched=%u mode_failed=%u\r\n",
+           keyboard.iq_current_raw, keyboard.iq_current_valid,
+           keyboard.speed_loop_stall_current_raw, keyboard.fault_latched,
+           keyboard.mode_failed);
+    printf("follow: state=%u enabled=%u coordination=%u delta=%umm cycle=%u\r\n",
+           (unsigned)follow.state, follow.follow_enabled, follow.coordination_enabled,
+           (unsigned)follow.follow_height_delta_mm, (unsigned)follow.cycle_active);
     printf("gear: active=%u phase=%u status=%u target=%u\r\n",
            control.gear_sequence_active, control.gear_phase, (unsigned)control.gear_action.status,
            control.gear_action.gear);
@@ -225,7 +261,7 @@ static void handle_status_command(char *line)
 static const od2_console_command_t s_console_commands[] = {
     { "height", "move desk to height in mm", handle_height_command },
     { "desk", "desk stop or gear run|save", handle_desk_command },
-    { "keyboard", "position, stop, follow, coordination", handle_keyboard_command },
+    { "keyboard", "position, stop, follow, follow-delta, coordination", handle_keyboard_command },
     { "status", "show desk, keyboard, follow and resources", handle_status_command },
 };
 

@@ -15,6 +15,7 @@
 #include "od2_contracts.h"
 #include "od2_desk_service.h"
 #include "od2_events.h"
+#include "od2_follow_service.h"
 #include "od2_gn1650.h"
 #include "sys_notify.h"
 
@@ -27,6 +28,10 @@ enum {
     HAND_GEAR_LONG_PRESS_MS = 350U,
     HAND_GEAR_SAVE_FLASH_PHASE_MS = 200U,
     HAND_GEAR_SAVE_FLASH_COUNT = 3U,
+    // 合并 origin/main：RST 显示与随动状态显示常量保留，同时保留新键位的童锁组合掩码。
+    HAND_RESET_HOLD_MS = 5000U,
+    HAND_FOLLOW_STATUS_DISPLAY_MS = 2000U,
+    HAND_DESK_BOTTOM_HEIGHT_MM = 635,
     // GN1650 只能上报同 SEG 的 KI1+KI2 组合码，业务映射为升键 SW1 与降键 SW3。
     HAND_CHILD_LOCK_CHORD_MASK = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3,
 };
@@ -50,6 +55,13 @@ static bool s_gear_long_handled;
 static uint32_t s_gear_save_sequence;
 static uint32_t s_gear_save_flash_started_ms;
 static uint8_t s_gear_save_display_gear;
+static uint32_t s_down_at_bottom_since_ms;
+static uint32_t s_reset_display_sample_ms;
+static bool s_reset_display_active;
+static bool s_reset_reported_for_press;
+static uint32_t s_follow_display_until_ms;
+static bool s_follow_display_valid;
+static bool s_follow_toggle_armed;
 static char s_last_display_text[4] = { ' ', ' ', ' ', '\0' };
 static uint8_t s_last_decimal_point_mask;
 
@@ -121,16 +133,61 @@ static void poll_gear_save_result(uint32_t now_ms)
     }
 }
 
-/* 三数码管优先显示档位保存反馈，否则按变精度显示桌高。 */
+/* 在桌高到底并持续按下降键满五秒后进入 RST；收到新高度样本即恢复桌高。 */
+static void update_reset_display_state(const od2_desk_snapshot_t *desk, uint32_t now_ms)
+{
+    if (s_reset_display_active && desk != NULL && desk->height_valid &&
+        (int32_t)(desk->sampled_ms - s_reset_display_sample_ms) > 0) {
+        s_reset_display_active = false;
+        APP_LOGI(TAG, "Desk reset display restored by fresh height sample");
+    }
+    // 新键位下降键为 SW3，这里沿用 origin/main 的到底判定逻辑但必须换成 SW3，否则 RST 永不触发。
+    const bool down_pressed = (s_stable_mask & OD2_HAND_KEY_SW3) != 0U;
+    if (!down_pressed) {
+        s_down_at_bottom_since_ms = 0U;
+        s_reset_reported_for_press = false;
+        return;
+    }
+    if (desk == NULL || !desk->height_valid || desk->height_mm > HAND_DESK_BOTTOM_HEIGHT_MM) {
+        s_down_at_bottom_since_ms = 0U;
+        return;
+    }
+    if (s_down_at_bottom_since_ms == 0U) {
+        s_down_at_bottom_since_ms = now_ms;
+    }
+    if (!s_reset_reported_for_press &&
+        now_ms - s_down_at_bottom_since_ms >= HAND_RESET_HOLD_MS) {
+        s_reset_reported_for_press = true;
+        s_reset_display_active = true;
+        s_reset_display_sample_ms = desk->sampled_ms;
+        s_follow_display_valid = false;
+        APP_LOGI(TAG, "Desk reset mode entered height_mm=%ld", (long)desk->height_mm);
+    }
+}
+
+/* 三数码管优先显示 RST、档位保存反馈和随动状态，否则显示变精度桌高。 */
 static void update_display(uint32_t now_ms)
 {
+    od2_desk_snapshot_t desk = { 0 };
+    (void)od2_desk_service_snapshot(&desk);
+    update_reset_display_state(&desk, now_ms);
+    if (s_reset_display_active) {
+        (void)od2_gn1650_display_text("RST", 0U);
+        return;
+    }
     if (update_gear_save_flash(now_ms)) {
         return;
     }
+    if (s_follow_display_valid && (int32_t)(now_ms - s_follow_display_until_ms) < 0) {
+        od2_follow_status_t status = { 0 };
+        const bool enabled = od2_follow_service_get_status(&status) && status.follow_enabled;
+        (void)od2_gn1650_display_text(enabled ? "ON " : "OFF", 0U);
+        return;
+    }
+    s_follow_display_valid = false;
     char text[4] = { ' ', ' ', ' ', '\0' };
     uint8_t decimal_point_mask = 0U;
-    od2_desk_snapshot_t desk = { 0 };
-    if (!od2_desk_service_snapshot(&desk) || !desk.height_valid) {
+    if (!desk.height_valid) {
         memcpy(text, "---", sizeof(text));
     } else if (desk.height_mm < 1000) {
         // 不足 100 cm 时保留 0.1 cm 精度，小数点叠加在第 2 位，如 755 mm 显示 75.5。
@@ -156,11 +213,28 @@ static void update_display(uint32_t now_ms)
     (void)od2_gn1650_display_text(text, decimal_point_mask);
 }
 
-/* SW6 按下一次启动一次性随动，不修改升降联动状态。 */
-static void handle_follow_press(void)
+/* 第一次显示当前随动状态，窗口内第二次按下切换模式。 */
+static void handle_follow_press(uint32_t now_ms)
 {
-    publish_simple_command(OD2_CMD_FOLLOW_SET, 0, true);
-    APP_LOGD(TAG, "One-shot follow requested");
+    if (s_reset_display_active) {
+        return;
+    }
+    od2_follow_status_t status = { 0 };
+    if (!od2_follow_service_get_status(&status)) {
+        return;
+    }
+    if (s_follow_toggle_armed && s_follow_display_valid &&
+        (int32_t)(now_ms - s_follow_display_until_ms) < 0) {
+        const bool next_enabled = !status.follow_enabled;
+        publish_simple_command(OD2_CMD_FOLLOW_SET, 0, next_enabled);
+        s_follow_toggle_armed = false;
+        APP_LOGD(TAG, "Follow toggle requested enabled=%u", (unsigned)next_enabled);
+    } else {
+        s_follow_toggle_armed = true;
+        APP_LOGD(TAG, "Follow mode preview enabled=%u", (unsigned)status.follow_enabled);
+    }
+    s_follow_display_valid = true;
+    s_follow_display_until_ms = now_ms + HAND_FOLLOW_STATUS_DISPLAY_MS;
 }
 
 /* 把右列档位按键 SW2/SW4/SW6 映射为 1～3 档，其他按键返回 0。 */
@@ -254,7 +328,8 @@ static void handle_press(uint8_t key, uint32_t now_ms)
     } else if (key == OD2_HAND_KEY_SW2 || key == OD2_HAND_KEY_SW4 || key == OD2_HAND_KEY_SW6) {
         begin_gear_press(key, now_ms);
     } else if (key == OD2_HAND_KEY_SW5) {
-        handle_follow_press();
+        // 新键位随动键为 SW5，沿用 origin/main 的首次显示、二次切换实现。
+        handle_follow_press(now_ms);
     } else {
         APP_LOGD(TAG, "Unsupported hand key combination mask=%u", (unsigned)key);
     }
@@ -387,6 +462,14 @@ esp_err_t od2_hand_controller_start(void)
     s_started = true;
     s_gear_press_key = 0U;
     s_gear_long_handled = false;
+    // 合并 origin/main：RST 与随动显示状态复位保留。
+    s_down_at_bottom_since_ms = 0U;
+    s_reset_display_sample_ms = 0U;
+    s_reset_display_active = false;
+    s_reset_reported_for_press = false;
+    s_follow_display_until_ms = 0U;
+    s_follow_display_valid = false;
+    s_follow_toggle_armed = false;
     // 童锁不持久化，启动和重新启动均恢复解锁并同步到控制快照。
     s_child_locked = false;
     s_wait_all_released = false;
@@ -417,6 +500,12 @@ void od2_hand_controller_stop(void)
     s_gear_press_key = 0U;
     s_gear_long_handled = false;
     s_gear_save_display_gear = 0U;
+    // 合并 origin/main：停止时同时清理 RST/随动显示状态和本地童锁状态。
+    s_down_at_bottom_since_ms = 0U;
+    s_reset_display_active = false;
+    s_reset_reported_for_press = false;
+    s_follow_display_valid = false;
+    s_follow_toggle_armed = false;
     s_child_locked = false;
     s_wait_all_released = false;
     od2_control_set_hand_child_lock(false);

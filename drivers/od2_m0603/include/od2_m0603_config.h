@@ -11,6 +11,9 @@
 #include "esp_err.h"
 
 #define OD2_M0603_SPEED_PI_SEGMENTS 8U
+#define OD2_M0603_USER_MODIFIED_SPEED_P_BASE 16U
+#define OD2_M0603_USER_MODIFIED_SPEED_I_BASE 24U
+#define OD2_M0603_USER_MODIFIED_PARAM_MASK ((UINT32_C(1) << OD2_M0603_PARAM_COUNT) - 1U)
 
 /** 可运行时修改的电机参数标识。 */
 typedef enum od2_m0603_config_param {
@@ -25,11 +28,16 @@ typedef enum od2_m0603_config_param {
     OD2_M0603_PARAM_ACCELERATION,
     OD2_M0603_PARAM_STALL_CLEAR_CURRENT_MA,
     OD2_M0603_PARAM_STALL_CLEAR_HOLD_MS,
-    OD2_M0603_PARAM_OUTWARD_STALL_CURRENT_MA,
+    OD2_M0603_PARAM_SPEED_LOOP_STALL_CURRENT_RAW,
     OD2_M0603_PARAM_OUTWARD_STALL_CONFIRM_MS,
     OD2_M0603_PARAM_OUTWARD_STALL_POSITION_UM,
     OD2_M0603_PARAM_COUNT,
 } od2_m0603_config_param_t;
+
+_Static_assert(OD2_M0603_PARAM_COUNT <= OD2_M0603_USER_MODIFIED_SPEED_P_BASE,
+               "config modified bits overlap speed P bits");
+_Static_assert(OD2_M0603_USER_MODIFIED_SPEED_I_BASE + OD2_M0603_SPEED_PI_SEGMENTS <= 32U,
+               "config modified bits exceed mask width");
 
 /** ESP32 内部维护的完整 M0603 参数表。 */
 typedef struct od2_m0603_config {
@@ -42,13 +50,14 @@ typedef struct od2_m0603_config {
     uint16_t limit_release_retry_ms; /**< 限位释放重试间隔，单位 ms。 */
     uint16_t stall_clear_current_ma; /**< 堵转软件锁存清除电流，单位 mA。 */
     uint16_t stall_clear_hold_ms; /**< 堵转锁存清除确认时间，单位 ms。 */
-    uint16_t outward_stall_current_ma; /**< 外伸结构堵转电流阈值，单位 mA。 */
+    uint16_t speed_loop_stall_current_raw; /**< 速度环 Iq 遇阻阈值，协议原始值。 */
     uint16_t outward_stall_confirm_ms; /**< 外伸结构堵转确认时间，单位 ms。 */
     uint16_t outward_stall_position_um; /**< 外伸堵转位置稳定容差，单位 um。 */
     uint8_t  limit_release_max_attempts; /**< 单次回零后的最大释放次数。 */
     uint8_t  acceleration_ms_per_rpm; /**< 速度环每 rpm 加速时间，单位 ms。 */
     uint32_t speed_p_num[OD2_M0603_SPEED_PI_SEGMENTS]; /**< 八段速度环 P 被除数。 */
     uint16_t speed_i_num[OD2_M0603_SPEED_PI_SEGMENTS]; /**< 八段速度环 I 被除数。 */
+    uint32_t user_modified_mask; /**< 用户显式修改过的参数位，全 0 表示均可应用新默认值。 */
 } od2_m0603_config_t;
 
 /** @brief 把参数表恢复为代码默认值。 */

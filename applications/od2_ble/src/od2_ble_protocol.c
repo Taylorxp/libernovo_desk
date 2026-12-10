@@ -384,7 +384,7 @@ static const char *keyboard_motion_text(const od2_keyboard_snapshot_t *keyboard)
     return keyboard->moving ? "forward" : "idle";
 }
 
-/* 将一次性随动状态映射为 adapter 可解析的稳定文字。 */
+/* 将持续随动状态映射为 adapter 可解析的稳定文字。 */
 static const char *follow_status_text(od2_follow_state_t state)
 {
     switch (state) {
@@ -476,6 +476,9 @@ static void send_state(void)
     (void)cJSON_AddNumberToObject(root, "keyboard_position_mm", keyboard_position_mm);
     (void)cJSON_AddBoolToObject(root, "keyboard_moving", keyboard.moving);
     (void)cJSON_AddStringToObject(root, "keyboard_motion", keyboard_motion_text(&keyboard));
+    // 合并 origin/main：速度环/电流环状态字段与手控器童锁字段同时上报。
+    (void)cJSON_AddBoolToObject(root, "keyboard_speed_loop_active", keyboard.speed_loop_active);
+    (void)cJSON_AddBoolToObject(root, "keyboard_current_loop_active", keyboard.current_loop_active);
     // 手控器童锁只限制本地按键，字段名与参考工程 od2 保持一致。
     (void)cJSON_AddBoolToObject(root, "keypad_child_lock", control.hand_child_lock);
     (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_SPEED_RPM, control.keyboard_speed_rpm);
@@ -489,11 +492,16 @@ static void send_state(void)
     }
     (void)cJSON_AddStringToObject(root, "keyboard_move_error", keyboard.fault ? "keyboard fault" : "none");
     (void)cJSON_AddStringToObject(root, "keyboard_stepper_fault", keyboard.fault ? "fault" : "none");
+    (void)cJSON_AddBoolToObject(root, "keyboard_fault_latched", keyboard.fault_latched);
+    (void)cJSON_AddBoolToObject(root, "keyboard_control_mode_failed", keyboard.mode_failed);
     (void)cJSON_AddStringToObject(root, "keyboard_motor_model", od2_keyboard_driver_identifier());
     (void)cJSON_AddNumberToObject(root, "keyboard_motor_error_code", keyboard.fault_code);
     (void)cJSON_AddStringToObject(root, "keyboard_follow_status", follow_status_text(follow.state));
+    (void)cJSON_AddBoolToObject(root, "keyboard_follow_enabled", follow.follow_enabled);
     (void)cJSON_AddNumberToObject(root, "keyboard_follow_safe_distance_mm",
                                   follow.follow_safe_distance_mm);
+    (void)cJSON_AddNumberToObject(root, "keyboard_follow_height_delta_mm",
+                                  follow.follow_height_delta_mm);
     for (size_t index = 0U; index < 3U; ++index) {
         const bool present = index < tof.slot_count;
         const float distance_mm =
@@ -514,6 +522,12 @@ static void send_state(void)
     (void)cJSON_AddBoolToObject(root, "keyboard_tray_lift_coordination", follow.coordination_enabled);
     (void)cJSON_AddBoolToObject(root, "keyboard_follow_origin_confirmed", keyboard.origin_valid);
     (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_CURRENT_MA, keyboard.current_ma);
+    (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_IQ_CURRENT_RAW,
+                                  keyboard.iq_current_raw);
+    (void)cJSON_AddBoolToObject(root, DESK_BLE_FIELD_KEYBOARD_IQ_CURRENT_VALID,
+                                keyboard.iq_current_valid);
+    (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_STALL_CURRENT_RAW,
+                                  keyboard.speed_loop_stall_current_raw);
     (void)cJSON_AddBoolToObject(root, DESK_BLE_FIELD_KEYBOARD_ONLINE, keyboard.online);
     (void)cJSON_AddBoolToObject(root, "keyboard_limit_active", keyboard.limit_active);
     (void)cJSON_AddBoolToObject(root, "keyboard_outer_limit_reached", keyboard.outer_limit_reached);
@@ -687,10 +701,15 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
     const cJSON *keyboard_motion = cJSON_GetObjectItemCaseSensitive(root, "keyboard_motion");
     const cJSON *keyboard_acceleration =
         cJSON_GetObjectItemCaseSensitive(root, "keyboard_stepper_acceleration_ms_per_rpm");
+    const cJSON *keyboard_stall_current =
+        cJSON_GetObjectItemCaseSensitive(root, DESK_BLE_FIELD_KEYBOARD_STALL_CURRENT_RAW);
     const cJSON *keyboard_clear_fault =
         cJSON_GetObjectItemCaseSensitive(root, "keyboard_stepper_clear_fault");
     const cJSON *follow_start = cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_start");
     const cJSON *follow_legacy = cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_mode");
+    const cJSON *follow_enabled = cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_enabled");
+    const cJSON *follow_height_delta =
+        cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_height_delta_mm");
     const cJSON *follow_safe_distance =
         cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_safe_distance_mm");
     const cJSON *coordination = cJSON_GetObjectItemCaseSensitive(root, "keyboard_tray_lift_coordination");
@@ -754,12 +773,28 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
             .int_value = (int32_t)keyboard_acceleration->valuedouble,
         };
         result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(keyboard_stall_current)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)keyboard_stall_current->valuedouble,
+        };
+        result = submit_direct_command(&command);
     } else if (cJSON_IsNumber(follow_safe_distance)) {
         const direct_command_request_t command = {
             .type = OD2_CMD_FOLLOW_SAFE_DISTANCE,
             .request_id = request_id,
             .action_id = action_id[0] != '\0' ? action_id : NULL,
             .int_value = (int32_t)follow_safe_distance->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(follow_height_delta)) {
+        const direct_command_request_t command = {
+            .type = OD2_CMD_FOLLOW_HEIGHT_DELTA,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)follow_height_delta->valuedouble,
         };
         result = submit_direct_command(&command);
     } else if (cJSON_IsTrue(keyboard_clear_fault)) {
@@ -781,12 +816,15 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
             };
             result = submit_direct_command(&command);
         }
-    } else if (cJSON_IsTrue(follow_start) || cJSON_IsTrue(follow_legacy)) {
+    } else if (cJSON_IsBool(follow_enabled) || cJSON_IsBool(follow_legacy) ||
+               cJSON_IsTrue(follow_start)) {
         const direct_command_request_t command = {
             .type = OD2_CMD_FOLLOW_SET,
             .request_id = request_id,
             .action_id = action_id[0] != '\0' ? action_id : NULL,
-            .bool_value = true,
+            .bool_value = cJSON_IsBool(follow_enabled)
+                              ? cJSON_IsTrue(follow_enabled)
+                              : (cJSON_IsBool(follow_legacy) ? cJSON_IsTrue(follow_legacy) : true),
         };
         result = submit_direct_command(&command);
     } else if (cJSON_IsBool(coordination)) {
@@ -867,6 +905,14 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
         return true;
     }
     return true;
+}
+
+/* 配置状态受理后立即推送全量快照，周期广播继续作为兜底。 */
+static void state_changed_callback(const sys_notify_event_t *event, void *context)
+{
+    (void)event;
+    (void)context;
+    send_state();
 }
 
 /* 命令结果事件把控制层结果转换成 BLE 回执。 */
@@ -1051,6 +1097,11 @@ static void release_notify_resources(void)
             (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_OPERATION_OUTCOME },
             SYS_NOTIFY_COMPONENT_BLE);
     }
+    if ((s_notify_subscription_mask & 0x08U) != 0U) {
+        (void)sys_notify_unsubscribe(
+            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_STATE_CHANGED },
+            SYS_NOTIFY_COMPONENT_BLE);
+    }
     s_notify_subscription_mask = 0U;
     if (s_notify_queue == NULL) {
         return;
@@ -1126,6 +1177,11 @@ esp_err_t od2_ble_protocol_start(void)
         .subscriber_component = SYS_NOTIFY_COMPONENT_BLE,
         .callback = operation_outcome_callback,
     };
+    const sys_notify_subscription_t state_subscription = {
+        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_STATE_CHANGED },
+        .subscriber_component = SYS_NOTIFY_COMPONENT_BLE,
+        .callback = state_changed_callback,
+    };
     if (sys_notify_subscribe(&result_subscription) != SYS_NOTIFY_RESULT_OK) {
         release_notify_resources();
         vQueueDelete(s_rx_queue);
@@ -1153,6 +1209,15 @@ esp_err_t od2_ble_protocol_start(void)
         return ESP_ERR_NO_MEM;
     }
     s_notify_subscription_mask |= 0x04U;
+    if (sys_notify_subscribe(&state_subscription) != SYS_NOTIFY_RESULT_OK) {
+        release_notify_resources();
+        vQueueDelete(s_rx_queue);
+        s_rx_queue = NULL;
+        vSemaphoreDelete(s_send_lock);
+        s_send_lock = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+    s_notify_subscription_mask |= 0x08U;
     s_started = true;
     s_task = xTaskCreateStatic(protocol_task, "ble_protocol", BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t), NULL,
                                BLE_PROTOCOL_PRIORITY, s_task_stack, &s_task_control);

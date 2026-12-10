@@ -20,6 +20,8 @@ typedef enum desk_app_state {
 
 enum {
     DESK_MANUAL_REFRESH_MS = 200U,
+    DESK_POST_MOTION_FAST_QUERY_MS = 25U,
+    DESK_POST_MOTION_FAST_WINDOW_MS = 500U,
 };
 
 static const char *TAG = "desk_app";
@@ -28,6 +30,7 @@ static od2_desk_snapshot_t s_snapshot;
 static uint32_t s_last_query_ms;
 static uint32_t s_motion_started_ms;
 static uint32_t s_manual_refresh_ms;
+static uint32_t s_fast_feedback_until_ms;
 static bool s_started;
 static portMUX_TYPE s_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -47,6 +50,12 @@ static void snapshot_store(const od2_desk_snapshot_t *snapshot)
     portENTER_CRITICAL(&s_snapshot_lock);
     s_snapshot = *snapshot;
     portEXIT_CRITICAL(&s_snapshot_lock);
+}
+
+/* 桌面停止后短暂提高高度回读频率，供随动快速确认停稳。 */
+static void begin_fast_feedback_window(uint32_t now_ms)
+{
+    s_fast_feedback_until_ms = now_ms + DESK_POST_MOTION_FAST_WINDOW_MS;
 }
 
 /* 每 200 ms 续发手动方向命令，避免 JCB35N 在 500 ms 内未收到命令时自动停车。 */
@@ -95,6 +104,7 @@ static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
         s_state = DESK_APP_IDLE;
         next.moving = false;
         (void)drv_jcb35n_desk_stop();
+        begin_fast_feedback_window(now_ms);
     }
     snapshot_store(&next);
 }
@@ -111,6 +121,7 @@ esp_err_t od2_desk_service_start(void)
     snapshot_store(&initial);
     s_state = DESK_APP_IDLE;
     s_manual_refresh_ms = 0U;
+    s_fast_feedback_until_ms = 0U;
     s_started = true;
     return ESP_OK;
 }
@@ -129,6 +140,7 @@ void od2_desk_service_stop(void)
     s_started = false;
     s_state = DESK_APP_STOPPED;
     s_manual_refresh_ms = 0U;
+    s_fast_feedback_until_ms = 0U;
 }
 
 esp_err_t od2_desk_service_handle(const od2_command_t *command)
@@ -150,6 +162,9 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         s_manual_refresh_ms = command->bool_value ? now_ms : 0U;
         next.moving = command->bool_value;
         snapshot_store(&next);
+        if (!command->bool_value) {
+            begin_fast_feedback_window(now_ms);
+        }
         return ESP_OK;
     case OD2_CMD_DESK_DOWN:
         if (command->bool_value && !drv_jcb35n_desk_move_down()) {
@@ -162,6 +177,9 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         s_manual_refresh_ms = command->bool_value ? now_ms : 0U;
         next.moving = command->bool_value;
         snapshot_store(&next);
+        if (!command->bool_value) {
+            begin_fast_feedback_window(now_ms);
+        }
         return ESP_OK;
     case OD2_CMD_DESK_STOP:
         if (!drv_jcb35n_desk_stop()) {
@@ -171,6 +189,7 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         s_manual_refresh_ms = 0U;
         next.moving = false;
         snapshot_store(&next);
+        begin_fast_feedback_window(now_ms);
         return ESP_OK;
     case OD2_CMD_DESK_EMERGENCY_STOP:
         if (!drv_jcb35n_desk_emergency_stop()) {
@@ -180,6 +199,7 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         s_manual_refresh_ms = 0U;
         next.moving = false;
         snapshot_store(&next);
+        begin_fast_feedback_window(now_ms);
         return ESP_OK;
     case OD2_CMD_DESK_HEIGHT:
         if (command->int_value < 630 || command->int_value > 1221) {
@@ -237,7 +257,12 @@ void od2_desk_service_tick(uint32_t now_ms)
     if (!refresh_manual_motion(now_ms)) {
         return;
     }
-    const uint32_t period_ms = snapshot_copy().moving ? 200U : 5000U;
+    const uint32_t period_ms =
+        snapshot_copy().moving
+            ? 200U
+            : ((int32_t)(now_ms - s_fast_feedback_until_ms) < 0
+                   ? DESK_POST_MOTION_FAST_QUERY_MS
+                   : 5000U);
     if (now_ms - s_last_query_ms >= period_ms) {
         (void)drv_jcb35n_desk_query_sts();
         s_last_query_ms = now_ms;
