@@ -1,5 +1,24 @@
 # 防踩坑记录
 
+## 压力保护失败后永久锁存且桌高反馈时效冲突（2026-12-10，已修改待验证）
+
+- 现象：压力膜第二次触发后日志出现 `Pressure protection failed: desk feedback unavailable before raise`，随后 `phase=failed`，所有运动命令被拒绝，只能断电重启。
+- 原因：桌面服务静止时每 5 s 才查询一次桌高（`od2_desk_service.c` 中 `period_ms = moving ? 200 : 5000`），而压力保护要求桌高帧年龄不超过 500 ms；同时 `failed` 状态没有退出路径，只能靠应用重新启动清除。
+- 解决：`prv_desk_feedback_is_fresh()` 静止时按 6 s、运动时按 500 ms 判定；`prv_handle_failed()` 改为每秒检查采样、反馈、故障和两轴静止条件，满足后 `prv_finish_transaction()` 回到 `idle` 且不自动回升；`failed` 态收到停止命令立即解除。
+- 证据：实测日志 `W (104606) Pressure protection triggered mask=1 stop_both=1` 后 14 ms 即 `E (104620) Pressure protection failed: desk feedback unavailable before raise`，此时桌面刚急停、静止轮询周期为 5 s。
+- 状态：源码与文档已修改，待编译、烧录和实机验证。
+- 遗留风险：静止时使用最多 6 s 前的桌高，桌高帧丢失期间仍需保证 `height_valid`；B 路空载 raw 仅约 113，触发空间需硬件确认。
+- 补充（2026-12-10 二次测试）：回升命令下发后桌面 `moving` 立即为真，但首帧桌高约 200 ms 才返回，保护按运动 500 ms 判定会在 11 ms 内误判 `desk feedback unavailable during raise`，桌面实际未抬起。已在 `prv_handle_raising()` 增加 2 s 启动宽限，宽限内等待首帧并继续续发目标，超时才失败。
+
+## 压力膜防撞不生效：build 缓存来自另一个工程副本（2026-12-10，已解决）
+
+- 现象：设备运行后串口只有 `m0603b223`、`drv_gp2ap04vt` 等驱动日志，完全没有 `pressure_guard` 周期日志，压力膜施压无任何保护动作。
+- 原因：`od2_ble_test/build` 的 CMake 缓存实际由 `od2_ble` 目录生成，`idf.py build` 报 `CMakeCache.txt directory ... is different than .../od2_ble`，构建被拒绝；此前烧录的始终是不含压力膜组件的旧镜像。
+- 解决：将损坏的 build 目录改名为 `build_stale_od2ble` 保留，重新全量 `idf.py build` 并烧录；新镜像确认包含 `Pressure guard started`、`Pressure raw_a` 和 `od2_pressure_guard_tick`。
+- 证据：构建日志 `CMake Error ... does not match the source .../od2_ble/CMakeLists.txt`；旧 `od2_new.bin` 与 `factory.bin` 均搜不到 `Pressure guard started`；新固件日志出现 `Pressure raw_a=... base_a=...` 与 `Pressure baseline updated`。
+- 状态：已解决，压力膜 A/B 采样正常，空载后基准自动建立（实测 base_a≈2101、base_b≈113）。
+- 遗留风险：两个工程目录仅差 `_test`，复制目录时若连同 build 一起复制会再次触发同类问题；B 路空载 raw 仅约 113，需实测确认受压方向是否存在足够触发空间。
+
 ## 数码管桌高显示精度不足（2026-12-09，已修改待验证）
 
 - 现象：桌高只按整数厘米显示，725 mm 显示 `72`，1 mm 级的高度变化在数码管上不可见。

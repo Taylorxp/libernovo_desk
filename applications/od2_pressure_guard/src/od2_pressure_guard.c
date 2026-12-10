@@ -24,12 +24,15 @@ enum {
     PRESSURE_FILM_DELTA_RAW = 400,                    /**< 默认触发绝对偏差，单位 ADC 计数。 */
     PRESSURE_FILM_SAMPLE_TIMEOUT_MS = 500,            /**< 保护采样允许最大年龄。 */
     PRESSURE_FILM_FEEDBACK_TIMEOUT_MS = 500,          /**< 位置反馈允许最大年龄。 */
+    PRESSURE_FILM_STATIC_DESK_TIMEOUT_MS = 6000,      /**< 桌面静止时允许的桌高帧年龄，单位 ms。 */
+    PRESSURE_FILM_FAILED_RETRY_MS = 1000,             /**< 失败态恢复条件检查周期，单位 ms。 */
     PRESSURE_FILM_CALIBRATION_DESK_TIMEOUT_MS = 6000, /**< 候选累计允许桌高年龄。 */
     PRESSURE_FILM_STOP_STABLE_MS = 300,               /**< 小桌板停稳确认时间。 */
     PRESSURE_FILM_STOP_TIMEOUT_MS = 3000,             /**< 小桌板停车超时。 */
     PRESSURE_FILM_STOP_RETRY_MS = 500,                /**< 急停输出重发周期。 */
     PRESSURE_FILM_RAISE_TIMEOUT_MS = 5000,            /**< 桌面回升总时限。 */
     PRESSURE_FILM_RAISE_RETRY_MS = 200,               /**< 回升目标续发周期。 */
+    PRESSURE_FILM_RAISE_START_GRACE_MS = 2000,        /**< 回升启动后等待首帧桌高的宽限，单位 ms。 */
     PRESSURE_FILM_RAISE_MM = 80,                      /**< 触发后桌面回升高度。 */
     PRESSURE_FILM_HEIGHT_TOLERANCE_MM = 3,            /**< 回升到位允许误差。 */
     PRESSURE_FILM_REARM_DESK_MASK = 1U << 0,          /**< 桌面重新准入屏蔽位。 */
@@ -79,6 +82,7 @@ typedef struct pressure_film_guard_state {
     uint32_t phase_started_ms;                 /**< 当前阶段起点时刻。 */
     uint32_t last_emit_ms;                     /**< 最近回升目标输出时刻。 */
     uint32_t last_stop_emit_ms;                /**< 最近急停输出时刻。 */
+    uint32_t last_recover_check_ms;            /**< 失败态最近一次恢复条件检查时刻。 */
     uint32_t trend_sampled_ms;                 /**< 最近参与趋势计算的桌高帧时刻。 */
     uint32_t tray_still_since_ms;              /**< 小桌板停稳窗口起点。 */
     uint32_t tray_still_sampled_ms;            /**< 小桌板停稳窗口最近帧时刻。 */
@@ -142,7 +146,9 @@ static bool prv_desk_feedback_is_fresh(const od2_desk_snapshot_t *desk,
     if (desk->height_mm < OD2_DESK_HEIGHT_MIN_MM || desk->height_mm > OD2_DESK_HEIGHT_MAX_MM) {
         return false;
     }
-    return now_ms - desk->sampled_ms <= max_age_ms;
+    /* 静止时桌高不变，放宽帧龄以避免与桌面服务 5 s 轮询周期冲突。 */
+    const uint32_t allowed_age_ms = desk->moving ? max_age_ms : PRESSURE_FILM_STATIC_DESK_TIMEOUT_MS;
+    return now_ms - desk->sampled_ms <= allowed_age_ms;
 }
 
 /* 判断小桌板位置帧是否可用于停稳确认。 */
@@ -436,10 +442,16 @@ static void prv_finish_transaction(uint32_t now_ms)
     s_guard.trend_descending = false;
 }
 
-/* 保护无法完成时保持急停并锁存，直到应用重新启动。 */
-static void prv_fail_transaction(od2_pressure_guard_action_t *action, const char *reason)
+/* 保护无法完成时保持急停，进入可恢复失败态并记录恢复检查起点。 */
+static void prv_fail_transaction(uint32_t now_ms,
+                                 od2_pressure_guard_action_t *action,
+                                 const char *reason)
 {
     s_guard.phase = PRESSURE_FILM_PHASE_FAILED;
+    /* 失败态每秒重查一次恢复条件，不再依赖应用重启。 */
+    s_guard.phase_started_ms = now_ms;
+    s_guard.last_recover_check_ms = now_ms;
+    s_guard.last_stop_emit_ms = now_ms;
     action->stop_desk = s_guard.stop_desk;
     action->stop_keyboard = true;
     action->active = true;
@@ -453,11 +465,11 @@ static void prv_handle_stopping_both(const od2_pressure_guard_view_t *view,
     const od2_desk_snapshot_t *desk = view->desk;
 
     if (!prv_desk_feedback_is_fresh(desk, view->now_ms, PRESSURE_FILM_FEEDBACK_TIMEOUT_MS)) {
-        prv_fail_transaction(action, "desk feedback unavailable before raise");
+        prv_fail_transaction(view->now_ms, action, "desk feedback unavailable before raise");
         return;
     }
     if (desk->error_valid && desk->error_code != 0U) {
-        prv_fail_transaction(action, "desk fault before raise");
+        prv_fail_transaction(view->now_ms, action, "desk fault before raise");
         return;
     }
     int32_t target_mm = desk->height_mm + PRESSURE_FILM_RAISE_MM;
@@ -484,15 +496,19 @@ static void prv_handle_raising(const od2_pressure_guard_view_t *view, od2_pressu
     const od2_desk_snapshot_t *desk = view->desk;
 
     if (!prv_pressure_sample_is_fresh(view->now_ms)) {
-        prv_fail_transaction(action, "pressure sample unavailable during raise");
+        prv_fail_transaction(view->now_ms, action, "pressure sample unavailable during raise");
         return;
     }
     if (!prv_desk_feedback_is_fresh(desk, view->now_ms, PRESSURE_FILM_FEEDBACK_TIMEOUT_MS)) {
-        prv_fail_transaction(action, "desk feedback unavailable during raise");
-        return;
+        /* 回升刚启动时桌面首帧尚未返回，宽限期内继续续发目标而不判失败。 */
+        if (view->now_ms - s_guard.phase_started_ms >= PRESSURE_FILM_RAISE_START_GRACE_MS) {
+            prv_fail_transaction(view->now_ms, action, "desk feedback unavailable during raise");
+            return;
+        }
+        APP_LOGD(TAG, "Pressure raise waiting first desk frame");
     }
     if (desk->error_valid && desk->error_code != 0U) {
-        prv_fail_transaction(action, "desk fault during raise");
+        prv_fail_transaction(view->now_ms, action, "desk fault during raise");
         return;
     }
     const bool target_reached = desk->height_mm >= s_guard.raise_target_mm - PRESSURE_FILM_HEIGHT_TOLERANCE_MM;
@@ -540,7 +556,7 @@ static void prv_handle_stopping_tray(const od2_pressure_guard_view_t *view, od2_
         s_guard.tray_still_sampled_ms = keyboard->sampled_ms;
         if (keyboard->sampled_ms - s_guard.tray_still_since_ms >= PRESSURE_FILM_STOP_STABLE_MS) {
             if (keyboard->fault) {
-                prv_fail_transaction(action, "keyboard fault after stop");
+                prv_fail_transaction(view->now_ms, action, "keyboard fault after stop");
                 return;
             }
             APP_LOGI(TAG, "Pressure protection tray stopped position=%.1f", (double)keyboard->position_mm);
@@ -550,20 +566,45 @@ static void prv_handle_stopping_tray(const od2_pressure_guard_view_t *view, od2_
         }
     }
     if (view->now_ms - s_guard.phase_started_ms >= PRESSURE_FILM_STOP_TIMEOUT_MS) {
-        prv_fail_transaction(action, "tray stop timeout");
+        prv_fail_transaction(view->now_ms, action, "tray stop timeout");
     }
 }
 
-/* 失败锁存期间按重发周期保持对应轴急停，不自动恢复旧动作。 */
-static void prv_handle_failed(uint32_t now_ms, od2_pressure_guard_action_t *action)
+/* 失败态持续急停并每秒检查恢复条件；满足后回到空闲且不自动回升。 */
+static void prv_handle_failed(const od2_pressure_guard_view_t *view,
+                              od2_pressure_guard_action_t *action)
 {
-    if (now_ms - s_guard.last_stop_emit_ms < PRESSURE_FILM_STOP_RETRY_MS) {
+    const uint32_t now_ms = view->now_ms;
+
+    /* 恢复等待期间继续重发急停，避免两轴重新启动。 */
+    if (now_ms - s_guard.last_stop_emit_ms >= PRESSURE_FILM_STOP_RETRY_MS) {
+        s_guard.last_stop_emit_ms = now_ms;
+        action->stop_desk = s_guard.stop_desk;
+        action->stop_keyboard = true;
+        APP_LOGD(TAG, "Pressure protection retry stop in failed state");
+    }
+    if (now_ms - s_guard.last_recover_check_ms < PRESSURE_FILM_FAILED_RETRY_MS) {
         return;
     }
-    s_guard.last_stop_emit_ms = now_ms;
-    action->stop_desk = s_guard.stop_desk;
-    action->stop_keyboard = true;
-    APP_LOGD(TAG, "Pressure protection retry stop in failed state");
+    s_guard.last_recover_check_ms = now_ms;
+    const od2_desk_snapshot_t *desk = view->desk;
+    const od2_keyboard_snapshot_t *keyboard = view->keyboard;
+    const bool pressure_ok = prv_pressure_sample_is_fresh(now_ms);
+    const bool desk_ok = prv_desk_feedback_is_fresh(desk, now_ms, PRESSURE_FILM_FEEDBACK_TIMEOUT_MS);
+    const bool keyboard_ok = prv_keyboard_feedback_is_fresh(keyboard, now_ms);
+    const bool fault_free = !(desk->error_valid && desk->error_code != 0U) && !keyboard->fault;
+
+    /* 采样、反馈、故障和两轴静止同时恢复才解除，避免在异常反馈下继续动作。 */
+    if (pressure_ok && desk_ok && keyboard_ok && fault_free && !desk->moving && !keyboard->moving) {
+        action->stop_desk = s_guard.stop_desk;
+        action->stop_keyboard = true;
+        prv_finish_transaction(now_ms);
+        action->active = false;
+        APP_LOGI(TAG, "Pressure protection recovered from failed state");
+        return;
+    }
+    APP_LOGD(TAG, "Failed recovery waiting pressure=%u desk=%u keyboard=%u fault_free=%u",
+             (unsigned)pressure_ok, (unsigned)desk_ok, (unsigned)keyboard_ok, (unsigned)fault_free);
 }
 
 /* 判断命令是否会启动运动或解除运动故障。 */
@@ -721,7 +762,16 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
     }
     if (s_guard.force_stop_requested) {
         s_guard.force_stop_requested = false;
-        if (s_guard.phase != PRESSURE_FILM_PHASE_FAILED && s_guard.stop_desk) {
+        /* 失败态也接受停止命令立即解除，避免只能断电重启。 */
+        if (s_guard.phase == PRESSURE_FILM_PHASE_FAILED) {
+            action->stop_desk = s_guard.stop_desk;
+            action->stop_keyboard = true;
+            prv_finish_transaction(now_ms);
+            action->active = false;
+            APP_LOGI(TAG, "Pressure protection failed state cleared by stop command");
+            return;
+        }
+        if (s_guard.stop_desk) {
             action->stop_desk = true;
             action->stop_keyboard = true;
             prv_finish_transaction(now_ms);
@@ -741,7 +791,7 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
             prv_handle_raising(view, action);
             break;
         case PRESSURE_FILM_PHASE_FAILED:
-            prv_handle_failed(now_ms, action);
+            prv_handle_failed(view, action);
             break;
         case PRESSURE_FILM_PHASE_IDLE:
         default:
