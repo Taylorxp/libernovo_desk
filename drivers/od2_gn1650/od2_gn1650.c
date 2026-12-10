@@ -29,6 +29,7 @@ static const char *TAG = "gn1650";
 static bool s_started;
 static bool s_display_valid;
 static char s_display_text[3];
+static uint8_t s_decimal_point_mask;
 static uint32_t s_read_failure_count;
 static uint32_t s_unknown_key_count;
 
@@ -159,6 +160,7 @@ esp_err_t od2_gn1650_start(void)
     s_started = true;
     s_display_valid = true;
     memcpy(s_display_text, "   ", sizeof(s_display_text));
+    s_decimal_point_mask = 0U;
     s_read_failure_count = 0U;
     s_unknown_key_count = 0U;
     ESP_LOGI(TAG, "Keypad initialized");
@@ -211,24 +213,49 @@ static uint8_t segment_for(char value)
     }
 }
 
-/* 写入三位显示和固定为零的第四位 RAM。 */
-esp_err_t od2_gn1650_display_text(const char text[3])
+/* 在段码上叠加小数点段 bit7，供指定位点亮小数点。 */
+static uint8_t digit_segment_with_point(char value, bool is_decimal_point)
+{
+    uint8_t segment = segment_for(value);
+    if (is_decimal_point) {
+        segment |= 0x80U;
+    }
+    return segment;
+}
+
+/* 写入三位显示和固定为零的第四位 RAM，并按掩码点亮小数点。 */
+esp_err_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_mask)
 {
     if (!s_started || text == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (s_display_valid && memcmp(s_display_text, text, sizeof(s_display_text)) == 0) {
+    const uint8_t point_mask = (uint8_t)(decimal_point_mask & 0x07U);
+    // 缓存同时比较文本和小数点掩码，避免小数点变化被去重逻辑吞掉。
+    if (s_display_valid && s_decimal_point_mask == point_mask &&
+        memcmp(s_display_text, text, sizeof(s_display_text)) == 0) {
         return ESP_OK;
     }
     s_display_valid = false;
-    bool written = write_command(digit_command(0U), segment_for(text[0])) &&
-                   write_command(digit_command(1U), segment_for(text[1])) &&
-                   write_command(digit_command(2U), segment_for(text[2])) &&
+    // 先按掩码生成三位段码，第四位 RAM 保持 0，DIG4 只作按键公共基线。
+    const uint8_t segments[3] = {
+        digit_segment_with_point(text[0], (point_mask & 0x01U) != 0U),
+        digit_segment_with_point(text[1], (point_mask & 0x02U) != 0U),
+        digit_segment_with_point(text[2], (point_mask & 0x04U) != 0U),
+    };
+    bool written = write_command(digit_command(0U), segments[0]) &&
+                   write_command(digit_command(1U), segments[1]) &&
+                   write_command(digit_command(2U), segments[2]) &&
                    write_command(digit_command(3U), 0U);
     written = written && write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_ON);
     if (written) {
         memcpy(s_display_text, text, sizeof(s_display_text));
+        s_decimal_point_mask = point_mask;
         s_display_valid = true;
+        // 仅在画面实际变化时输出调试日志，缓存命中不会打印。
+        ESP_LOGD(TAG, "Display frame=%c%c%c dp_mask=0x%02X", text[0], text[1], text[2],
+                 (unsigned)point_mask);
+    } else {
+        ESP_LOGE(TAG, "Display write failed");
     }
     return written ? ESP_OK : ESP_FAIL;
 }

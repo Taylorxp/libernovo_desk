@@ -59,6 +59,8 @@ static bool s_reset_reported_for_press;
 static uint32_t s_follow_display_until_ms;
 static bool s_follow_display_valid;
 static bool s_follow_toggle_armed;
+static char s_last_display_text[4] = { ' ', ' ', ' ', '\0' };
+static uint8_t s_last_decimal_point_mask;
 
 /* 发布统一命令，所有输入源共用相同控制路径。 */
 static void publish_command(const od2_command_t *source_command)
@@ -107,7 +109,8 @@ static bool update_gear_save_flash(uint32_t now_ms)
         text[1] = '-';
         text[2] = (char)('0' + s_gear_save_display_gear);
     }
-    (void)od2_gn1650_display_text(text);
+    // 档位保存反馈不点亮小数点。
+    (void)od2_gn1650_display_text(text, 0U);
     return true;
 }
 
@@ -158,14 +161,14 @@ static void update_reset_display_state(const od2_desk_snapshot_t *desk, uint32_t
     }
 }
 
-/* 三数码管优先显示 RST、档位保存反馈和随动状态，否则显示桌高。 */
+/* 三数码管优先显示 RST、档位保存反馈和随动状态，否则显示变精度桌高。 */
 static void update_display(uint32_t now_ms)
 {
     od2_desk_snapshot_t desk = { 0 };
     (void)od2_desk_service_snapshot(&desk);
     update_reset_display_state(&desk, now_ms);
     if (s_reset_display_active) {
-        (void)od2_gn1650_display_text("RST");
+        (void)od2_gn1650_display_text("RST", 0U);
         return;
     }
     if (update_gear_save_flash(now_ms)) {
@@ -174,21 +177,36 @@ static void update_display(uint32_t now_ms)
     if (s_follow_display_valid && (int32_t)(now_ms - s_follow_display_until_ms) < 0) {
         od2_follow_status_t status = { 0 };
         const bool enabled = od2_follow_service_get_status(&status) && status.follow_enabled;
-        (void)od2_gn1650_display_text(enabled ? "ON " : "OFF");
+        (void)od2_gn1650_display_text(enabled ? "ON " : "OFF", 0U);
         return;
     }
     s_follow_display_valid = false;
     char text[4] = { ' ', ' ', ' ', '\0' };
+    uint8_t decimal_point_mask = 0U;
     if (!desk.height_valid) {
         memcpy(text, "---", sizeof(text));
+    } else if (desk.height_mm < 1000) {
+        // 不足 100 cm 时保留 0.1 cm 精度，小数点叠加在第 2 位，如 755 mm 显示 75.5。
+        const unsigned height_display = desk.height_mm > 0 ? (unsigned)desk.height_mm : 0U;
+        (void)snprintf(text, sizeof(text), "%03u", height_display > 999U ? 999U : height_display);
+        decimal_point_mask = 0x02U;
     } else {
+        // 达到 100 cm 后三位无法容纳小数，退回整数厘米四舍五入显示。
         unsigned height_cm = (unsigned)((desk.height_mm + 5) / 10);
         if (height_cm > 999U) {
             height_cm = 999U;
         }
         (void)snprintf(text, sizeof(text), "%03u", height_cm);
     }
-    (void)od2_gn1650_display_text(text);
+    // 仅在显示内容变化时打印，避免 10 ms 轮询刷屏。
+    if (s_last_decimal_point_mask != decimal_point_mask ||
+        memcmp(s_last_display_text, text, sizeof(s_last_display_text)) != 0) {
+        APP_LOGD(TAG, "Display height_mm=%ld text=%s dp_mask=0x%02X", (long)desk.height_mm, text,
+                 (unsigned)decimal_point_mask);
+        memcpy(s_last_display_text, text, sizeof(s_last_display_text));
+        s_last_decimal_point_mask = decimal_point_mask;
+    }
+    (void)od2_gn1650_display_text(text, decimal_point_mask);
 }
 
 /* 第一次显示当前随动状态，窗口内第二次按下切换模式。 */
