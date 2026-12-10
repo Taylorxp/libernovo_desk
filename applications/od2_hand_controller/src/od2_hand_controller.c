@@ -28,9 +28,12 @@ enum {
     HAND_GEAR_LONG_PRESS_MS = 350U,
     HAND_GEAR_SAVE_FLASH_PHASE_MS = 200U,
     HAND_GEAR_SAVE_FLASH_COUNT = 3U,
+    // 合并 origin/main：RST 显示与随动状态显示常量保留，同时保留新键位的童锁组合掩码。
     HAND_RESET_HOLD_MS = 5000U,
     HAND_FOLLOW_STATUS_DISPLAY_MS = 2000U,
     HAND_DESK_BOTTOM_HEIGHT_MM = 635,
+    // GN1650 只能上报同 SEG 的 KI1+KI2 组合码，业务映射为升键 SW1 与降键 SW3。
+    HAND_CHILD_LOCK_CHORD_MASK = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3,
 };
 
 static const char *TAG = "hand_ctrl";
@@ -138,7 +141,8 @@ static void update_reset_display_state(const od2_desk_snapshot_t *desk, uint32_t
         s_reset_display_active = false;
         APP_LOGI(TAG, "Desk reset display restored by fresh height sample");
     }
-    const bool down_pressed = (s_stable_mask & OD2_HAND_KEY_SW2) != 0U;
+    // 新键位下降键为 SW3，这里沿用 origin/main 的到底判定逻辑但必须换成 SW3，否则 RST 永不触发。
+    const bool down_pressed = (s_stable_mask & OD2_HAND_KEY_SW3) != 0U;
     if (!down_pressed) {
         s_down_at_bottom_since_ms = 0U;
         s_reset_reported_for_press = false;
@@ -233,16 +237,16 @@ static void handle_follow_press(uint32_t now_ms)
     s_follow_display_until_ms = now_ms + HAND_FOLLOW_STATUS_DISPLAY_MS;
 }
 
-/* 把档位按键映射为 1～3 档，其他按键返回 0。 */
+/* 把右列档位按键 SW2/SW4/SW6 映射为 1～3 档，其他按键返回 0。 */
 static uint8_t gear_for_key(uint8_t key)
 {
-    if (key == OD2_HAND_KEY_SW3) {
+    if (key == OD2_HAND_KEY_SW2) {
         return 1U;
     }
     if (key == OD2_HAND_KEY_SW4) {
         return 2U;
     }
-    return key == OD2_HAND_KEY_SW5 ? 3U : 0U;
+    return key == OD2_HAND_KEY_SW6 ? 3U : 0U;
 }
 
 /* 记录档位键按下时刻，松开或达到 350 ms 时再决定短按或长按。 */
@@ -288,22 +292,43 @@ static void tick_gear_press(uint32_t now_ms)
     }
 }
 
-/* 按下按键时分发方向控制或预留功能；童锁期间不响应。 */
+/* 把按下或释放的按键掩码转换为英文名称，供按键日志使用。 */
+static const char *key_name_for_mask(uint8_t mask)
+{
+    switch ((unsigned)mask) {
+    case OD2_HAND_KEY_SW1: return "up";
+    case OD2_HAND_KEY_SW3: return "down";
+    case OD2_HAND_KEY_SW2: return "gear1";
+    case OD2_HAND_KEY_SW4: return "gear2";
+    case OD2_HAND_KEY_SW6: return "gear3";
+    case OD2_HAND_KEY_SW5: return "follow";
+    case OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3: return "up+down";
+    default: return "combination";
+    }
+}
+
+/* 按下按键时分发方向控制、档位或随动；童锁和切换释放门控期间不响应。 */
 static void handle_press(uint8_t key, uint32_t now_ms)
 {
-    if (s_child_locked) {
+    const uint8_t lock_chord = (uint8_t)HAND_CHILD_LOCK_CHORD_MASK;
+    const bool is_lock_chord = (s_stable_mask & lock_chord) == lock_chord;
+    const bool is_blocked = s_child_locked || s_wait_all_released;
+    // 每个稳定按下边沿输出一次键名，blocked 表示本次输入被童锁或切换释放门控忽略。
+    APP_LOGI(TAG, "Key pressed key=%s mask=0x%02X blocked=%u", key_name_for_mask(key), (unsigned)key,
+             (unsigned)is_blocked);
+    if (is_blocked || is_lock_chord) {
         return;
     }
-    APP_LOGD(TAG, "Hand key pressed mask=%u", (unsigned)key);
     if (key == OD2_HAND_KEY_SW1) {
         publish_simple_command(OD2_CMD_DESK_UP, 0, true);
         s_last_reported_mask = key;
-    } else if (key == OD2_HAND_KEY_SW2) {
+    } else if (key == OD2_HAND_KEY_SW3) {
         publish_simple_command(OD2_CMD_DESK_DOWN, 0, true);
         s_last_reported_mask = key;
-    } else if (key == OD2_HAND_KEY_SW3 || key == OD2_HAND_KEY_SW4 || key == OD2_HAND_KEY_SW5) {
+    } else if (key == OD2_HAND_KEY_SW2 || key == OD2_HAND_KEY_SW4 || key == OD2_HAND_KEY_SW6) {
         begin_gear_press(key, now_ms);
-    } else if (key == OD2_HAND_KEY_SW6) {
+    } else if (key == OD2_HAND_KEY_SW5) {
+        // 新键位随动键为 SW5，沿用 origin/main 的首次显示、二次切换实现。
         handle_follow_press(now_ms);
     } else {
         APP_LOGD(TAG, "Unsupported hand key combination mask=%u", (unsigned)key);
@@ -314,40 +339,67 @@ static void handle_press(uint8_t key, uint32_t now_ms)
 static void handle_release(uint8_t key, uint32_t now_ms)
 {
     (void)now_ms;
-    if ((key & (OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW2)) != 0U) {
+    // 每个稳定释放边沿输出一次键名，便于确认单键和组合键的触发时序。
+    APP_LOGI(TAG, "Key released key=%s mask=0x%02X", key_name_for_mask(key), (unsigned)key);
+    // 被童锁或切换释放门控屏蔽的按键没有产生本机运动，释放时不得打断远程动作。
+    if (s_child_locked || s_wait_all_released) {
+        return;
+    }
+    if ((key & (OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3)) != 0U) {
         publish_simple_command(OD2_CMD_DESK_STOP, 0, false);
         s_last_reported_mask = 0U;
     }
 }
 
-/* 处理方向冲突和升键加降键的童锁组合。 */
+/* 切换童锁：锁定时停止本机动作并关闭随动，解锁只停止动作，重启默认解锁。 */
+static void toggle_child_lock(void)
+{
+    const bool is_locked = !s_child_locked;
+    s_child_locked = is_locked;
+    s_combo_handled = true;
+    s_wait_all_released = true;
+    s_last_reported_mask = 0U;
+    s_gear_press_key = 0U;
+    s_gear_long_handled = false;
+    // 锁定和解锁都先停止本机发起的桌面与小桌板动作。
+    publish_simple_command(OD2_CMD_DESK_STOP, 0, false);
+    publish_simple_command(OD2_CMD_KEYBOARD_STOP, 0, false);
+    if (is_locked) {
+        // 参考 od2：锁定时关闭随动和升降联动，解锁后不自动恢复。
+        publish_simple_command(OD2_CMD_FOLLOW_SET, 0, false);
+        publish_simple_command(OD2_CMD_LIFT_COORDINATION_SET, 0, false);
+    }
+    od2_control_set_hand_child_lock(is_locked);
+    APP_LOGI(TAG, "Child lock %s", is_locked ? "locked" : "unlocked");
+}
+
+/* 处理方向冲突和升+降组合键（KI1+KI2）长按童锁。 */
 static void tick_gestures(uint32_t now_ms)
 {
-    const bool both_direction = (s_stable_mask & OD2_HAND_KEY_SW1) != 0U &&
-                                (s_stable_mask & OD2_HAND_KEY_SW2) != 0U;
+    const uint8_t lock_chord = (uint8_t)HAND_CHILD_LOCK_CHORD_MASK;
+    const bool is_lock_chord = (s_stable_mask & lock_chord) == lock_chord;
     if (s_wait_all_released) {
+        // 切换后等待全部按键释放，期间只屏蔽输入，不重复下发停止命令。
         if (s_stable_mask == 0U) {
             s_wait_all_released = false;
-        } else {
-            publish_simple_command(OD2_CMD_DESK_STOP, 0, false);
-            s_last_reported_mask = 0U;
-            return;
+            s_combo_started_ms = 0U;
+            s_combo_handled = false;
         }
+        return;
     }
-    if (both_direction) {
+    if (is_lock_chord) {
         if (s_combo_started_ms == 0U) {
             s_combo_started_ms = now_ms;
             s_combo_handled = false;
+            // 组合键优先于普通按键，先停止动作再开始 3 秒计时。
+            APP_LOGI(TAG, "Child lock chord armed keys=%s", key_name_for_mask(lock_chord));
             publish_simple_command(OD2_CMD_DESK_STOP, 0, false);
-            s_last_reported_mask = 0U;
-        } else if (!s_combo_handled && now_ms - s_combo_started_ms >= HAND_LONG_PRESS_MS) {
-            s_child_locked = !s_child_locked;
-            s_combo_handled = true;
-            s_wait_all_released = true;
-            publish_simple_command(OD2_CMD_FOLLOW_SET, 0, false);
-            publish_simple_command(OD2_CMD_LIFT_COORDINATION_SET, 0, false);
             publish_simple_command(OD2_CMD_KEYBOARD_STOP, 0, false);
-            publish_simple_command(OD2_CMD_DESK_STOP, 0, false);
+            s_last_reported_mask = 0U;
+            s_gear_press_key = 0U;
+            s_gear_long_handled = false;
+        } else if (!s_combo_handled && now_ms - s_combo_started_ms >= HAND_LONG_PRESS_MS) {
+            toggle_child_lock();
         }
         return;
     }
@@ -355,14 +407,14 @@ static void tick_gestures(uint32_t now_ms)
     if (s_child_locked) {
         return;
     }
-    if ((s_stable_mask & (OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW2)) == OD2_HAND_KEY_SW1 &&
+    if ((s_stable_mask & (OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3)) == OD2_HAND_KEY_SW1 &&
         (s_last_reported_mask & OD2_HAND_KEY_SW1) == 0U) {
         publish_simple_command(OD2_CMD_DESK_UP, 0, true);
         s_last_reported_mask = OD2_HAND_KEY_SW1;
-    } else if ((s_stable_mask & (OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW2)) == OD2_HAND_KEY_SW2 &&
-               (s_last_reported_mask & OD2_HAND_KEY_SW2) == 0U) {
+    } else if ((s_stable_mask & (OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3)) == OD2_HAND_KEY_SW3 &&
+               (s_last_reported_mask & OD2_HAND_KEY_SW3) == 0U) {
         publish_simple_command(OD2_CMD_DESK_DOWN, 0, true);
-        s_last_reported_mask = OD2_HAND_KEY_SW2;
+        s_last_reported_mask = OD2_HAND_KEY_SW3;
     }
 }
 
@@ -410,6 +462,7 @@ esp_err_t od2_hand_controller_start(void)
     s_started = true;
     s_gear_press_key = 0U;
     s_gear_long_handled = false;
+    // 合并 origin/main：RST 与随动显示状态复位保留。
     s_down_at_bottom_since_ms = 0U;
     s_reset_display_sample_ms = 0U;
     s_reset_display_active = false;
@@ -417,6 +470,12 @@ esp_err_t od2_hand_controller_start(void)
     s_follow_display_until_ms = 0U;
     s_follow_display_valid = false;
     s_follow_toggle_armed = false;
+    // 童锁不持久化，启动和重新启动均恢复解锁并同步到控制快照。
+    s_child_locked = false;
+    s_wait_all_released = false;
+    s_combo_started_ms = 0U;
+    s_combo_handled = false;
+    od2_control_set_hand_child_lock(false);
     uint8_t saved_gear = 0U;
     (void)od2_control_get_hand_gear_save(&saved_gear, &s_gear_save_sequence);
     s_gear_save_display_gear = 0U;
@@ -441,10 +500,14 @@ void od2_hand_controller_stop(void)
     s_gear_press_key = 0U;
     s_gear_long_handled = false;
     s_gear_save_display_gear = 0U;
+    // 合并 origin/main：停止时同时清理 RST/随动显示状态和本地童锁状态。
     s_down_at_bottom_since_ms = 0U;
     s_reset_display_active = false;
     s_reset_reported_for_press = false;
     s_follow_display_valid = false;
     s_follow_toggle_armed = false;
+    s_child_locked = false;
+    s_wait_all_released = false;
+    od2_control_set_hand_child_lock(false);
     od2_gn1650_stop();
 }

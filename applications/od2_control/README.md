@@ -14,4 +14,6 @@
 
 随动和升降联动开关只由 `od2_follow_service` 保存权威值，控制层不再维护重复副本。USB 串口、手控器、BLE 和 adapter 的命令受理后统一发布 `OD2_EVENT_STATE_CHANGED`，覆盖随动开关、升降联动、随动安全距离、高度差、小桌板速度/加速度/堵转阈值、桌面速度和档位配置。
 
+手控器童锁状态随 `od2_control_snapshot()` 以 `hand_child_lock` 字段发布，供 BLE 根字段 `keypad_child_lock` 和串口 `status` 回显；童锁只限制本地按键，控制层不拦截远程命令。
+
 串口 `status` 和 BLE 状态同时显示 Iq 原始值、Iq 有效性、堵转阈值、软件故障锁存和模式握手失败状态，用于区分硬件故障、模式恢复失败与回零恢复锁存。

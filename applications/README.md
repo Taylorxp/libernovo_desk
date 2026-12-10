@@ -14,7 +14,7 @@
 - `od2_keyboard`：键盘小桌板驱动注册、回零、定位和 225/230 mm 边界状态机。
 - `od2_follow_service`：TOF 距离跟随与升降联动状态机。
 - `od2_tof_service`：按实际配置数量采样 GP2AP04VT，当前为单路。
-- `od2_hand_controller`：六键手势和三数码管桌高显示。
+- `od2_hand_controller`：六键手势（含本地童锁）和三数码管桌高显示。
 - `od2_ble`：BLE 直连、Mesh、OTA 和统一通知生命周期。
 - `od2_console`：USB Serial/JTAG 通用行编辑、命令注册和基础命令终端。
 - `od2_AppStored`：四档位置和键盘速度参数持久化。
