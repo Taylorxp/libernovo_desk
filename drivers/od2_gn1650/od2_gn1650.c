@@ -198,9 +198,12 @@ static uint8_t segment_for(char value)
     case 'G': return 0x3DU;
     case 'H': return 0x76U;
     case 'L': return 0x38U;
+    case 'N': return 0x54U;
     case 'O': return 0x3FU;
     case 'P': return 0x73U;
+    case 'R': return 0x50U;
     case 'S': return 0x6DU;
+    case 'T': return 0x78U;
     case 'U': return 0x3EU;
     case '-': return 0x40U;
     case ' ': return 0x00U;
