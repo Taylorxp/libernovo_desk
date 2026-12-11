@@ -11,7 +11,7 @@
 
 enum {
     M0603_CONFIG_MAGIC = 0x4D303643U,
-    M0603_CONFIG_VERSION = 10U,
+    M0603_CONFIG_VERSION = 11U,
 };
 
 typedef struct m0603_stored_config {
@@ -130,7 +130,7 @@ static void upgrade_config_v2(const m0603_config_v2_t *source, od2_m0603_config_
         .limit_release_retry_ms = source->limit_release_retry_ms,
         .stall_clear_current_ma = source->stall_clear_current_ma,
         .stall_clear_hold_ms = source->stall_clear_hold_ms,
-        .speed_loop_stall_current_raw = 8192U,
+        .speed_loop_stall_current_raw = 6144U,
         .outward_stall_confirm_ms = 150U,
         .outward_stall_position_um = source->outward_stall_position_um,
         .limit_release_max_attempts = source->limit_release_max_attempts,
@@ -158,7 +158,7 @@ static void upgrade_config_v3(const m0603_config_v3_t *source, od2_m0603_config_
         .stall_clear_current_ma = source->stall_clear_current_ma,
         .stall_clear_hold_ms = source->stall_clear_hold_ms,
         .speed_loop_stall_current_raw = source->speed_loop_stall_current_raw == 16384U
-                                            ? 8192U
+                                            ? 6144U
                                             : source->speed_loop_stall_current_raw,
         .outward_stall_confirm_ms = source->outward_stall_confirm_ms == 500U
                                         ? 150U
@@ -195,7 +195,7 @@ void od2_m0603_config_set_defaults(od2_m0603_config_t *config)
     config->acceleration_ms_per_rpm     = 6U;
     config->stall_clear_current_ma      = 500U;
     config->stall_clear_hold_ms         = 350U;
-    config->speed_loop_stall_current_raw = 8192U;
+    config->speed_loop_stall_current_raw = 6144U;
     config->outward_stall_confirm_ms    = 150U;
     config->outward_stall_position_um   = 500U;
     memcpy(config->speed_p_num, speed_p, sizeof(speed_p));
@@ -275,7 +275,7 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             return ESP_OK;
         }
         if (stored.magic == M0603_CONFIG_MAGIC &&
-            (stored.version == 7U || stored.version == 8U || stored.version == 9U) &&
+            stored.version >= 7U && stored.version <= 10U &&
             stored.size == sizeof(stored.config) &&
             stored.checksum == config_checksum(&stored.config) &&
             od2_m0603_config_validate(&stored.config)) {
@@ -290,6 +290,13 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
                 UINT32_C(1) << (uint32_t)OD2_M0603_PARAM_ASSIST_CURRENT;
             if ((upgraded.user_modified_mask & assist_current_bit) == 0U) {
                 upgraded.assist_current_raw = 1500U;
+            }
+            /* 突变量判据替换绝对电流阈值后，未显式修改的旧默认 8192 升级为 6144。 */
+            const uint32_t stall_current_bit =
+                UINT32_C(1) << (uint32_t)OD2_M0603_PARAM_SPEED_LOOP_STALL_CURRENT_RAW;
+            if ((upgraded.user_modified_mask & stall_current_bit) == 0U &&
+                upgraded.speed_loop_stall_current_raw == 8192U) {
+                upgraded.speed_loop_stall_current_raw = 6144U;
             }
             upgrade_limit_release_defaults(&upgraded);
             *config = upgraded;

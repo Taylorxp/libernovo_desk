@@ -50,7 +50,8 @@ typedef struct od2_m0603_config {
     uint16_t limit_release_retry_ms; /**< 旧版兼容字段，当前释放流程不再周期重试。 */
     uint16_t stall_clear_current_ma; /**< 堵转软件锁存清除电流，单位 mA。 */
     uint16_t stall_clear_hold_ms; /**< 堵转锁存清除确认时间，单位 ms。 */
-    uint16_t speed_loop_stall_current_raw; /**< 速度环 Iq 遇阻阈值，协议原始值。 */
+    /** 速度环 Iq 遇阻阈值，协议原始值；绝对幅值和相邻窗口突变量共用。 */
+    uint16_t speed_loop_stall_current_raw;
     uint16_t outward_stall_confirm_ms; /**< 外伸结构堵转确认时间，单位 ms。 */
     uint16_t outward_stall_position_um; /**< 外伸堵转位置稳定容差，单位 um。 */
     uint8_t  limit_release_max_attempts; /**< 旧版兼容字段，当前每次触发只释放一次。 */
