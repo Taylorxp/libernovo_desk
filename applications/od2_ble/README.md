@@ -1,38 +1,25 @@
 # BLE 直连、Mesh 与 OTA
 
-`od2_ble` 创建唯一 NimBLE Host；默认按 `CONFIG_APP_ENABLE_BLE_MESH=OFF` 只启动 adapter 直连 GATT，设备名称由蓝牙 MAC 后三字节生成。
+`od2_ble` 创建唯一 NimBLE Host。默认关闭 Mesh，仅启动 adapter 直连 GATT；BLE 5.0 Mesh 并发模式仍需单独实机验证后再启用。
 
-`CONFIG_APP_ENABLE_BLE_MESH=ON` 可在 Host 同步后启动 Mesh Node，但当前 ESP-IDF 6.0.1 控制器在直连连接与 Mesh 扫描并发时可能触发 `sch_arb.c` 断言，启用前必须完成实机并发验证。
+主广播携带 Desk Service UUID，scan response 携带 `OD_xxxxxx` 名称。连接后主动完成安全流程和 ATT MTU 交换；写入、状态和通知会从 NimBLE 连接同步实际 MTU，低于 160 时拒绝普通业务。
 
-直连使用扩展广播实例 2；启用 Mesh 时使用实例 0/1，并依赖 BLE 5.0 扩展广播、Mesh 多广播实例和对应缓冲。响应特征使用 Notify，写入请求前客户端必须完成通知订阅。
+`od2_ble_protocol` 负责分片、LegacyObject 命令、状态和异步回执；控制命令先返回受理结果，后续运动失败通过带原请求标识的 DeviceEvent 上报。
 
-直连主广播携带 Flags 和 Desk Service 128 位 UUID，scan response 携带 `OD_xxxxxx` 名称，与旧工程和 Windows adapter 的发现约定保持一致。
+SW5 长按清配对经 `od2_ble_request_unpair()` 提交，复用协议任务及 NimBLE Host 事件：暂停直连广播，单次发送带唯一 `event_request_id` 的 `DeviceEvent.code=BLE_UNPAIR_REQUEST`，2 s 内只接受相同 request_id 的成功 Response ACK。MTU 尚未达到 160 时保留本轮状态并等待实际协商值，不再误取消；未连接、真实发送失败或 ACK 超时仍恢复广播并保留固件与电脑两端密钥，不显示成功提示。ACK 匹配表示 adapter 已接管删除请求；固件随后断线并确认删除全部电脑安全记录、订阅和地址缓存后恢复广播，手控器才显示 `bLE`。删除失败每秒重试，期间拒绝新直连并丢弃旧控制/OTA。保留本机 IRK、Mesh 和其他业务 NVS 数据，不执行整库擦除。
 
-启用 BLE 5.0 Mesh 时，必须在 NimBLE Host 启动前调用 ESP-IDF 的 `bt_mesh_gatts_svcs_add()` 注册 Mesh Provisioning 和 Proxy GATT 服务，否则 `esp_ble_mesh_init()` 会因服务未注册触发断言重启。
+解绑阶段使用临界区同步，NPL 事件仅由协议任务入队，在 Host 上下文删除记录，防止旧连接断线时重新持久化密钥。事件在 Host 初始化后从现有 NPL 池获取，正常停止和启动失败均归还。未新增任务、队列或协议缓冲，手控器栈 3072 B、协议栈 8192 B、Host 配置栈 5120 B 不变。手控器、协议和 Host 的 DEBUG 资源日志每 30 秒可见；需实机观察至少两个周期且最小栈余量不低于 25%。
 
-Mesh 初始化后若配网使能暂时失败，保留已初始化状态并每 10 s 重试；配网完成后向监督层恢复 READY 状态。
+若旧会话正传输 OTA，开始清配对时由协议任务调用既有 reset 路径中止传输，释放 OTA 句柄和哈希上下文；不会让新连接继承旧更新事务。
 
-`od2_ble_protocol` 负责分片、LegacyObject 命令、状态和异步回执；`od2_ble_mesh` 负责七字节档位 Vendor Model；`od2_ble_ota` 负责 SHA-256 校验、双分区写入、启动切换和镜像确认。主程序在核心组件启动完成后主动确认当前镜像，不依赖 BLE 客户端是否连接。
+随动模式通过 `keyboard_follow_enabled=true|false` 切换 ON/OFF。状态同时上报 `keyboard_follow_enabled`、`keyboard_follow_status` 和 `keyboard_follow_height_delta_mm`。旧客户端发送 `keyboard_follow_start=true` 仍可开启随动，`keyboard_follow_mode` 布尔值继续兼容。
 
-BLE 协议和 Mesh 分别持有自己的 `sys_notify_message_t` 静态队列，并在协议任务上下文处理命令结果、故障、动作终态和档位广播事件。
+随动高度差通过 `keyboard_follow_height_delta_mm` 设置，范围 10..800 mm，默认 20 mm；安全距离继续使用 `keyboard_follow_safe_distance_mm`，范围 15..50 mm，默认 30 mm。
 
-控制命令采用双阶段结果：先返回 BLE 外层请求是否受理，后续运动阻挡、故障、超时或替代通过 `DeviceEvent` 上报，并在 `related_request_id` 中优先携带 adapter Action 编号。
+BLE 状态固定上报三槽 TOF 距离和错误码，未安装或读取失败槽使用距离 `-1`、错误码 `65535`。状态还包含桌高、目标高度、小桌板位置、速度、故障、档位和 Gear Action 终态信息。
 
-LegacyObject 状态补齐 `desk_motion`、目标高度、故障、运动文字、档位数组和 `gear_action`；
-同时上报 `keyboard_speed_rpm`、`keyboard_stepper_acceleration_ms_per_rpm`、`desk_speed_limit` 和
-`desk_run_speed` 当前配置值。
-尚未收到显式定高目标时，`desk_target_height_mm` 上报为 `null`。
-`keyboard_motion: query` 直接回执并触发一帧状态。分片大小按实际 ATT MTU 动态计算，最小 MTU 为 160。
+手控器本地童锁通过根字段 `keypad_child_lock` 上报，与参考工程 od2 同名，只表示本地按键被屏蔽，不表示远程命令受限。
 
-一次性随动使用 `keyboard_follow_start=true`，不占用持久开关状态；状态以 `keyboard_follow_status` 上报。
-`keyboard_stepper_clear_fault=true` 仅清除反馈安全时仍由软件锁存的故障，硬件仍报错时拒绝。
-BLE 状态固定上报三槽 `keyboard_tof_*_distance_mm` 和 `keyboard_tof_*_error_code`；未安装或读取失败槽使用距离
-`-1`、错误码 `65535`。随动安全距离通过 `keyboard_follow_safe_distance_mm` 设置和回显。
+多来源配置命令受理后，BLE 立即订阅 `OD2_EVENT_STATE_CHANGED` 并发送一帧全量状态；原有 500 ms 周期状态继续作为断线或丢包兜底。状态同时上报 `keyboard_speed_loop_active`、`keyboard_current_loop_active`、`keyboard_fault_latched` 和 `keyboard_control_mode_failed`，用于区分速度环、电流环、软件故障锁存与模式握手失败。
 
-Windows 删除配对不会通知设备；同一对端再次配对时，固件会删除冲突的旧 bond 并在当前连接上继续配对，且拒绝密钥长度、Secure Connections 或认证等级降级。
-
-设备连接后主动发起安全流程和 ATT MTU 交换。MTU 未达到协议最小值 160 时不发送状态帧、不接受业务写请求；
-订阅后仍未完成交换时会再次请求。连接、断开原因、加密结果、订阅和实际 MTU 均写入日志；
-加密失败时删除当前对端失配 bond 并断开，等待 adapter 下一次连接重新配对。
-
-协议任务使用 8192 字节静态栈。周期状态仅在连接且已订阅时生成，避免无连接时重复构造 JSON。
+`keyboard_motion: query` 会立即回执并触发一帧状态。`keyboard_stepper_clear_fault=true` 只在反馈安全且硬件无故障时清除软件故障锁存。

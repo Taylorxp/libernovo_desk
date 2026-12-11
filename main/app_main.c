@@ -20,6 +20,7 @@
 #include "od2_keyboard.h"
 #include "od2_m0603_driver_adapter.h"
 #include "od2_platform.h"
+#include "od2_serial_protocol.h"
 #include "od2_supervisor.h"
 #include "od2_tof_service.h"
 #include "sys_notify.h"
@@ -64,6 +65,8 @@ void app_main(void)
     od2_supervisor_record(OD2_COMPONENT_BLE, od2_ble_start());
     /* TOF 在 UI、终端和控制链就绪后初始化，失败只关闭自动跟随输入。 */
     od2_supervisor_record(OD2_COMPONENT_TOF, od2_tof_service_start());
+    /* 协议默认关闭，只注册 proto 命令；需要时在终端执行 proto on。 */
+    od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_serial_protocol_register());
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_console_start());
     od2_ble_confirm_running_image();
     APP_LOGI(TAG, "OD2 startup complete");

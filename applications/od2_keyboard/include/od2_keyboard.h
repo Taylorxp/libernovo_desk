@@ -31,6 +31,13 @@ float od2_keyboard_structural_max_mm(void);
 /** 供随动状态机直接提交小桌板目标，单位毫米。 */
 esp_err_t od2_keyboard_set_target_mm(float target_mm);
 
+/**
+ * @brief 整体提交随动目标与减速参数，驱动异步执行。
+ * @param[in] request 非空请求，目标单位 um，cycle_id 必须非零。
+ * @return ESP_OK 表示请求已提交；失败结果通过带周期标识的快照返回。
+ */
+esp_err_t od2_keyboard_set_motion(const od2_keyboard_motion_request_t *request);
+
 /** 供随动状态机执行受控停止。 */
 esp_err_t od2_keyboard_stop_motion(void);
 

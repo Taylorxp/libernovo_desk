@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <strings.h>
 
+#include "app_log.h"
 #include "od2_board.h"
 #include "od2_console.h"
 #include "od2_m0603_link.h"
@@ -33,6 +34,25 @@ static esp_err_t prv_set_target(void *context, int32_t target_um)
     return od2_m0603_link_set_target_mm((float)target_um / 1000.0F);
 }
 
+/* 将通用随动请求整体交给通信邮箱，避免速度和位置相互覆盖。 */
+static esp_err_t prv_set_motion(void *context, const od2_keyboard_motion_request_t *request)
+{
+    (void)context;
+    if (request == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const od2_m0603_motion_request_t motion = {
+        .target_um = request->target_um,
+        .deceleration_um = request->deceleration_um,
+        .cycle_id = request->cycle_id,
+        .settle_ms = request->settle_ms,
+        .seek_retract_limit = request->seek_retract_limit,
+    };
+    APP_LOGD("keyboard_driver", "Follow motion submitted cycle=%lu target_um=%ld",
+             (unsigned long)motion.cycle_id, (long)motion.target_um);
+    return od2_m0603_link_set_motion(&motion);
+}
+
 /* 设置 M0603 速度限制。 */
 static esp_err_t prv_set_speed(void *context, uint16_t speed_rpm)
 {
@@ -45,6 +65,13 @@ static esp_err_t prv_set_acceleration(void *context, uint8_t acceleration_ms_per
 {
     (void)context;
     return od2_m0603_link_set_acceleration_ms_per_rpm(acceleration_ms_per_rpm);
+}
+
+/* 原样设置速度环 Iq 遇阻阈值，不进行单位换算。 */
+static esp_err_t prv_set_speed_loop_stall_current(void *context, uint16_t current_raw)
+{
+    (void)context;
+    return od2_m0603_link_set_speed_loop_stall_current_raw(current_raw);
 }
 
 /* 请求 M0603 物理限位回零。 */
@@ -101,13 +128,22 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
         .limit_active = driver_snapshot.limit_active,
         .moving = driver_snapshot.moving,
         .fault = driver_snapshot.fault,
+        .fault_latched = driver_snapshot.fault_latched,
+        .mode_failed = driver_snapshot.mode_failed,
         .homing_failed = driver_snapshot.homing_failed,
         .outer_limit_reached = driver_snapshot.outer_limit_reached,
+        .speed_loop_active = driver_snapshot.speed_loop_active,
+        .current_loop_active = driver_snapshot.current_loop_active,
         .state = state,
         .position_mm = driver_snapshot.position_mm,
         .target_mm = driver_snapshot.target_mm,
         .velocity_rpm = driver_snapshot.velocity_rpm,
         .current_ma = driver_snapshot.current_ma,
+        .iq_current_raw = driver_snapshot.iq_current_raw,
+        .iq_current_valid = driver_snapshot.iq_current_valid,
+        .speed_loop_stall_current_raw = driver_snapshot.speed_loop_stall_current_raw,
+        .iq_current_sampled_ms = driver_snapshot.iq_current_sampled_ms,
+        .iq_current_sequence = driver_snapshot.iq_current_sequence,
         .acceleration_ms_per_rpm = driver_snapshot.acceleration_ms_per_rpm,
         .fault_code = driver_snapshot.outer_limit_reached
                           ? 0U
@@ -116,6 +152,16 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
                                  : ((driver_snapshot.fault_latched || driver_snapshot.homing_failed) ? UINT8_MAX : 0U)),
         .homing_phase = driver_snapshot.homing_phase,
         .sampled_ms = driver_snapshot.sampled_ms,
+        /* 按语义转换持久终态，不能把驱动外端覆盖位置当作正常到位。 */
+        .position_sampled_ms = driver_snapshot.position_sampled_ms,
+        .velocity_sampled_ms = driver_snapshot.velocity_sampled_ms,
+        .motion_cycle_id = driver_snapshot.motion_cycle_id,
+        .motion_failure = driver_snapshot.motion_failure == OD2_M0603_MOTION_OUTER_BLOCKED
+                              ? OD2_KEYBOARD_MOTION_OUTER_BLOCKED
+                          : driver_snapshot.motion_failure == OD2_M0603_MOTION_BLOCKED
+                              ? OD2_KEYBOARD_MOTION_BLOCKED
+                          : driver_snapshot.motion_failure == OD2_M0603_MOTION_REJECTED
+                              ? OD2_KEYBOARD_MOTION_REJECTED : OD2_KEYBOARD_MOTION_OK,
     };
     return true;
 }
@@ -124,8 +170,10 @@ static const od2_keyboard_driver_ops_t s_ops = {
     .start = prv_start,
     .stop = prv_stop,
     .set_target_um = prv_set_target,
+    .set_motion = prv_set_motion,
     .set_speed_rpm = prv_set_speed,
     .set_acceleration_ms_per_rpm = prv_set_acceleration,
+    .set_speed_loop_stall_current_raw = prv_set_speed_loop_stall_current,
     .home = prv_home,
     .stop_motion = prv_stop_motion,
     .emergency_stop = prv_emergency_stop,
@@ -137,7 +185,8 @@ static const od2_keyboard_driver_t s_driver = {
     .identifier = "m0603b223",
     .capabilities = OD2_KEYBOARD_CAP_POSITION | OD2_KEYBOARD_CAP_HOMING | OD2_KEYBOARD_CAP_CURRENT |
                     OD2_KEYBOARD_CAP_SPEED_LIMIT | OD2_KEYBOARD_CAP_EMERGENCY_STOP |
-                    OD2_KEYBOARD_CAP_ACCELERATION | OD2_KEYBOARD_CAP_CLEAR_FAULT,
+                    OD2_KEYBOARD_CAP_ACCELERATION | OD2_KEYBOARD_CAP_CLEAR_FAULT |
+                    OD2_KEYBOARD_CAP_SPEED_LOOP_STALL_CURRENT,
     .command_max_mm = OD2_TRAY_COMMAND_MAX_MM,
     .structural_max_mm = OD2_TRAY_STRUCTURAL_MAX_MM,
     .context = NULL,
@@ -170,6 +219,25 @@ static const od2_console_command_t s_motorlog_command = {
     .handler = prv_handle_motorlog_command,
 };
 
+/* 处理主动模式状态查询；命令受理仅表示已提交给通信任务。 */
+static void prv_handle_motorstatus_command(char *line)
+{
+    char extra[8] = { 0 };
+    if (line == NULL || sscanf(line, "%*s %7s", extra) > 0) {
+        puts("usage: motorstatus");
+        return;
+    }
+    const esp_err_t error = od2_m0603_link_query_status();
+    printf("motorstatus: %s\r\n", error == ESP_OK ? "accepted" : "rejected");
+}
+
+/* 主动查询只增加调试入口，回帧继续使用现有模式反馈解析。 */
+static const od2_console_command_t s_motorstatus_command = {
+    .name = "motorstatus",
+    .help = "query motor mode, enable state, and fault code once",
+    .handler = prv_handle_motorstatus_command,
+};
+
 /* 输出 ESP32 内部完整电机参数表。 */
 static void prv_print_motor_config(const od2_m0603_config_t *config)
 {
@@ -178,6 +246,7 @@ static void prv_print_motor_config(const od2_m0603_config_t *config)
     printf("  assist_min_um=%ld\r\n", (long)config->assist_min_um);
     printf("  assist_max_um=%ld\r\n", (long)config->assist_max_um);
     printf("  assist_max_speed_rpm=%u\r\n", (unsigned int)config->assist_max_speed_rpm);
+    printf("  user_modified_mask=0x%08lx\r\n", (unsigned long)config->user_modified_mask);
     printf("  limit_release_current_raw=%d\r\n", config->limit_release_current_raw);
     printf("  limit_release_max_ms=%u\r\n", (unsigned int)config->limit_release_max_ms);
     printf("  limit_release_retry_ms=%u\r\n", (unsigned int)config->limit_release_retry_ms);
@@ -185,7 +254,8 @@ static void prv_print_motor_config(const od2_m0603_config_t *config)
     printf("  acceleration_ms_per_rpm=%u\r\n", (unsigned int)config->acceleration_ms_per_rpm);
     printf("  stall_clear_current_ma=%u\r\n", (unsigned int)config->stall_clear_current_ma);
     printf("  stall_clear_hold_ms=%u\r\n", (unsigned int)config->stall_clear_hold_ms);
-    printf("  outward_stall_current_ma=%u\r\n", (unsigned int)config->outward_stall_current_ma);
+    printf("  speed_loop_stall_current_raw=%u\r\n",
+           (unsigned int)config->speed_loop_stall_current_raw);
     printf("  outward_stall_confirm_ms=%u\r\n", (unsigned int)config->outward_stall_confirm_ms);
     printf("  outward_stall_position_um=%u\r\n", (unsigned int)config->outward_stall_position_um);
     for (uint8_t segment = 0U; segment < OD2_M0603_SPEED_PI_SEGMENTS; ++segment) {
@@ -257,7 +327,7 @@ static bool prv_parse_config_param(const char *name, od2_m0603_config_param_t *p
         { "acceleration", OD2_M0603_PARAM_ACCELERATION },
         { "stall_clear_current", OD2_M0603_PARAM_STALL_CLEAR_CURRENT_MA },
         { "stall_clear_hold_ms", OD2_M0603_PARAM_STALL_CLEAR_HOLD_MS },
-        { "outward_stall_current", OD2_M0603_PARAM_OUTWARD_STALL_CURRENT_MA },
+        { "speed_loop_stall_current", OD2_M0603_PARAM_SPEED_LOOP_STALL_CURRENT_RAW },
         { "outward_stall_confirm_ms", OD2_M0603_PARAM_OUTWARD_STALL_CONFIRM_MS },
         { "outward_stall_position_um", OD2_M0603_PARAM_OUTWARD_STALL_POSITION_UM },
     };
@@ -328,9 +398,14 @@ static const od2_console_command_t s_motorsave_command = {
     .handler = prv_handle_motorsave_command,
 };
 
+/* 在控制台启动前注册驱动调试命令，任一注册失败即返回错误。 */
 esp_err_t od2_m0603_driver_adapter_register_console(void)
 {
     esp_err_t error = od2_console_register_command(&s_motorlog_command);
+    /* 主动查询与已有驱动调试命令共用动态注册入口。 */
+    if (error == ESP_OK) {
+        error = od2_console_register_command(&s_motorstatus_command);
+    }
     if (error == ESP_OK) {
         error = od2_console_register_command(&s_motorpid_command);
     }

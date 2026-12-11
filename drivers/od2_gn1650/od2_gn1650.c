@@ -200,9 +200,14 @@ static uint8_t segment_for(char value)
     case 'G': return 0x3DU;
     case 'H': return 0x76U;
     case 'L': return 0x38U;
+    // 小写 b 使用七段字形，供清配对时显示 bLE；显示日志复用调用入口。
+    case 'b': return 0x7cU;
+    case 'N': return 0x54U;
     case 'O': return 0x3FU;
     case 'P': return 0x73U;
+    case 'R': return 0x50U;
     case 'S': return 0x6DU;
+    case 'T': return 0x78U;
     case 'U': return 0x3EU;
     case '-': return 0x40U;
     case ' ': return 0x00U;

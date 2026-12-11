@@ -11,6 +11,23 @@
 #include "esp_err.h"
 #include "od2_m0603_config.h"
 
+/** 当前周期的失败结果，普通停止不覆盖已记录的遇阻原因。 */
+typedef enum od2_m0603_motion_failure {
+    OD2_M0603_MOTION_OK = 0,
+    OD2_M0603_MOTION_REJECTED,
+    OD2_M0603_MOTION_BLOCKED,
+    OD2_M0603_MOTION_OUTER_BLOCKED,
+} od2_m0603_motion_failure_t;
+
+/** 邮箱整体复制的随动请求，不能引用调用方栈内存。 */
+typedef struct od2_m0603_motion_request {
+    int32_t target_um; /**< 绝对目标，单位 um。 */
+    uint32_t deceleration_um; /**< 距离减速窗口，单位 um。 */
+    uint32_t cycle_id; /**< 非零随动周期；遇阻后的同周期请求全部拒绝。 */
+    uint16_t settle_ms; /**< 到位连续确认时间，单位 ms。 */
+    bool seek_retract_limit; /**< 0 mm 是否实际寻找 GPIO41。 */
+} od2_m0603_motion_request_t;
+
 /** M0603B223 驱动层遥测，不包含任何产品状态枚举。 */
 typedef struct od2_m0603_snapshot {
     bool online;
@@ -19,27 +36,56 @@ typedef struct od2_m0603_snapshot {
     bool moving;
     bool fault;
     bool fault_latched;
+    bool mode_failed; /**< 目标模式握手是否失败并等待周期重试或新请求恢复。 */
     bool homing_failed;
     bool outer_limit_reached;
+    bool iq_current_valid; /**< Iq 反馈是否新鲜有效。 */
+    bool speed_loop_active; /**< 当前是否已确认处于速度环模式。 */
+    bool current_loop_active; /**< 是否已稳定处于电流环。 */
+    bool homing_active; /**< 是否处于回零流程。 */
     float position_mm;
+    int64_t raw_position_ticks; /**< 未建立原点时仍可使用的连续编码器位置。 */
+    bool raw_position_valid; /**< raw_position_ticks 是否有效。 */
     float target_mm;
     float velocity_rpm;
     uint16_t current_ma;
+    int16_t iq_current_raw; /**< 电机反馈 Iq 电流原始值。 */
+    int16_t bus_current_raw; /**< 电机反馈母线总电流原始值。 */
+    uint16_t speed_loop_stall_current_raw; /**< 当前速度环 Iq 遇阻阈值，绝对值与突变量共用。 */
+    uint32_t iq_current_sampled_ms; /**< Iq 反馈采样时刻，单位 ms。 */
+    uint32_t iq_current_sequence; /**< Iq 反馈序号，用于识别新样本。 */
     uint8_t acceleration_ms_per_rpm;
     uint8_t fault_code;
     uint8_t homing_phase;
     uint32_t sampled_ms;
+    uint32_t velocity_sampled_ms; /**< 实际速度帧时刻，停车确认不能使用过期速度。 */
+    uint32_t position_sampled_ms; /**< 最近实际位置帧的时刻，单位 ms。 */
+    uint32_t motion_cycle_id; /**< 当前或最近随动周期标识。 */
+    od2_m0603_motion_failure_t motion_failure; /**< 对应周期的持久失败结果。 */
 } od2_m0603_snapshot_t;
 
 esp_err_t od2_m0603_link_start(void);
 void od2_m0603_link_stop(void);
 esp_err_t od2_m0603_link_set_target_mm(float target_mm);
+/**
+ * @brief 把随动目标与减速参数作为同一笔请求放入邮箱。
+ * @param[in] request 非空、cycle_id 非零，目标单位 um。
+ * @return ESP_OK 已提交；驱动拒绝和遇阻通过同周期快照返回。
+ */
+esp_err_t od2_m0603_link_set_motion(const od2_m0603_motion_request_t *request);
 esp_err_t od2_m0603_link_set_speed_rpm(uint16_t speed_rpm);
 esp_err_t od2_m0603_link_set_acceleration_ms_per_rpm(uint8_t acceleration_ms_per_rpm);
+esp_err_t od2_m0603_link_set_speed_loop_stall_current_raw(uint16_t current_raw);
 esp_err_t od2_m0603_link_home(void);
 esp_err_t od2_m0603_link_stop_motion(void);
 esp_err_t od2_m0603_link_emergency_stop(void);
 esp_err_t od2_m0603_link_clear_fault(void);
+/**
+ * @brief 异步请求一次模式状态查询，独立于运动命令邮箱，重复待处理请求合并。
+ * @return ESP_OK 表示已提交；通信任务未启动返回 ESP_ERR_INVALID_STATE。
+ * @note 不等待发送或回帧；驱动受理结果由通信任务日志报告。
+ */
+esp_err_t od2_m0603_link_query_status(void);
 bool od2_m0603_link_get_snapshot(od2_m0603_snapshot_t *snapshot);
 bool od2_m0603_link_set_uart_log_enabled(bool enabled);
 bool od2_m0603_link_get_uart_log_enabled(void);

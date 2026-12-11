@@ -1,10 +1,10 @@
 # TOF 采样服务
 
-`od2_tof_service` 以 50 ms 节拍轮询实际配置的 GP2AP04VT，并把厂商状态转换为 `od2_tof_slot_t` 快照。当前 `CONFIG_APP_TOF_SENSOR_COUNT=1`。
+`od2_tof_service` 以 20 ms 节拍轮询实际配置的 GP2AP04VT，并把厂商状态转换为 `od2_tof_slot_t` 快照。当前 `CONFIG_APP_TOF_SENSOR_COUNT=1`。
 
 单槽失败只使该槽样本无效，不阻塞其他槽或整机启动。快照同时包含实际槽数，跟随模块只遍历已安装槽位并按采样时间判断新鲜度。
 
-没有新测距帧时保留最近一次测量结果，避免 50 ms 轮询把相邻周期状态清空。快照透出厂商 `range_status`；
+没有新测距帧时保留最近一次测量结果，避免 20 ms 轮询把相邻周期状态清空。快照透出厂商 `range_status`；
 I2C 通信失败或未安装槽位使用 `0xFFFF`，BLE 上报距离使用 `-1` 表示当前无有效距离。
 
 任务使用 4096 字节静态栈；I2C1 与菊花链 GPIO40 由平台层统一持有。

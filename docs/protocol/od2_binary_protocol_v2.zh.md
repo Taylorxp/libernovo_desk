@@ -1,0 +1,335 @@
+# OD2 二进制调试协议 D2
+
+版本：D2。整理日期：2026-12-10。移植日期：2026-12-11。
+
+本文是 `od2` 固件与上位机之间的二进制调试接口，取代 D1 文本行协议。
+当前移植分支未合入 Iq 突变防撞改动：状态帧偏移 25、31、39 和 `kb_flags` bit8 恒为 0，
+命令 `0x11` 回 `ERROR` 码 `1`，其余字段和命令不变。
+普通文本日志与二进制帧共用 USB Serial/JTAG，`od2_console` 的文本命令继续可用。
+
+## 启用方式
+
+协议默认关闭。设备启动后只提供文本终端，先通过 USB Serial/JTAG 发送：
+
+```text
+proto on
+```
+
+设备回 `proto: on` 后才输出状态帧并解析二进制命令。`proto off` 停止协议，
+`proto` 查询当前状态。默认关闭时，二进制字节不会被解析，也不会产生状态帧。
+
+桌面版和浏览器版上位机在连接后提供“开启协议”/“关闭协议”按钮，分别发送
+`proto on` / `proto off`；也可以继续在终端手工切换。
+
+## 1. 帧格式
+
+```text
+AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
+```
+
+| 字段 | 长度 | 说明 |
+|---|---|---|
+| `AA 55` | 2 | 帧头 |
+| `LEN` | 1 | `CMD + PAYLOAD` 的字节数，1..59 |
+| `CMD` | 1 | 帧类型或命令 ID |
+| `PAYLOAD` | `LEN-1` | 命令参数或状态数据 |
+| `CRC16` | 2 | CRC16-CCITT-FALSE，覆盖 `LEN`、`CMD`、`PAYLOAD`，低字节在前 |
+
+- 最大帧 64 字节。
+- 发送端在每帧前补 `CRLF`；接收端只在行首（流开始或上一个 `\n` 之后）识别 `AA 55`，
+  日志正文中的 `0xAA` 不会触发帧解析。`CRLF` 不计入帧长。
+- 半帧在后续字节到达时继续组装；长度非法或 CRC 错误时丢弃当前候选帧，回到行首重新同步。
+- 文本日志保持 ESP-IDF 原格式，混在帧之间；接收端按行首帧头重新同步。
+- 所有多字节字段小端。
+
+## 2. 帧类型
+
+| CMD | 方向 | 含义 |
+|---|---|---|
+| `0x01` | 设备→上位机 | 状态帧，50 Hz |
+| `0x10` | 上位机→设备 | 命令帧 |
+| `0x81` | 设备→上位机 | ACK：`cmd_id` + `0` |
+| `0x82` | 设备→上位机 | ERROR：`cmd_id` + 错误码 |
+
+错误码：`0` BAD_ARG、`1` UNSUPPORTED、`2` REJECTED、`3` BAD_FRAME。
+
+## 3. 状态 payload（43 字节）
+
+| 偏移 | 类型 | 字段 | 说明 |
+|---|---|---|---|
+| 0 | u32 | `seq` | 递增序号 |
+| 4 | u32 | `t_ms` | 设备单调毫秒 |
+| 8 | i16 | `desk_mm` | 桌子高度，`-1` 无效 |
+| 10 | i16 | `desk_target_mm` | 桌面定高目标，`-1` 无目标 |
+| 12 | u8 | `desk_flags` | bit0 online、1 moving、2 height_valid、3 target_valid、4 error |
+| 13 | i32 | `kb_pos_um` | 小桌板位置，微米 |
+| 17 | i32 | `kb_target_um` | 小桌板目标，微米 |
+| 21 | i16 | `kb_speed_raw` | 速度，0.1 rpm |
+| 23 | i16 | `kb_iq_raw` | Iq 电流原始值 |
+| 25 | i16 | `kb_iq_delta_raw` | 当前 Iq 相对运行基线的增量，当前分支无数据源，恒为 0 |
+| 27 | i32 | `kb_collision_limit` | Iq 绝对碰撞阈值原始值 |
+| 31 | i8 | `kb_temp_c` | 电机温度，当前分支无数据源，恒为 0 |
+| 32 | u8 | `kb_fault` | 故障码，`0x80` 为 Iq 碰撞 |
+| 33 | u16 | `kb_flags` | bit0 online、1 origin、2 limit、3 moving、4 homing_failed、5 outer_limit、6 fault、7 collision、8 enabled（当前分支无数据源，恒为 0） |
+| 35 | i16 | `tof_mm` | TOF 距离，`-1` 无效 |
+| 37 | u8 | `tof_flags` | bit0 ready、1 sampled、2 valid、3 too_close、4 error |
+| 38 | u8 | `reserved` | 固定 0 |
+| 39 | i32 | `kb_collision_delta` | Iq 突变碰撞阈值原始值，当前分支无数据源，恒为 0 |
+
+帧总长 49 字节；50 Hz 约 2.45 KB/s。旧版 39 字节状态帧仍可解析，此时 `kb_collision_delta` 视为无效。
+
+当前分支（`binary-protocol`）未合入 Iq 突变防撞改动，因此偏移 25、31、39 与 `kb_flags` bit8
+恒为 0；`kb_pos_um`、`kb_target_um`、`kb_speed_raw` 由当前契约的浮点毫米和 rpm 换算。
+线格式保持不变，后续合入防撞改动时只需恢复这三处取值。
+
+## 4. 命令帧
+
+`CMD = 0x10`，payload 第一个字节为命令 ID，其后为参数。所有多字节参数小端：
+整数 i32、浮点 f32、动作 u8。受理后回 ACK，参数非法或命令不支持回 ERROR；
+ACK 只表示已受理，动作结果以状态帧为准。
+
+### 4.1 命令总表
+
+| ID | 命令 | 参数 | 范围 |
+|---|---|---|---|
+| `0x01` | `DESK_MOTION` | u8 动作 | 0 stop、1 up、2 down、3 emergency_stop |
+| `0x02` | `DESK_HEIGHT` | i32 mm | 630..1221 |
+| `0x03` | `DESK_GEAR_RUN` | i32 档位 | 1..4 |
+| `0x04` | `DESK_GEAR_SAVE` | i32 档位 | 1..4 |
+| `0x05` | `DESK_SPEED_LIMIT` | i32 | 0..255，仅桌面空闲 |
+| `0x06` | `DESK_RUN_SPEED` | i32 | 0..255 |
+| `0x07` | `KEYBOARD_POSITION` | f32 mm | 0..225，0 表示回零 |
+| `0x08` | `KEYBOARD_SPEED` | i32 rpm | 1..210 |
+| `0x09` | `KEYBOARD_ACCELERATION` | i32 ms/rpm | 0..255 |
+| `0x0A` | `KEYBOARD_STOP` | 无 | - |
+| `0x0B` | `KEYBOARD_EMERGENCY_STOP` | 无 | - |
+| `0x0C` | `KEYBOARD_HOME` | 无 | - |
+| `0x0D` | `KEYBOARD_CLEAR_FAULT` | 无 | - |
+| `0x0E` | `STATE_GET` | 无 | - |
+| `0x10` | `KEYBOARD_COLLISION_LIMIT` | i32 Iq 绝对阈值 | 1..32767 |
+| `0x11` | `KEYBOARD_COLLISION_DELTA` | i32 Iq 突变阈值 | 当前分支不支持，回 `ERROR` 码 `1` |
+
+### 4.2 桌子命令
+
+#### `0x01` DESK_MOTION
+
+- `up` / `down`：持续运动，直到收到 `stop` 或 `emergency_stop`。
+- `stop` / `emergency_stop`：立即停车。
+- 固件映射：`OD2_CMD_DESK_UP` / `DESK_DOWN` / `DESK_STOP` / `DESK_EMERGENCY_STOP`。
+
+```text
+up              AA 55 03 10 01 01 6F 7F
+down            AA 55 03 10 01 02 0C 4F
+stop            AA 55 03 10 01 00 4E 6F
+emergency_stop  AA 55 03 10 01 03 2D 5F
+```
+
+#### `0x02` DESK_HEIGHT
+
+- 设置绝对高度并启动移动；成功后状态帧 `desk_target_mm` 有效。
+- 固件映射：`OD2_CMD_DESK_HEIGHT`。
+
+```text
+900 mm          AA 55 06 10 02 84 03 00 00 75 40
+```
+
+#### `0x03` DESK_GEAR_RUN
+
+- 运行档位，联动桌面高度与小桌板位置。
+- 固件映射：`OD2_CMD_DESK_GEAR_RUN`。
+
+```text
+档位 2          AA 55 06 10 03 02 00 00 00 D5 49
+```
+
+#### `0x04` DESK_GEAR_SAVE
+
+- 保存当前桌面高度与小桌板位置到指定档位。
+- 固件映射：`OD2_CMD_DESK_GEAR_SAVE`。
+
+```text
+保存档位 2      AA 55 06 10 04 02 00 00 00 01 2E
+```
+
+#### `0x05` DESK_SPEED_LIMIT
+
+- 桌面速度上限；桌面运动中设置会被拒绝。
+- 固件映射：`OD2_CMD_DESK_SPEED_LIMIT`。
+
+```text
+128             AA 55 06 10 05 80 00 00 00 00 B4
+```
+
+#### `0x06` DESK_RUN_SPEED
+
+- 桌面运行速度。
+- 固件映射：`OD2_CMD_DESK_RUN_SPEED`。
+
+```text
+128             AA 55 06 10 06 80 00 00 00 D2 5A
+```
+
+### 4.3 小桌板命令
+
+#### `0x07` KEYBOARD_POSITION
+
+- 绝对位置，单位 mm；`0` 表示回零。
+- 必须已建立原点（`kb_flags` bit1），否则拒绝。
+- 普通目标上限 225 mm；230 mm 结构极限只用于外伸接近末端时的堵转归类，普通目标不得指向 230。外伸中途或内收方向的阻挡上报碰撞 `0x80`，不会改写位置。
+- 外伸结构上限锁存后禁止继续外伸，允许收回和重新回零。
+- 固件映射：`OD2_CMD_KEYBOARD_POSITION`。
+
+```text
+100 mm          AA 55 06 10 07 00 00 C8 42 C0 DA
+```
+
+#### `0x08` KEYBOARD_SPEED
+
+- 小桌板速度上限，单位 rpm。
+- 固件映射：`OD2_CMD_KEYBOARD_SPEED`。
+
+```text
+120 rpm         AA 55 06 10 08 78 00 00 00 F4 8F
+```
+
+#### `0x09` KEYBOARD_ACCELERATION
+
+- 速度环加速度，单位 ms/rpm。
+- 固件映射：`OD2_CMD_KEYBOARD_ACCELERATION`。
+
+```text
+10              AA 55 06 10 09 0A 00 00 00 B8 8A
+```
+
+#### `0x0A` KEYBOARD_STOP
+
+- 受控停止。
+- 固件映射：`OD2_CMD_KEYBOARD_STOP`。
+
+```text
+AA 55 02 10 0A C5 00
+```
+
+#### `0x0B` KEYBOARD_EMERGENCY_STOP
+
+- 急停，立即停止输出。
+- 固件映射：`OD2_CMD_KEYBOARD_EMERGENCY_STOP`。
+
+```text
+AA 55 02 10 0B E4 10
+```
+
+#### `0x0C` KEYBOARD_HOME
+
+- 机器回零，必须实际触发 GPIO41 低有效限位。
+- 上电时若限位已触发，先外伸释放、确认释放并停稳，再向内回零。
+- 固件映射：`OD2_CMD_KEYBOARD_HOME`。
+
+```text
+AA 55 02 10 0C 03 60
+```
+
+#### `0x0D` KEYBOARD_CLEAR_FAULT
+
+- 清除反馈安全后由软件锁存的可恢复故障，包括 Iq 碰撞 `0x80`。
+- 固件映射：`OD2_CMD_KEYBOARD_CLEAR_FAULT`。
+
+```text
+AA 55 02 10 0D 22 70
+```
+
+#### `0x10` KEYBOARD_COLLISION_LIMIT
+
+- 设置 Iq 绝对碰撞阈值，单位为协议 Iq 电流原始值，范围 1..32767。
+- 当前分支只用该绝对阈值参与外伸堵转判定；Iq 突变判据随防撞改动后续合入。
+- 与 BLE、键盘共用同一参数；变更后自动写入 ESP32 NVS，运动期间延迟到空闲保存。
+- 固件映射：`OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT`。
+
+```text
+8192            AA 55 06 10 10 00 20 00 00 ...
+```
+
+#### `0x11` KEYBOARD_COLLISION_DELTA
+
+- 当前分支未接入该命令，固件直接回 `ERROR` 码 `1`（UNSUPPORTED），不修改电机侧契约；
+  以下说明保留给后续合入防撞改动时使用。
+- 设置 Iq 相对运行基线的突变阈值，单位为协议 Iq 电流原始值，范围 1..32767。
+- 运动开始后有 200 ms 起步屏蔽；屏蔽结束后连续 3 个新样本满足增量且位置不推进时触发。
+- 与 BLE、键盘共用同一参数；变更后自动写入 ESP32 NVS，运动期间延迟到空闲保存。
+- 固件映射：`OD2_CMD_KEYBOARD_COLLISION_DELTA`。
+
+```text
+2048            AA 55 06 10 11 00 08 00 00 ...
+```
+
+### 4.4 通用命令
+
+#### `0x0E` STATE_GET
+
+- 设备立即补发一帧状态帧，然后回 ACK。
+
+```text
+AA 55 02 10 0E 41 40
+```
+
+### 4.5 应答与错误码
+
+ACK payload 为 `cmd_id + 0`；ERROR payload 为 `cmd_id + 错误码`。
+
+```text
+ACK KEYBOARD_POSITION    AA 55 03 81 07 00 E1 8A
+ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
+```
+
+| 值 | 含义 |
+|---|---|
+| 0 | `BAD_ARG` 参数非法或越界 |
+| 1 | `UNSUPPORTED` 命令 ID 不支持 |
+| 2 | `REJECTED` 系统通知不可用 |
+| 3 | `BAD_FRAME` 帧格式或 CRC 错误 |
+
+### 4.6 上位机入口
+
+| 指令 | 桌面版 | 浏览器版 |
+|---|---|---|
+| `DESK_MOTION` | 上升/下降按住、停止、急停 | 同左 + `↑`/`↓`/空格/`Esc` |
+| `DESK_HEIGHT` | 定高输入 + 运行 | 定高输入 + 700/900/1100 快捷按钮 |
+| `DESK_GEAR_RUN/SAVE` | 档位 1..4 保存/运行 | 同左 |
+| `DESK_SPEED_LIMIT/RUN_SPEED` | 速度上限/运行速度设置 | 速度上限设置 |
+| `KEYBOARD_POSITION` | 目标距离 + 滑块 | 目标距离 + 滑块 + 0/50/100/150/200/225 快捷按钮 |
+| `KEYBOARD_SPEED/ACCELERATION` | 速度、加速度设置 | 同左 |
+| `KEYBOARD_STOP/EMERGENCY_STOP` | 停止/急停 | 同左 |
+| `KEYBOARD_HOME` | 回零 | 回零 / 快捷 0 mm |
+| `KEYBOARD_CLEAR_FAULT` | 清障 | 清障 |
+| `STATE_GET` | 手动命令区 | 无 |
+
+## 5. 与文本命令共存
+
+- `od2_console` 读取 USB 字节时先交给二进制帧状态机；返回 true 的帧字节不回显、不进入文本行。
+- 上行状态帧、ACK、ERROR 发送前补 `CRLF`；上位机命令帧发送前也补 `CRLF`，确保对端在行首识别帧头。
+- 非帧字节仍按原逻辑处理，`help`、`status`、`motorcfg`、`keyboard` 等文本命令保持不变。
+- 二进制帧与日志都写同一条 stdout，使用同一把 stdio 锁，避免帧被日志截断。
+- `STATE_GET` 立即补发一帧状态并回 ACK。
+
+## 6. 波形对应
+
+| 波形 | 字段 |
+|---|---|
+| 桌子高度 | `desk_mm` |
+| 小桌板位置 | `kb_pos_um / 1000` |
+| TOF 距离 | `tof_mm` |
+| 小桌板速度 | `kb_speed_raw / 10` rpm |
+| 电流与阈值 | `kb_iq_raw`、`kb_iq_delta_raw`、`kb_collision_limit`、`kb_collision_delta` |
+| 碰撞触发 | `kb_flags` bit7 或 `kb_fault == 0x80` |
+
+## 7. 浏览器上位机
+
+浏览器版位于固件工程根目录 `od2_ble/index.html`，使用 Web Serial 连接同一 COM 口，
+解析 D2 帧、绘制五张波形并提供快捷控制。需要通过 `localhost` 打开：
+
+```bash
+cd od2_ble
+python -m http.server 8000
+```
+
+然后访问 `http://localhost:8000/index.html`。

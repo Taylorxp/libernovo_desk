@@ -15,7 +15,8 @@
 enum {
     TOF_TASK_STACK_BYTES = 4096U,
     TOF_TASK_PRIORITY = 4U,
-    TOF_POLL_MS = 50U,
+    /* 芯片仍按 100 Hz 测距；20 ms 轮询只降低已生成帧的取数等待。 */
+    TOF_POLL_MS = 20U,
 };
 
 static const char *TAG = "tof_service";
@@ -48,11 +49,13 @@ static void tof_task(void *context)
                     slot->error_code = UINT16_MAX;
                     slot->sampled_ms = now_ms;
                 } else if (sample.new_frm) {
+                    /* 同一帧被多次轮询时不递增序号，上层才能识别独立样本。 */
                     slot->distance_valid = sample.distance_valid;
                     slot->too_close = sample.too_close;
                     slot->distance_mm = sample.distance_mm;
                     slot->error_code = sample.range_sts;
                     slot->sampled_ms = now_ms;
+                    ++slot->sample_sequence;
                 }
             } else {
                 status.slots[index] = (od2_tof_slot_t){
