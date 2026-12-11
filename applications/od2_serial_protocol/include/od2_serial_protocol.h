@@ -1,0 +1,19 @@
+/**
+ * @file od2_serial_protocol.h
+ * @brief 声明 USB 串口二进制调试协议 D2。
+ */
+#ifndef OD2_SERIAL_PROTOCOL_H
+#define OD2_SERIAL_PROTOCOL_H
+
+#include "esp_err.h"
+
+/** @brief 注册 console 原始字节处理器，必须在 `od2_console_start()` 之前调用。 */
+esp_err_t od2_serial_protocol_register(void);
+
+/** @brief 启动 50 Hz 状态帧任务，应在 `od2_console_start()` 之后调用。 */
+esp_err_t od2_serial_protocol_start(void);
+
+/** @brief 停止协议任务并释放字节处理器。 */
+void od2_serial_protocol_stop(void);
+
+#endif /* OD2_SERIAL_PROTOCOL_H */
