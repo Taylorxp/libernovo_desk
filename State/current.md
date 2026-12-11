@@ -1,3 +1,13 @@
+# 压力膜分支合并 main 的接口适配与编译修复（2026-12-11，已构建通过待实机验证）
+
+- 合并 `origin/main` 到 `feat/pressure-film`，解决 `README.md`、`State/current.md`、`State/pitfalls.md`、`od2_control.c`、`od2_desk_service.c` 共 5 个文件的冲突，两侧状态记录全部保留。
+- 语义适配：压力膜接管改用 main 的 `cancel_follow_cycle()`、单参数 `set_follow_flags(false)` 和 `prv_service_follow_outcome()`；删除已移除的 `s_start_guard_until_ms`、`s_last_dispatch_deferred`、待执行桌面命令队列和旧随动终态接口引用。
+- 调度适配：随动采用 main 的 `od2_follow_service_schedule_mode()` 调度，仅在 `service_follow` 条件中加入 `!pressure_active`；`tick_gear()` 在保护期间暂停，保护结束后恢复。
+- 编译修复：`od2_pressure_guard.c` 删除对已从契约中删除的 `OD2_CMD_LIFT_COORDINATION_SET` 的两处引用，只保留 `OD2_CMD_FOLLOW_SET`。
+- 验证情况：`idf.py build` 通过，`od2_new.bin` 大小 `0x9ef10`，APP 分区剩余 83%；未烧录、未实机验证。
+- 待验证：压力膜触发急停与桌面 +80 mm 回升、保护期间运动命令回执 `OD2_ERROR_PRESSURE_PROTECTION`、保护期间随动暂停与恢复、失败态自动恢复与停止命令解除。
+- 遗留：GPIO16 固定用于压力膜 A 路，M0603 母线电流遥测失效，堵转故障不再自动解除、需显式清故障；`AGENTS.md` 中 GPIO16 电流采样约束待同步修订。
+
 # D2 串口二进制调试协议与波形上位机移植（2026-12-11，已修改待用户编译验证）
 
 - 来源：`stash@{3}`（`WIP: D2 串口二进制调试协议与波形上位机`）。只读取 stash 内容后重新落盘，未执行 `git stash apply`，未删除任何 stash。
