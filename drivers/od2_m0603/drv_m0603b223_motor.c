@@ -1997,6 +1997,10 @@ bool drv_m0603b223_motor_init(void)
     if (config_error != ESP_OK) {
         APP_LOGW(TAG, "Motor config not loaded, using defaults: %s", esp_err_to_name(config_error));
     }
+    /* 打印生效的 Iq 遇阻阈值，便于核对 NVS 迁移和实机标定结果。 */
+    APP_LOGI(TAG, "Motor config ready: stall_raw=%u acceleration_ms_per_rpm=%u",
+             (unsigned int)motor_.config.speed_loop_stall_current_raw,
+             (unsigned int)motor_.config.acceleration_ms_per_rpm);
     motor_.initialized                 = true;
     motor_.control.desired_mode        = MOTOR_LOOP_MODE_SPEED;
     motor_.control.confirmed_mode = MOTOR_LOOP_MODE_UNKNOWN;
@@ -2396,6 +2400,7 @@ bool drv_m0603b223_motor_speed_loop_stall_stop(drv_m0603b223_speed_loop_stop_rea
     motor_.motion.zero_sent          = true;
     motor_.comm.last_zero_control_ms = now_ms;
     reset_assist_tracking();
+    /* 外伸和普通方向遇阻都在此停车并切回电流环，模式确认后由手推助力接管。 */
     request_loop_mode(MOTOR_LOOP_MODE_CURRENT, reason_text, now_ms);
     APP_LOGW(TAG,
              "Speed-loop stall stop: reason=%s iq_raw=%d iq_ma=%.1f total_raw=%d total_ma=%.1f "

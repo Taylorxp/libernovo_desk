@@ -1,3 +1,23 @@
+# 外伸遇阻绝对电流 + 突变判定与电流环助力（2026-12-11，已修改待用户验证）
+
+- 用户确认：本次“遇阻”指外伸方向撞障碍；“电流环阻力”为口误，实际要求停车后切回电流环助力。外伸堵转仍按 230 mm 结构极限锁存并上报 `OUTER_STALL`。
+- 实机日志 `od2_phase2.log` 的直接证据：外伸 200 mm 时用手挡住，正常匀速 Iq 约 -3300 raw（0.4 A）；13.06 s 起 Iq 开始爬升，13.19 s 越过 6144，13.98 s 编码器单帧跳变约 4.2 mm 并发生滑齿。纯突变判据的最大窗口差值只有约 2500 raw，因此没有触发；停车实际由位置跳变后的 `restart_homing_after_feedback_error()` 触发，随后回零无进展而失能。
+- 按用户确认的方案 A 改为双判据：`detect_iq_absolute_stall()` 在连续 3 个新鲜 Iq 样本（约 60 ms）绝对幅值达到 `speed_loop_stall_current_raw`，且同一窗口内速度下降至少 8 rpm 或已低于 5 rpm 时确认；负载变大但仍在加速或匀速时保留窗口继续观察，不停车。接近目标 20 mm（或随动减速窗口）内速度按定位曲线正常下降，该区间不做绝对电流判停。`detect_iq_jump()` 保留为硬撞击快速通道；两者共用 `iq_stall_sample_ready()` 门禁。`update_outward_stall(now_ms, iq_stall_detected)` 和 `update_generic_speed_loop_stall(iq_stall_detected)` 任一确认后立即停车并切回电流环，模式确认后由手推助力接管；电机 0x08 故障路径保留 150 ms、0.5 mm 位置稳定确认。
+- 位置无进展看门狗 `update_speed_loop_progress_stall()` 继续兜底；接近目标 20 mm 或随动减速窗口内确认窗口放宽到 700 ms，避免正常低速到位被误判为无进展；回零阶段仍只用原始编码器推进判断，不参与 Iq 判定。
+- 阈值继续使用可远程修改的 `speed_loop_stall_current_raw`：默认 6144 raw（约 0.75 A），BLE 字段与 `keyboard stall-current <raw>` 可直接调整；参数表 v11 迁移规则保持。按本次数据，6144 会在滑齿前约 0.7 s 停车。
+- 主要位置：link 的 `reset_iq_stall_tracking`、`reset_iq_jump_tracking`、`reset_iq_absolute_tracking`、`iq_stall_sample_ready`、`detect_iq_jump`、`detect_iq_absolute_stall`、`update_outward_stall`、`update_generic_speed_loop_stall`、`link_task` 及目标/回零/停车入口；config 的版本、默认值和迁移；driver 启动日志。
+- 常驻内存：绝对电流判定新增 1 个计数和 1 个序号（约 5 B），突变窗口维持 3 个 int16 和 3 个计数/序号；无新任务、队列或动态分配，任务栈不变。
+- 方案 A 已实机验证通过（`od2_phase3.log`）：外伸途中 14.468 s 打印 `Iq absolute stall detected: iq_raw=-6633 threshold_raw=6144 position_mm=78.677 velocity_rpm=-35.1`，随即停车并切环，14.593 s `Current loop restored: elapsed_ms=114`；全程没有位置跳变、没有回零、`fault=0x00`、`fault_latched=0`。外伸堵转仍按既有语义上报 `outer_limit=1` 并把位置覆盖为 230 mm，需要收回或 HOME 清除。
+- 电流环助力已实机验证（`od2_assist.log`）：外推得到负向助力、内推得到正向助力，幅值按 200 raw/20 ms 缓升到 1500 raw，停止后回 0。
+- 与上一轮滑齿对比：上一轮在 Iq≈-18049、位置跳变 4.2 mm 后才由编码器路径停车并回零；方案 A 在 Iq≈-6633（≈0.81 A）即停车，提前约 0.7 s。
+- 多轮复测发现并修正内收误触发：外伸停车后 `keyboard 20` 已受理（`target=20.0mm`），但内收加速电流约 6816 raw 超过 6144，被通用绝对判据再次停车，托盘停在 72.4 mm。现绝对电流判据只在外伸方向累计，内收方向仅保留突变快速通道和位置无进展兜底，避免内收加速误停车。
+- 多轮汇总（`od2_multi.log`、`od2_clean3.log`、`od2_clean3b.log`、`od2_notouch*.log`、`od2_more3.log`、`od2_more4.log`、`od2_final1.log`、`od2_more5.log`、`od2_more6.log`、`od2_loadtest6.log`）：外伸阻挡共 31 次，触发位置 6.6～177.4 mm，Iq -6199～-11684 raw（0.76～1.43 A），电流环恢复 97～119 ms；正常轮次每次退回 20 mm（20.80～21.30 mm），无位置跳变、无滑齿、无自动回零。
+- 无阻挡短程验证（`od2_more5.log` 第 1 轮）：目标 50 mm 正常到位 49.046 mm，峰值 Iq 5078 raw（0.62 A），电流环恢复 80 ms，退回 20.90 mm，全程无任何堵转触发。结合各轮自由段（匀速约 3000～3400 raw、加速峰值约 5000～5200 raw）可确认判据不会在自由运动中误停车。
+- 负载误停修复验证（`od2_loadtest2~5.log`）：2 rpm 速度门槛下负载轮仍会停；改为 8 rpm，并把目标前 20 mm 的推进确认窗口放宽到 700 ms 后，`od2_loadtest4/5.log` 共 6 次带载外伸全部正常到位约 199.0 mm（峰值 Iq 6434～6973），无任何误停，退回 20 mm（20.90～21.00 mm）和回零正常。
+- 8 rpm 版本阻挡复测（`od2_loadtest6.log`）：第 1 轮未挡住，正常到位 199.01 mm、峰值 Iq 7226、无误停；第 2 轮 109.4 mm 阻挡，Iq -11684、速度 31.4→22.1 rpm（下降 9.3 rpm）、电流环 117 ms；第 3 轮 177.4 mm 阻挡，Iq -9152、速度 34.9→24.7 rpm（下降 10.2 rpm）、电流环 105 ms；第 4 轮标称“只加负载”但在 147.8 mm、Iq -9357、速度下降 8.1 rpm 时触发停车。第 4 轮是负载还是阻挡尚未确认：若为真实阻挡则 8 rpm 版本阻挡验证通过；若为纯负载则门槛仍需继续提高或增加持续时间确认。
+- 未闭环项：由于前方长期有人/物体，尚未取得 200 mm 全程无阻挡数据；此前多次“无接触”测试都在 73～155 mm 处出现同样的电流爬升和减速后停车。已有 50 mm 短程完全自由运动（峰值 5078 raw、无触发）和各轮自由段数据，可支撑“自由运动不误触发”的结论；若后续需要 200 mm 全程数据，应确保测试时前方完全清空。
+- 待用户验证：正常加速和换向不误触发（本次匀速 Iq 约 3300 raw，距 6144 有约 2.8 A 等价裕量）；位置无进展兜底；至少两个 DEBUG 资源统计周期。若现场需要调整阈值，可直接用 `keyboard stall-current <raw>` 远程修改。
+
 # MTU 缓存失步导致 SW5 清配对取消（2026-12-11，已修改待验证）
 
 - 实机 SaveWindows2026_12_11_17-49-03.TXT 显示安全握手成功，但固件连续输出 `BLE MTU exchange requested status=2 mtu=23`，全程没有 `BLE MTU updated`；与此同时 adapter 已连接并报告 MTU=512。
