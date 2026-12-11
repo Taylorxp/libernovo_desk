@@ -621,8 +621,8 @@ static bool prv_command_is_motion(const od2_command_t *command)
         case OD2_CMD_KEYBOARD_HOME:
         case OD2_CMD_KEYBOARD_CLEAR_FAULT:
             return true;
+        /* 升降联动命令已从主线移除，此处只保留随动开关。 */
         case OD2_CMD_FOLLOW_SET:
-        case OD2_CMD_LIFT_COORDINATION_SET:
             return command->bool_value;
         default:
             return false;
@@ -700,8 +700,8 @@ void od2_pressure_guard_note_motion(const od2_command_t *command, const od2_desk
         case OD2_CMD_KEYBOARD_HOME:
             s_guard.rearm_mask &= (uint8_t)~PRESSURE_FILM_REARM_TRAY_MASK;
             break;
+        /* 升降联动命令已从主线移除，随动开启仍视为小桌板运动。 */
         case OD2_CMD_FOLLOW_SET:
-        case OD2_CMD_LIFT_COORDINATION_SET:
             if (command->bool_value) {
                 s_guard.rearm_mask &= (uint8_t)~PRESSURE_FILM_REARM_TRAY_MASK;
             }
