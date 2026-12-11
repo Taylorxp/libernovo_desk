@@ -49,7 +49,7 @@ void app_main(void)
     init_nvs();
     const od2_platform_init_result_t platform = od2_platform_init();
     od2_supervisor_record(OD2_COMPONENT_PLATFORM,
-                          platform.desk_uart && platform.tray_uart && platform.limit_gpio && platform.tray_adc
+                          platform.desk_uart && platform.tray_uart && platform.limit_gpio && platform.pressure_adc
                               ? ESP_OK
                               : ESP_FAIL);
     od2_supervisor_record(OD2_COMPONENT_DESK, platform.desk_uart ? ESP_OK : ESP_FAIL);

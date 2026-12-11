@@ -24,7 +24,8 @@ enum {
     OD2_BRIDGE_A_PHASE_GPIO = 10,
     OD2_BRIDGE_B_EN_GPIO = 46,
     OD2_BRIDGE_B_PHASE_GPIO = 3,
-    OD2_TRAY_CURRENT_ADC_GPIO = 16,
+    OD2_PRESSURE_FILM_A_GPIO = 16,
+    OD2_PRESSURE_FILM_B_GPIO = 15,
     OD2_TOF_I2C_SDA_GPIO = 38,
     OD2_TOF_I2C_SCL_GPIO = 39,
     OD2_TOF_CHAIN_GPIO = 40,
@@ -34,6 +35,9 @@ enum {
 #define OD2_TRAY_COMMAND_MAX_MM 225.0F
 /** 结构机械极限，仅由外伸堵转分类使用，单位毫米。 */
 #define OD2_TRAY_STRUCTURAL_MAX_MM 230.0F
+/** 桌面反馈和定高命令允许的高度范围，单位毫米。 */
+#define OD2_DESK_HEIGHT_MIN_MM 630
+#define OD2_DESK_HEIGHT_MAX_MM 1221
 /** 外伸堵转暂定电流和确认时间，待实机标定。 */
 #define OD2_TRAY_OUTWARD_STALL_CURRENT_MA 3000U
 #define OD2_TRAY_OUTWARD_STALL_CONFIRM_MS 500U
@@ -45,7 +49,7 @@ typedef struct od2_platform_init_result {
     bool desk_uart;
     bool tray_uart;
     bool limit_gpio;
-    bool tray_adc;
+    bool pressure_adc; /**< 压力膜双路 ADC 已就绪；GPIO16 固定分配给压力膜 A 路。 */
     bool tof_i2c;
 } od2_platform_init_result_t;
 

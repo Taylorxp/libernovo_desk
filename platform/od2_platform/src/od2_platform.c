@@ -8,6 +8,7 @@
 
 #include "app_log.h"
 #include "bsp_desk.h"
+#include "bsp_pressure_film.h"
 #include "bsp_tray.h"
 #include "driver/gpio.h"
 #include "driver/uart.h"
@@ -20,9 +21,8 @@ static bool s_desk_uart_ready;
 static bool s_tray_uart_ready;
 static bool s_limit_ready;
 static bool s_bridge_ready;
-static bool s_current_ready;
+static bool s_pressure_ready;
 static adc_oneshot_unit_handle_t s_adc_handle;
-static uint16_t s_current_zero_raw;
 
 typedef struct uart_install_config {
     uart_port_t port;
@@ -96,8 +96,16 @@ void od2_platform_tray_bridge_safe(void)
     s_bridge_ready = true;
 }
 
-/* 初始化 ADC oneshot 并在 AOUT 关闭时建立零电流偏置。 */
-static bool init_tray_current_adc(void)
+/** 压力膜 ADC 固定映射：A=GPIO16/ADC2 通道 5，B=GPIO15/ADC2 通道 4。 */
+enum {
+    PRESSURE_FILM_ADC_CHANNEL_A = ADC_CHANNEL_5,
+    PRESSURE_FILM_ADC_CHANNEL_B = ADC_CHANNEL_4,
+    PRESSURE_FILM_SAMPLE_COUNT = 16U,
+    PRESSURE_FILM_RAW_MAX = 4095,
+};
+
+/* 初始化压力膜双路 ADC；两路共用 ADC2，固定 12 bit、12 dB 衰减。 */
+static bool init_pressure_film_adc(void)
 {
     const adc_oneshot_unit_init_cfg_t init_config = {
         .unit_id = ADC_UNIT_2,
@@ -107,27 +115,79 @@ static bool init_tray_current_adc(void)
         return false;
     }
     const adc_oneshot_chan_cfg_t channel_config = {
-        .atten = ADC_ATTEN_DB_0,
+        .atten = ADC_ATTEN_DB_12,
         .bitwidth = ADC_BITWIDTH_12,
     };
-    if (adc_oneshot_config_channel(s_adc_handle, ADC_CHANNEL_5, &channel_config) != ESP_OK) {
+    if (adc_oneshot_config_channel(s_adc_handle, PRESSURE_FILM_ADC_CHANNEL_A, &channel_config) != ESP_OK ||
+        adc_oneshot_config_channel(s_adc_handle, PRESSURE_FILM_ADC_CHANNEL_B, &channel_config) != ESP_OK) {
         (void)adc_oneshot_del_unit(s_adc_handle);
         s_adc_handle = NULL;
         return false;
     }
-    int64_t sum = 0;
-    for (uint8_t index = 0U; index < 16U; ++index) {
-        int raw = 0;
-        if (adc_oneshot_read(s_adc_handle, ADC_CHANNEL_5, &raw) != ESP_OK) {
-            (void)adc_oneshot_del_unit(s_adc_handle);
-            s_adc_handle = NULL;
+    s_pressure_ready = true;
+    return true;
+}
+
+/* 读取一路 16 次成功转换的均值；饱和保留 4095，失败返回 false。 */
+static bool prv_read_pressure_channel(adc_channel_t channel, int32_t *raw, bool *saturated)
+{
+    uint32_t sum_raw = 0U;
+    uint8_t successful_samples = 0U;
+    bool retried = false;
+
+    *raw = -1;
+    *saturated = false;
+    while (successful_samples < PRESSURE_FILM_SAMPLE_COUNT) {
+        int sample = -1;
+        if (adc_oneshot_read(s_adc_handle, channel, &sample) != ESP_OK || sample < 0) {
+            if (retried) {
+                return false;
+            }
+            retried = true;
+            continue;
+        }
+        if (sample >= PRESSURE_FILM_RAW_MAX) {
+            *raw = PRESSURE_FILM_RAW_MAX;
+            *saturated = true;
             return false;
         }
-        sum += raw;
+        sum_raw += (uint32_t)sample;
+        ++successful_samples;
     }
-    s_current_zero_raw = (uint16_t)((sum + 8) / 16);
-    s_current_ready = true;
+    *raw = (int32_t)((sum_raw + PRESSURE_FILM_SAMPLE_COUNT / 2U) / PRESSURE_FILM_SAMPLE_COUNT);
     return true;
+}
+
+/** @copydoc bsp_pressure_film_read */
+bool bsp_pressure_film_read(bsp_pressure_film_sample_t *sample)
+{
+    if (sample == NULL) {
+        return false;
+    }
+    *sample = (bsp_pressure_film_sample_t){ .raw_a = -1, .raw_b = -1 };
+    if (!s_pressure_ready || s_adc_handle == NULL) {
+        return false;
+    }
+    bool channel_a_saturated = false;
+    bool channel_b_saturated = false;
+    const bool channel_a_valid =
+        prv_read_pressure_channel(PRESSURE_FILM_ADC_CHANNEL_A, &sample->raw_a, &channel_a_saturated);
+    const bool channel_b_valid =
+        prv_read_pressure_channel(PRESSURE_FILM_ADC_CHANNEL_B, &sample->raw_b, &channel_b_saturated);
+
+    if (channel_a_saturated) {
+        sample->saturated_mask |= BSP_PRESSURE_FILM_CHANNEL_A_MASK;
+    }
+    if (channel_b_saturated) {
+        sample->saturated_mask |= BSP_PRESSURE_FILM_CHANNEL_B_MASK;
+    }
+    if (channel_a_valid) {
+        sample->valid_mask |= BSP_PRESSURE_FILM_CHANNEL_A_MASK;
+    }
+    if (channel_b_valid) {
+        sample->valid_mask |= BSP_PRESSURE_FILM_CHANNEL_B_MASK;
+    }
+    return channel_a_valid && channel_b_valid;
 }
 
 /* 初始化板级资源并把每项失败作为独立结果返回。 */
@@ -161,9 +221,9 @@ od2_platform_init_result_t od2_platform_init(void)
     result.desk_uart = s_desk_uart_ready;
     result.tray_uart = s_tray_uart_ready;
     result.limit_gpio = s_limit_ready;
-    result.tray_adc = s_bridge_ready && init_tray_current_adc();
-    APP_LOGI(TAG, "Platform init desk=%u tray=%u limit=%u adc=%u", result.desk_uart, result.tray_uart,
-             result.limit_gpio, result.tray_adc);
+    result.pressure_adc = init_pressure_film_adc();
+    APP_LOGI(TAG, "Platform init desk=%u tray=%u limit=%u pressure=%u", result.desk_uart,
+             result.tray_uart, result.limit_gpio, result.pressure_adc);
     return result;
 }
 
@@ -227,7 +287,8 @@ bool bsp_tray_limit_active_from_isr(void)
 
 bool bsp_tray_m0603b223_init(void)
 {
-    if (!s_tray_uart_ready || !s_bridge_ready || !s_current_ready) {
+    /* GPIO16 固定用于压力膜 A 路，电机启动只要求 UART 和供电桥就绪。 */
+    if (!s_tray_uart_ready || !s_bridge_ready) {
         return false;
     }
     const bool prepared = configure_output(OD2_BRIDGE_MODE_GPIO, true) &&
@@ -293,20 +354,7 @@ bool bsp_tray_m0603b223_read(uint8_t *data, size_t capacity, size_t *size)
 
 bool bsp_tray_m0603b223_read_current(bsp_tray_m0603b223_current_t *current)
 {
-    if (current == NULL || s_adc_handle == NULL) {
-        return false;
-    }
-    int raw = 0;
-    if (adc_oneshot_read(s_adc_handle, ADC_CHANNEL_5, &raw) != ESP_OK || raw < 0) {
-        return false;
-    }
-    const int32_t corrected = raw - (int32_t)s_current_zero_raw;
-    const int32_t current_ma = corrected <= 0 ? 0 : (corrected * 1279 + 270) / 1000;
-    current->current_ma = current_ma > UINT16_MAX ? UINT16_MAX : (uint16_t)current_ma;
-    current->raw = raw;
-    current->filtered_raw = raw;
-    current->voltage_mv = raw;
-    current->filtered_voltage_mv = raw;
-    current->zero_raw = s_current_zero_raw;
-    return true;
+    /* GPIO16 已被压力膜 A 路占用，电流采样不可用，禁止把压力膜电压当作电流。 */
+    (void)current;
+    return false;
 }

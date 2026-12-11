@@ -1,3 +1,12 @@
+## 压力膜分支合并后引用已删除的升降联动命令导致编译失败（2026-12-11，已修复并构建通过）
+
+- 现象：`idf.py build` 在 `od2_pressure_guard.c:625` 和 `:704` 报 `'OD2_CMD_LIFT_COORDINATION_SET' undeclared`，构建停在压力膜组件。
+- 原因：分支基于 2026-12-09 旧契约，main 之后删除升降联动命令；压力膜组件 `prv_command_is_motion()` 和 `od2_pressure_guard_note_motion()` 仍引用该枚举。Git 文本合并无冲突，属于语义过期引用。
+- 解决：删除两处 `case`，运动判定与重新准入只保留 `OD2_CMD_FOLLOW_SET`，并补中文注释说明命令已从主线移除。
+- 证据：构建日志直接给出未声明标识符；修复后全仓 grep `LIFT_COORDINATION` 为 0，重新执行 `idf.py build` 成功生成 `od2_new.bin`（0x9ef10，APP 剩余 83%）。
+- 状态：源码已修复并构建通过；未烧录、未实机验证。
+- 遗留风险：其他基于旧契约编写的功能分支可能仍有同类语义过期引用；合并老旧分支时应按契约变更逐项核对枚举、接口和字段。
+
 ## 桌面负载变大被绝对电流判据误判为遇阻（2026-12-11，已修改待验证）
 
 - 现象：`od2_more6.log` 第 2 轮标称无阻挡、目标 50 mm，托盘在 6.58 mm 处停车；逐帧速度从 0 持续上升到 21.5 rpm，位置继续前进，只有 Iq 达到 -6728 raw。
@@ -140,6 +149,25 @@
 - 状态：源码已修改，待编译、烧录和实机验证。
 - 遗留风险：机械安全不再依赖自动升降联动，需确认硬件防撞和用户操作边界；电流环恢复和手动 GPIO41 恢复仍需实机确认。
 # 防踩坑记录
+
+## 压力保护失败后永久锁存且桌高反馈时效冲突（2026-12-10，已修改待验证）
+
+- 现象：压力膜第二次触发后日志出现 `Pressure protection failed: desk feedback unavailable before raise`，随后 `phase=failed`，所有运动命令被拒绝，只能断电重启。
+- 原因：桌面服务静止时每 5 s 才查询一次桌高（`od2_desk_service.c` 中 `period_ms = moving ? 200 : 5000`），而压力保护要求桌高帧年龄不超过 500 ms；同时 `failed` 状态没有退出路径，只能靠应用重新启动清除。
+- 解决：`prv_desk_feedback_is_fresh()` 静止时按 6 s、运动时按 500 ms 判定；`prv_handle_failed()` 改为每秒检查采样、反馈、故障和两轴静止条件，满足后 `prv_finish_transaction()` 回到 `idle` 且不自动回升；`failed` 态收到停止命令立即解除。
+- 证据：实测日志 `W (104606) Pressure protection triggered mask=1 stop_both=1` 后 14 ms 即 `E (104620) Pressure protection failed: desk feedback unavailable before raise`，此时桌面刚急停、静止轮询周期为 5 s。
+- 状态：源码与文档已修改，待编译、烧录和实机验证。
+- 遗留风险：静止时使用最多 6 s 前的桌高，桌高帧丢失期间仍需保证 `height_valid`；B 路空载 raw 仅约 113，触发空间需硬件确认。
+- 补充（2026-12-10 二次测试）：回升命令下发后桌面 `moving` 立即为真，但首帧桌高约 200 ms 才返回，保护按运动 500 ms 判定会在 11 ms 内误判 `desk feedback unavailable during raise`，桌面实际未抬起。已在 `prv_handle_raising()` 增加 2 s 启动宽限，宽限内等待首帧并继续续发目标，超时才失败。
+
+## 压力膜防撞不生效：build 缓存来自另一个工程副本（2026-12-10，已解决）
+
+- 现象：设备运行后串口只有 `m0603b223`、`drv_gp2ap04vt` 等驱动日志，完全没有 `pressure_guard` 周期日志，压力膜施压无任何保护动作。
+- 原因：`od2_ble_test/build` 的 CMake 缓存实际由 `od2_ble` 目录生成，`idf.py build` 报 `CMakeCache.txt directory ... is different than .../od2_ble`，构建被拒绝；此前烧录的始终是不含压力膜组件的旧镜像。
+- 解决：将损坏的 build 目录改名为 `build_stale_od2ble` 保留，重新全量 `idf.py build` 并烧录；新镜像确认包含 `Pressure guard started`、`Pressure raw_a` 和 `od2_pressure_guard_tick`。
+- 证据：构建日志 `CMake Error ... does not match the source .../od2_ble/CMakeLists.txt`；旧 `od2_new.bin` 与 `factory.bin` 均搜不到 `Pressure guard started`；新固件日志出现 `Pressure raw_a=... base_a=...` 与 `Pressure baseline updated`。
+- 状态：已解决，压力膜 A/B 采样正常，空载后基准自动建立（实测 base_a≈2101、base_b≈113）。
+- 遗留风险：两个工程目录仅差 `_test`，复制目录时若连同 build 一起复制会再次触发同类问题；B 路空载 raw 仅约 113，需实测确认受压方向是否存在足够触发空间。
 
 ## 手控器旧键位续发与远端新键位合并冲突（2026-12-11，已解决待验证）
 
@@ -625,3 +653,11 @@
 - 证据：控制帧构造位置为 `m0603b223_proto_build_control()` 的 DATA[6]。
 - 状态：🟡 代码已修改，待编译和实机验证。
 - 遗留风险：该参数作用于所有速度环控制帧，包括回零和位置控制输出，最终手感需实机确认。
+
+## 问题25：压力膜与 M0603 电流采样共用 GPIO16
+- 现象：新板 GPIO16 同时被 M0603 电流采样和压力膜 A 路引用，二者不能同时工作。
+- 原因：参考工程压力膜固定使用 A=GPIO16、B=GPIO15（ADC2 通道 5/4），而当前驱动把 GPIO16 作为 M0603 供电电流 ADC。
+- 解决：GPIO16 固定分配给压力膜 A 路，ADC2 改为压力膜双路 12 bit/12 dB；M0603 电流 ADC 不再初始化，`bsp_tray_m0603b223_read_current()` 直接返回 false，M0603 启动只要求 UART 和供电桥就绪。
+- 证据：`platform/od2_platform/src/od2_platform.c` 的 ADC 初始化、`bsp_tray_m0603b223_init()` 条件和 `read_current()` 的固定 false 返回；GPIO16/15 对应 ESP32-S3 ADC2 通道 5/4。
+- 状态：源码已修改，待编译、烧录和实机验证。
+- 遗留风险：电流遥测无效，基于电流的外伸堵转和低电流自动清锁存失效，只能依赖 M0603 自身 `0x08` 堵转故障码；压力膜 A 路电压不得再被当作电流读取。

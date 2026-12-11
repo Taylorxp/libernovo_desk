@@ -105,6 +105,7 @@ typedef struct od2_command {
 typedef struct od2_desk_snapshot {
     bool online;
     bool moving;
+    bool moving_down; /**< 最近受理的桌面运动方向为下降；用于压力膜防撞判定。 */
     bool height_valid;
     bool target_valid; /**< target_mm 是否已由显式定高命令建立。 */
     bool error_valid;
@@ -302,6 +303,7 @@ typedef enum od2_error_code {
     OD2_ERROR_KEYBOARD_FAULT = 0x1009,
     OD2_ERROR_POSITION_NOT_REACHED = 0x100A,
     OD2_ERROR_SUPERSEDED = 0x100B,
+    OD2_ERROR_PRESSURE_PROTECTION = 0x100C,
 } od2_error_code_t;
 
 /** 编译期检查系统通知框架可承载命令对象。 */

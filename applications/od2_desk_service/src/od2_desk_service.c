@@ -8,6 +8,7 @@
 #include "drv_jcb35n_desk.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "od2_board.h"
 
 typedef enum desk_app_state {
     DESK_APP_STOPPED = 0,
@@ -118,6 +119,8 @@ static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
         next.error_code = status->raw_err;
         if (status->raw_err != 0U) {
             s_state = DESK_APP_FAULT;
+            /* 故障急停后不再认为桌面仍在下降。 */
+            next.moving_down = false;
             (void)drv_jcb35n_desk_emergency_stop();
         }
     }
@@ -130,6 +133,7 @@ static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
         next.height_mm >= next.target_mm - 3 && next.height_mm <= next.target_mm + 3) {
         s_state = DESK_APP_IDLE;
         next.moving = false;
+        next.moving_down = false;
         (void)drv_jcb35n_desk_stop();
         begin_fast_feedback_window(now_ms);
     }
@@ -168,6 +172,8 @@ void od2_desk_service_stop(void)
     od2_desk_snapshot_t next = snapshot_copy();
     next.online = false;
     next.moving = false;
+    /* 停止服务时清除方向标记，避免残留下降状态。 */
+    next.moving_down = false;
     snapshot_store(&next);
     s_started = false;
     s_state = DESK_APP_STOPPED;
@@ -197,6 +203,8 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         s_state = command->bool_value ? DESK_APP_MANUAL_UP : DESK_APP_IDLE;
         s_manual_refresh_ms = command->bool_value ? now_ms : 0U;
         next.moving = command->bool_value;
+        /* 上升方向和停止都不是下降，压力膜防撞不做双轴回升。 */
+        next.moving_down = false;
         snapshot_store(&next);
         if (!command->bool_value) {
             begin_fast_feedback_window(now_ms);
@@ -212,7 +220,10 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         s_state = command->bool_value ? DESK_APP_MANUAL_DOWN : DESK_APP_IDLE;
         s_manual_refresh_ms = command->bool_value ? now_ms : 0U;
         next.moving = command->bool_value;
+        /* 仅实际受理的下降命令标记方向，供压力膜下降防撞判定。 */
+        next.moving_down = command->bool_value;
         snapshot_store(&next);
+        APP_LOGD(TAG, "Desk direction down=%u", (unsigned)command->bool_value);
         if (!command->bool_value) {
             begin_fast_feedback_window(now_ms);
         }
@@ -224,6 +235,8 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         s_state = DESK_APP_IDLE;
         s_manual_refresh_ms = 0U;
         next.moving = false;
+        /* 停止输出后清除下降方向，避免压力膜重复判定。 */
+        next.moving_down = false;
         snapshot_store(&next);
         begin_fast_feedback_window(now_ms);
         return ESP_OK;
@@ -234,11 +247,13 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         s_state = DESK_APP_IDLE;
         s_manual_refresh_ms = 0U;
         next.moving = false;
+        /* 停止输出后清除下降方向，避免压力膜重复判定。 */
+        next.moving_down = false;
         snapshot_store(&next);
         begin_fast_feedback_window(now_ms);
         return ESP_OK;
     case OD2_CMD_DESK_HEIGHT:
-        if (command->int_value < 630 || command->int_value > 1221) {
+        if (command->int_value < OD2_DESK_HEIGHT_MIN_MM || command->int_value > OD2_DESK_HEIGHT_MAX_MM) {
             return ESP_ERR_INVALID_ARG;
         }
         if (!drv_jcb35n_desk_move_to_height((uint16_t)command->int_value)) {
@@ -248,6 +263,8 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         /* 仅成功受理的绝对定高命令产生有效目标。 */
         next.target_valid = true;
         next.moving = true;
+        /* 定高方向未知，下降判定交给真实高度趋势。 */
+        next.moving_down = false;
         snapshot_store(&next);
         s_state = DESK_APP_MOVE_TO_HEIGHT;
         s_motion_started_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
@@ -259,6 +276,8 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         }
         s_state = DESK_APP_MOVE_TO_HEIGHT;
         next.moving = true;
+        /* 记忆位运行方向未知，下降判定交给真实高度趋势。 */
+        next.moving_down = false;
         snapshot_store(&next);
         return ESP_OK;
     case OD2_CMD_DESK_MEMORY_SAVE:
@@ -313,6 +332,8 @@ void od2_desk_service_tick(uint32_t now_ms)
         (void)drv_jcb35n_desk_stop();
         od2_desk_snapshot_t next = snapshot_copy();
         next.moving = false;
+        /* 目标运动超时停车后清除方向标记。 */
+        next.moving_down = false;
         snapshot_store(&next);
         s_state = DESK_APP_FAULT;
         APP_LOGE(TAG, "Desk target motion timeout");

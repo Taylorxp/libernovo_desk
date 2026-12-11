@@ -28,6 +28,7 @@ void bsp_tray_m0603b223_deinit(void);
 bool bsp_tray_m0603b223_write(const uint8_t *data, size_t size);
 bool bsp_tray_m0603b223_wait_tx_done(uint32_t timeout_ms);
 bool bsp_tray_m0603b223_read(uint8_t *data, size_t capacity, size_t *size);
+/* 电流采样脚 GPIO16 已分配给压力膜 A 路，本接口固定返回 false。 */
 bool bsp_tray_m0603b223_read_current(bsp_tray_m0603b223_current_t *current);
 
 #endif /* OD2_PLATFORM_BSP_TRAY_H */

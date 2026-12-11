@@ -1,3 +1,13 @@
+# 压力膜分支合并 main 的接口适配与编译修复（2026-12-11，已构建通过待实机验证）
+
+- 合并 `origin/main` 到 `feat/pressure-film`，解决 `README.md`、`State/current.md`、`State/pitfalls.md`、`od2_control.c`、`od2_desk_service.c` 共 5 个文件的冲突，两侧状态记录全部保留。
+- 语义适配：压力膜接管改用 main 的 `cancel_follow_cycle()`、单参数 `set_follow_flags(false)` 和 `prv_service_follow_outcome()`；删除已移除的 `s_start_guard_until_ms`、`s_last_dispatch_deferred`、待执行桌面命令队列和旧随动终态接口引用。
+- 调度适配：随动采用 main 的 `od2_follow_service_schedule_mode()` 调度，仅在 `service_follow` 条件中加入 `!pressure_active`；`tick_gear()` 在保护期间暂停，保护结束后恢复。
+- 编译修复：`od2_pressure_guard.c` 删除对已从契约中删除的 `OD2_CMD_LIFT_COORDINATION_SET` 的两处引用，只保留 `OD2_CMD_FOLLOW_SET`。
+- 验证情况：`idf.py build` 通过，`od2_new.bin` 大小 `0x9ef10`，APP 分区剩余 83%；未烧录、未实机验证。
+- 待验证：压力膜触发急停与桌面 +80 mm 回升、保护期间运动命令回执 `OD2_ERROR_PRESSURE_PROTECTION`、保护期间随动暂停与恢复、失败态自动恢复与停止命令解除。
+- 遗留：GPIO16 固定用于压力膜 A 路，M0603 母线电流遥测失效，堵转故障不再自动解除、需显式清故障；`AGENTS.md` 中 GPIO16 电流采样约束待同步修订。
+
 # D2 串口二进制调试协议与波形上位机移植（2026-12-11，已修改待用户编译验证）
 
 - 来源：`stash@{3}`（`WIP: D2 串口二进制调试协议与波形上位机`）。只读取 stash 内容后重新落盘，未执行 `git stash apply`，未删除任何 stash。
@@ -261,6 +271,21 @@
 - adapter 增加 `follow_enabled` 和 `follow_height_delta_mm` 属性，并保留 `follow_start=true` 兼容入口。
 - 未新增任务、队列或动态缓冲区；当前尚未编译、烧录和实机验证。
 在 `E:\Code\OD2_NEW` 创建 OD2 全新分层固件，保留现有硬件、BLE、Mesh、TOF、随动、手控器和 OTA 功能。
+
+## 压力膜防撞保护接入（2026-12-09，已修改待验证）
+
+- 新增 `applications/od2_pressure_guard`：控制任务内每 20 ms 读取压力膜 A=GPIO16、B=GPIO15（ADC2、12 bit、12 dB），每路 16 次成功转换取均值，Q8 一阶低通 alpha=0.5。
+- 空载基准按每路连续 10 点、去一高一低建立；自动基准只初始化或上调，饱和候选不提交；默认 delta=400，滤波值相对本路基准的绝对偏差严格大于 delta 才触发。
+- 小桌板运动中原点有效时触发，只急停小桌板并等待真实停稳 300 ms；桌面下降且小桌板伸出超过 1 mm 时双轴急停，下一控制拍按最新桌高 +80 mm 回升，每 200 ms 续发同一目标，5 s 超时。
+- 保护期间 `od2_control` 拒绝新的运动命令并回执 `OD2_ERROR_PRESSURE_PROTECTION`；停止命令可取消回升，档位、随动和待执行桌面动作在接管时取消。
+- GPIO16 固定分配给压力膜 A 路，M0603 电流采样关闭；电流遥测和基于电流的外伸堵转判据失效，M0603 自身堵转故障码仍有效。
+- 本轮不包含 BLE 压力状态、A/B 空载校准命令、delta 配置和 NVS 持久化。
+- 2026-12-10 已重新编译并烧录：修复 `build` 缓存来自 `od2_ble` 副本导致压力膜组件未编入旧镜像的问题；固件日志出现 `Pressure raw_a/raw_b` 与 `Pressure baseline updated`，A/B 采样正常，静止后自动基准实测 `base_a≈2101`、`base_b≈113`，`delta=400`。
+- 2026-12-10 实机测试确认防撞触发：A 路施压触发 `mask=1 stop_both=1`，桌面 764→844 mm 回升；同轮暴露失败锁存问题。
+- 2026-12-10 失败态改为可恢复：保持急停并按 1 s 周期检查采样、反馈、故障和两轴静止条件，满足后回到 `idle` 且不自动回升；停止命令可立即解除失败态；桌面静止时桌高反馈有效期放宽到 6 s，解决与桌面服务 5 s 轮询的冲突。
+- 2026-12-10 二次实机测试确认自动恢复与停止解除生效；同时发现回升命令后首帧桌高约 200 ms 才返回，而保护按运动 500 ms 判定，导致回升在 11 ms 内误判失败、桌面实际未抬起。
+- 2026-12-10 增加回升启动宽限 2 s：`prv_handle_raising()` 在进入回升后的宽限期内等待首帧桌高并继续续发目标，超过 2 s 仍无反馈才失败。
+- 待验证：回升启动宽限后桌面能否正常抬升到 +80 mm、失败态自动恢复与停止命令解除、静止放宽后的桌高判定、连续两次触发的稳定性、小桌板单独运动只停小桌板、保护期间运动命令回执 `OD2_ERROR_PRESSURE_PROTECTION`。
 
 ## M0603 速度环 Iq 遇阻检测与电流环回落（2026-12-09，已修改待验证）
 
