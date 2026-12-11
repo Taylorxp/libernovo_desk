@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "driver/usb_serial_jtag.h"
 #include "esp_app_desc.h"
@@ -29,6 +30,8 @@ enum {
 static const char *TAG = "od2_console";
 static const od2_console_command_t *s_commands[CONSOLE_MAX_COMMANDS];
 static size_t s_command_count;
+static od2_console_byte_handler_fn s_byte_handler;
+static od2_console_protocol_control_fn s_protocol_control;
 static StaticTask_t s_task_control;
 static StackType_t s_task_stack[CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_task;
@@ -51,6 +54,7 @@ static void print_help(void)
     puts("  help            - show help");
     puts("  version         - show firmware version");
     puts("  reboot          - restart ESP32-S3");
+    puts("  proto           - enable or disable the binary debug protocol");
     for (size_t index = 0U; index < s_command_count; ++index) {
         const size_t name_length = strlen(s_commands[index]->name);
         printf("  %s", s_commands[index]->name);
@@ -69,6 +73,27 @@ static void print_version(void)
 {
     const esp_app_desc_t *description = esp_app_get_description();
     printf("version: %s\r\n", description != NULL ? description->version : "unknown");
+    fflush(stdout);
+}
+
+/* 处理内置 proto 命令，协议开关动作由注入的回调执行。 */
+static void handle_proto_command(char *line)
+{
+    char action[8] = { 0 };
+    const int fields = line != NULL ? sscanf(line, "%*s %7s", action) : 0;
+    if (s_protocol_control == NULL) {
+        puts("proto: not supported");
+        fflush(stdout);
+        return;
+    }
+    if (fields == 1 && strcasecmp(action, "on") == 0) {
+        puts(s_protocol_control(true) ? "proto: on" : "proto: start failed");
+    } else if (fields == 1 && strcasecmp(action, "off") == 0) {
+        (void)s_protocol_control(false);
+        puts("proto: off");
+    } else {
+        puts("usage: proto on|off");
+    }
     fflush(stdout);
 }
 
@@ -112,6 +137,10 @@ static void dispatch_line(char *line)
         vTaskDelay(pdMS_TO_TICKS(100U));
         esp_restart();
     }
+    if (strcmp(command, "proto") == 0) {
+        handle_proto_command(line);
+        return;
+    }
     for (size_t index = 0U; index < s_command_count; ++index) {
         if (strcmp(command, s_commands[index]->name) == 0) {
             s_commands[index]->handler(line);
@@ -139,6 +168,10 @@ static void console_task(void *context)
     while (s_started) {
         const int received = usb_serial_jtag_read_bytes(&value, 1U, pdMS_TO_TICKS(100U));
         if (received <= 0) {
+            continue;
+        }
+        /* 二进制协议优先消费字节；返回 true 时不回显、不进入文本行。 */
+        if (s_byte_handler != NULL && s_byte_handler(value)) {
             continue;
         }
         if (value == '\n' && skip_lf) {
@@ -173,6 +206,18 @@ static void console_task(void *context)
         }
     }
     vTaskSuspend(NULL);
+}
+
+/* 注册唯一原始字节处理器；仅在终端启动前的组装阶段调用。 */
+void od2_console_set_byte_handler(od2_console_byte_handler_fn handler)
+{
+    s_byte_handler = handler;
+}
+
+/* 注入协议开关回调；console 只负责命令文本，不依赖协议组件。 */
+void od2_console_set_protocol_control(od2_console_protocol_control_fn control)
+{
+    s_protocol_control = control;
 }
 
 esp_err_t od2_console_register_command(const od2_console_command_t *command)

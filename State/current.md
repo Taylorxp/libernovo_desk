@@ -1,3 +1,13 @@
+# D2 串口二进制调试协议与波形上位机移植（2026-12-11，已修改待用户编译验证）
+
+- 来源：`stash@{3}`（`WIP: D2 串口二进制调试协议与波形上位机`）。只读取 stash 内容后重新落盘，未执行 `git stash apply`，未删除任何 stash。
+- 移植范围：新增 `applications/od2_serial_protocol`（`CMakeLists.txt`、`README.md`、`include/od2_serial_protocol.h`、`src/od2_serial_protocol.c`）；`od2_console` 增加原始字节钩子和内置 `proto on|off` 命令；`main/CMakeLists.txt` 增加组件依赖；`main/app_main.c` 在 `od2_console_start()` 前注册协议；`applications/README.md` 增加组件说明；仓库根目录新增 `index.html` 波形上位机，协议说明存放到 `docs/protocol/od2_binary_protocol_v2.zh.md`。
+- 与 stash 原实现的差异：当前分支 `od2_keyboard_snapshot_t` 没有 `position_um`/`target_um`/`speed_raw`/`iq_delta_raw`/`collision_delta_raw`/`temperature_c`/`motor_enabled`。协议侧改用 `position_mm`、`target_mm` 换算微米，`velocity_rpm` 换算 0.1 rpm；偏移 25、31、39 和 `kb_flags` bit8 固定输出 0；命令 `0x11` 回 `ERROR` 码 `1`。线格式保持 43 字节 payload / 49 字节帧不变，上位机和文档结构不变。
+- 明确未移植：stash 中 `app_main.c` 顺带删除 `platform.tray_adc` 判断的改动属于电机/托盘侧，本次不改电机、驱动、键盘和契约代码。
+- 资源：协议任务使用 4096 B 静态栈、优先级 3，仅在 `proto on` 后创建；默认关闭，启动阶段只注册一个回调，不创建任务、不占队列。
+- 验证情况：未编译、未烧录、未运行（按项目规则由用户执行）。建议 `idf.py build`，烧录后执行 `help` 确认 `proto` 命令存在，再执行 `proto on` 检查 50 Hz 状态帧与 `proto off` 停止；`0x0E` 回一帧状态并 ACK，`0x11` 回 `ERROR(UNSUPPORTED)`。
+- 遗留：合入防撞改动后需恢复偏移 25、31、39 和 `0x11` 的真实取值；上位机对这三个字段显示为恒 0 属预期。
+
 # 外伸遇阻绝对电流 + 突变判定与电流环助力（2026-12-11，已修改待用户验证）
 
 - 用户确认：本次“遇阻”指外伸方向撞障碍；“电流环阻力”为口误，实际要求停车后切回电流环助力。外伸堵转仍按 230 mm 结构极限锁存并上报 `OUTER_STALL`。
