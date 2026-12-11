@@ -86,7 +86,6 @@ typedef enum od2_command_type {
     OD2_CMD_FOLLOW_SET,
     OD2_CMD_FOLLOW_SAFE_DISTANCE,
     OD2_CMD_FOLLOW_HEIGHT_DELTA,
-    OD2_CMD_LIFT_COORDINATION_SET,
     OD2_CMD_STATE_QUERY,
     OD2_CMD_MESH_RESET,
 } od2_command_type_t;
@@ -97,7 +96,7 @@ typedef struct od2_command {
     od2_command_source_t source;
     int32_t int_value;
     float float_value;
-    bool bool_value;
+    bool bool_value; /**< 键盘 0 mm 定位是否由用户显式请求物理回零。 */
     uint32_t request_id;
     char request_text[OD2_REQUEST_ID_BYTES];
 } od2_command_t;
@@ -170,6 +169,23 @@ typedef enum od2_keyboard_state {
     OD2_KEYBOARD_OUTER_LIMIT,
 } od2_keyboard_state_t;
 
+/** 一轮运动的失败原因；非零值保持到下一轮，避免遇阻后被刷新目标重启。 */
+typedef enum od2_keyboard_motion_failure {
+    OD2_KEYBOARD_MOTION_OK = 0,
+    OD2_KEYBOARD_MOTION_REJECTED,
+    OD2_KEYBOARD_MOTION_BLOCKED,
+    OD2_KEYBOARD_MOTION_OUTER_BLOCKED,
+} od2_keyboard_motion_failure_t;
+
+/** 同一笔随动请求的目标与速度曲线；由控制任务提交，驱动复制后异步执行。 */
+typedef struct od2_keyboard_motion_request {
+    int32_t target_um; /**< 机械原点坐标中的绝对目标，单位 um，限制在普通行程内。 */
+    uint32_t deceleration_um; /**< 按距离比例减速的窗口，单位 um；0 保留普通定位曲线。 */
+    uint32_t cycle_id; /**< 非零随动周期标识，同一轮覆盖目标必须保持一致。 */
+    uint16_t settle_ms; /**< 到位后连续零速确认时间，单位 ms。 */
+    bool seek_retract_limit; /**< 0 mm 内收是否必须触发 GPIO41；TOF 调整不主动寻找开关。 */
+} od2_keyboard_motion_request_t;
+
 /** 与具体驱动无关的小桌板状态快照。 */
 typedef struct od2_keyboard_snapshot {
     bool online;
@@ -197,6 +213,10 @@ typedef struct od2_keyboard_snapshot {
     uint8_t fault_code;
     uint8_t homing_phase;
     uint32_t sampled_ms;
+    uint32_t velocity_sampled_ms; /**< 实际速度反馈时刻，单位 ms。 */
+    uint32_t position_sampled_ms; /**< 原始位置反馈时刻，单位 ms，不使用快照复制时间代替。 */
+    uint32_t motion_cycle_id; /**< 当前或最近一次随动运动周期，0 表示普通运动。 */
+    od2_keyboard_motion_failure_t motion_failure; /**< 对应周期的持久失败结果。 */
 } od2_keyboard_snapshot_t;
 
 /** 小桌板驱动回调表，所有函数在应用控制任务上下文串行调用。 */
@@ -204,6 +224,8 @@ typedef struct od2_keyboard_driver_ops {
     esp_err_t (*start)(void *context);
     void (*stop)(void *context);
     esp_err_t (*set_target_um)(void *context, int32_t target_um);
+    /* 目标和减速参数必须整体复制，不能拆成两次邮箱写入。 */
+    esp_err_t (*set_motion)(void *context, const od2_keyboard_motion_request_t *request);
     esp_err_t (*set_speed_rpm)(void *context, uint16_t speed_rpm);
     esp_err_t (*set_acceleration_ms_per_rpm)(void *context, uint8_t acceleration_ms_per_rpm);
     esp_err_t (*set_speed_loop_stall_current_raw)(void *context, uint16_t current_raw);
@@ -233,6 +255,7 @@ typedef struct od2_tof_slot {
     float distance_mm;
     uint16_t error_code;
     uint32_t sampled_ms;
+    uint32_t sample_sequence; /**< 新测距帧累计序号，重复轮询同一帧时不变。 */
 } od2_tof_slot_t;
 
 /** 跟随和联动运行状态。 */
@@ -256,7 +279,6 @@ typedef struct od2_system_snapshot {
     od2_tof_slot_t tof[3];
     od2_follow_state_t follow_state;
     bool follow_enabled;
-    bool lift_coordination_enabled;
     bool mesh_provisioned;
     bool ble_connected;
     uint16_t initialized_mask;

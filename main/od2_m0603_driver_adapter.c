@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <strings.h>
 
+#include "app_log.h"
 #include "od2_board.h"
 #include "od2_console.h"
 #include "od2_m0603_link.h"
@@ -31,6 +32,25 @@ static esp_err_t prv_set_target(void *context, int32_t target_um)
 {
     (void)context;
     return od2_m0603_link_set_target_mm((float)target_um / 1000.0F);
+}
+
+/* 将通用随动请求整体交给通信邮箱，避免速度和位置相互覆盖。 */
+static esp_err_t prv_set_motion(void *context, const od2_keyboard_motion_request_t *request)
+{
+    (void)context;
+    if (request == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const od2_m0603_motion_request_t motion = {
+        .target_um = request->target_um,
+        .deceleration_um = request->deceleration_um,
+        .cycle_id = request->cycle_id,
+        .settle_ms = request->settle_ms,
+        .seek_retract_limit = request->seek_retract_limit,
+    };
+    APP_LOGD("keyboard_driver", "Follow motion submitted cycle=%lu target_um=%ld",
+             (unsigned long)motion.cycle_id, (long)motion.target_um);
+    return od2_m0603_link_set_motion(&motion);
 }
 
 /* 设置 M0603 速度限制。 */
@@ -132,6 +152,16 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
                                  : ((driver_snapshot.fault_latched || driver_snapshot.homing_failed) ? UINT8_MAX : 0U)),
         .homing_phase = driver_snapshot.homing_phase,
         .sampled_ms = driver_snapshot.sampled_ms,
+        /* 按语义转换持久终态，不能把驱动外端覆盖位置当作正常到位。 */
+        .position_sampled_ms = driver_snapshot.position_sampled_ms,
+        .velocity_sampled_ms = driver_snapshot.velocity_sampled_ms,
+        .motion_cycle_id = driver_snapshot.motion_cycle_id,
+        .motion_failure = driver_snapshot.motion_failure == OD2_M0603_MOTION_OUTER_BLOCKED
+                              ? OD2_KEYBOARD_MOTION_OUTER_BLOCKED
+                          : driver_snapshot.motion_failure == OD2_M0603_MOTION_BLOCKED
+                              ? OD2_KEYBOARD_MOTION_BLOCKED
+                          : driver_snapshot.motion_failure == OD2_M0603_MOTION_REJECTED
+                              ? OD2_KEYBOARD_MOTION_REJECTED : OD2_KEYBOARD_MOTION_OK,
     };
     return true;
 }
@@ -140,6 +170,7 @@ static const od2_keyboard_driver_ops_t s_ops = {
     .start = prv_start,
     .stop = prv_stop,
     .set_target_um = prv_set_target,
+    .set_motion = prv_set_motion,
     .set_speed_rpm = prv_set_speed,
     .set_acceleration_ms_per_rpm = prv_set_acceleration,
     .set_speed_loop_stall_current_raw = prv_set_speed_loop_stall_current,
@@ -186,6 +217,25 @@ static const od2_console_command_t s_motorlog_command = {
     .name = "motorlog",
     .help = "enable or disable motor UART frame logging",
     .handler = prv_handle_motorlog_command,
+};
+
+/* 处理主动模式状态查询；命令受理仅表示已提交给通信任务。 */
+static void prv_handle_motorstatus_command(char *line)
+{
+    char extra[8] = { 0 };
+    if (line == NULL || sscanf(line, "%*s %7s", extra) > 0) {
+        puts("usage: motorstatus");
+        return;
+    }
+    const esp_err_t error = od2_m0603_link_query_status();
+    printf("motorstatus: %s\r\n", error == ESP_OK ? "accepted" : "rejected");
+}
+
+/* 主动查询只增加调试入口，回帧继续使用现有模式反馈解析。 */
+static const od2_console_command_t s_motorstatus_command = {
+    .name = "motorstatus",
+    .help = "query motor mode, enable state, and fault code once",
+    .handler = prv_handle_motorstatus_command,
 };
 
 /* 输出 ESP32 内部完整电机参数表。 */
@@ -348,9 +398,14 @@ static const od2_console_command_t s_motorsave_command = {
     .handler = prv_handle_motorsave_command,
 };
 
+/* 在控制台启动前注册驱动调试命令，任一注册失败即返回错误。 */
 esp_err_t od2_m0603_driver_adapter_register_console(void)
 {
     esp_err_t error = od2_console_register_command(&s_motorlog_command);
+    /* 主动查询与已有驱动调试命令共用动态注册入口。 */
+    if (error == ESP_OK) {
+        error = od2_console_register_command(&s_motorstatus_command);
+    }
     if (error == ESP_OK) {
         error = od2_console_register_command(&s_motorpid_command);
     }

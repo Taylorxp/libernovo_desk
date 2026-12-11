@@ -30,7 +30,6 @@ static od2_keyboard_snapshot_t s_snapshot;
 static const od2_keyboard_driver_t *s_driver;
 static uint32_t s_last_home_request_ms;
 static uint32_t s_startup_guard_until_ms;
-static uint32_t s_last_recovery_attempt_ms;
 static bool s_manual_limit_recovery_required;
 static bool s_started;
 static portMUX_TYPE s_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -57,8 +56,9 @@ static void refresh_snapshot(uint32_t now_ms)
     }
     if (next.fault) {
         if (next.homing_failed && !next.origin_valid) {
+            /* 失能等待和限位恢复由驱动独占处理，应用不再自动清故障或重发 HOME。 */
             if (s_state != KEYBOARD_APP_MANUAL_LIMIT_RECOVERY) {
-                APP_LOGW(TAG, "Homing interrupted; manual GPIO41 limit recovery required");
+                APP_LOGW(TAG, "Homing failed; driver disabled until GPIO41 recovery completes");
             }
             s_state = KEYBOARD_APP_MANUAL_LIMIT_RECOVERY;
             s_manual_limit_recovery_required = true;
@@ -70,11 +70,13 @@ static void refresh_snapshot(uint32_t now_ms)
         portEXIT_CRITICAL(&s_snapshot_lock);
         return;
     }
-    if (next.origin_valid) {
+    if (next.origin_valid && next.current_loop_active && s_manual_limit_recovery_required) {
+        /* 只有驱动完成机械原点及电流环确认，才解除人工限位恢复门禁。 */
         s_manual_limit_recovery_required = false;
+        APP_LOGI(TAG, "Keyboard GPIO41 recovery completed; bidirectional assist ready");
     }
     if (s_state == KEYBOARD_APP_MANUAL_LIMIT_RECOVERY) {
-        if (next.origin_valid && !next.moving) {
+        if (next.origin_valid && next.current_loop_active && !next.moving) {
             s_state = KEYBOARD_APP_READY;
         }
         portENTER_CRITICAL(&s_snapshot_lock);
@@ -123,7 +125,6 @@ esp_err_t od2_keyboard_start(const od2_keyboard_driver_t *driver)
     portEXIT_CRITICAL(&s_snapshot_lock);
     s_state = KEYBOARD_APP_WAIT_READY;
     s_manual_limit_recovery_required = false;
-    s_last_recovery_attempt_ms = 0U;
     s_startup_guard_until_ms =
         (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS) + KEYBOARD_STARTUP_GUARD_MS;
     s_started = true;
@@ -184,7 +185,7 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
             portENTER_CRITICAL(&s_snapshot_lock);
             current = s_snapshot;
             portEXIT_CRITICAL(&s_snapshot_lock);
-            if (command->float_value <= 0.0F) {
+            if (command->float_value <= 0.0F && command->bool_value) {
                 s_last_home_request_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
                 const esp_err_t error =
                     s_driver->ops->home != NULL ? s_driver->ops->home(s_driver->context) : ESP_ERR_NOT_SUPPORTED;
@@ -245,40 +246,12 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
     }
 }
 
-/* 回零中断后等待用户手动触发机械限位，再清除软件锁存并确认原点。 */
-static void tick_manual_limit_recovery(uint32_t now_ms)
-{
-    if (!s_manual_limit_recovery_required) {
-        return;
-    }
-    od2_keyboard_snapshot_t current = { 0 };
-    portENTER_CRITICAL(&s_snapshot_lock);
-    current = s_snapshot;
-    portEXIT_CRITICAL(&s_snapshot_lock);
-    if (current.origin_valid) {
-        s_manual_limit_recovery_required = false;
-        return;
-    }
-    if (!current.limit_active || current.moving || !current.fault ||
-        now_ms - s_last_recovery_attempt_ms < 500U) {
-        return;
-    }
-    s_last_recovery_attempt_ms = now_ms;
-    const esp_err_t error = od2_keyboard_clear_fault();
-    if (error == ESP_OK) {
-        APP_LOGI(TAG, "Manual limit recovery requested; waiting for driver confirmation");
-    } else {
-        APP_LOGW(TAG, "Manual limit recovery rejected: %s", esp_err_to_name(error));
-    }
-}
-
 void od2_keyboard_tick(uint32_t now_ms)
 {
     if (!s_started) {
         return;
     }
     refresh_snapshot(now_ms);
-    tick_manual_limit_recovery(now_ms);
     /* 原点未建立前持续请求回零，单次驱动拒绝不会锁死启动流程。 */
     if ((s_state == KEYBOARD_APP_WAIT_READY || s_state == KEYBOARD_APP_HOMING) &&
         (int32_t)(now_ms - s_startup_guard_until_ms) >= 0 &&
@@ -347,6 +320,25 @@ esp_err_t od2_keyboard_set_target_mm(float target_mm)
     const float clamped_mm = fminf(target_mm, s_driver->command_max_mm);
     const esp_err_t error =
         s_driver->ops->set_target_um(s_driver->context, (int32_t)(clamped_mm * 1000.0F));
+    if (error == ESP_OK) {
+        s_state = KEYBOARD_APP_MOVING;
+    }
+    return error;
+}
+
+/* 随动请求使用驱动注册接口，正常行程限制与具体驱动型号无关。 */
+esp_err_t od2_keyboard_set_motion(const od2_keyboard_motion_request_t *request)
+{
+    if (!s_started || s_driver == NULL || s_driver->ops->set_motion == NULL ||
+        s_manual_limit_recovery_required) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (request == NULL || request->cycle_id == 0U || request->target_um < 0 ||
+        request->target_um > (int32_t)(s_driver->command_max_mm * 1000.0F) || request->settle_ms == 0U) {
+        APP_LOGW(TAG, "Follow motion rejected: invalid request");
+        return ESP_ERR_INVALID_ARG;
+    }
+    const esp_err_t error = s_driver->ops->set_motion(s_driver->context, request);
     if (error == ESP_OK) {
         s_state = KEYBOARD_APP_MOVING;
     }

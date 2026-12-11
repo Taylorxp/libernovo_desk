@@ -10,6 +10,7 @@
 #include "app_log.h"
 #include "drv_m0603b223_motor.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "od2_board.h"
@@ -23,6 +24,7 @@ enum {
 typedef enum link_command_type {
     LINK_COMMAND_NONE = 0,
     LINK_COMMAND_TARGET,
+    LINK_COMMAND_MOTION,
     LINK_COMMAND_SPEED,
     LINK_COMMAND_HOME,
     LINK_COMMAND_STOP,
@@ -42,6 +44,7 @@ typedef struct link_command {
     int32_t signed_value;
     uint8_t index;
     bool flag;
+    od2_m0603_motion_request_t motion; /**< 目标和减速曲线整体复制，生命周期属于邮箱。 */
 } link_command_t;
 
 static const char *TAG = "m0603_link";
@@ -54,7 +57,11 @@ static link_command_t s_urgent_command;
 static od2_m0603_snapshot_t s_snapshot;
 static od2_m0603_config_t s_config_snapshot;
 static bool s_started;
+/* 主动查询独立于运动邮箱，仅由通信任务消费，访问时使用 s_lock。 */
+static bool s_status_query_pending;
 static float s_last_command_target_mm;
+/* 仅随动减速阶段延长推进观察窗，避免最低 0.1 rpm 被误判停滞。 */
+static uint32_t s_motion_deceleration_um;
 static float s_stall_reference_mm;
 static uint32_t s_stall_started_ms;
 static bool s_stall_tracking;
@@ -75,6 +82,7 @@ enum {
     GENERIC_STALL_CONFIRM_MS = 120U,
     PROGRESS_STALL_CONFIRM_MS = 120U,
     PROGRESS_STALL_START_GRACE_MS = 200U,
+    FOLLOW_PROGRESS_STALL_CONFIRM_MS = 700U,
     PROGRESS_MOTION_MIN_TICKS = 16,
 };
 
@@ -127,6 +135,11 @@ static void update_snapshot(void)
     };
     portENTER_CRITICAL(&s_lock);
     const bool outer_limit = s_snapshot.outer_limit_reached;
+    /* 周期失败持久保存，快照刷新和普通停车不能抹掉遇阻终态。 */
+    snapshot.position_sampled_ms = telemetry.position_sampled_ms;
+    snapshot.velocity_sampled_ms = telemetry.velocity_sampled_ms;
+    snapshot.motion_cycle_id = s_snapshot.motion_cycle_id;
+    snapshot.motion_failure = s_snapshot.motion_failure;
     if (outer_limit) {
         snapshot.outer_limit_reached = true;
         snapshot.position_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
@@ -136,6 +149,21 @@ static void update_snapshot(void)
     s_snapshot = snapshot;
     s_config_snapshot = config;
     portEXIT_CRITICAL(&s_lock);
+}
+
+/* 在通信任务内记录当前周期终态；失败后同周期请求不再执行。 */
+static void prv_record_motion_failure(od2_m0603_motion_failure_t failure)
+{
+    portENTER_CRITICAL(&s_lock);
+    const uint32_t cycle_id = s_snapshot.motion_cycle_id;
+    const bool changed = cycle_id != 0U && s_snapshot.motion_failure == OD2_M0603_MOTION_OK;
+    if (changed) {
+        s_snapshot.motion_failure = failure;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (changed) {
+        APP_LOGW(TAG, "Follow motion failed cycle=%lu reason=%u", (unsigned long)cycle_id, (unsigned)failure);
+    }
 }
 
 /* 外伸方向持续高 Iq 且位置不变化时锁存结构上限。 */
@@ -152,8 +180,9 @@ static void update_outward_stall(uint32_t now_ms)
     config = s_config_snapshot;
     portEXIT_CRITICAL(&s_lock);
     const bool motor_stall = (snapshot.fault_code & 0x08U) != 0U;
+    const bool target_near = fabsf(snapshot.target_mm - snapshot.position_mm) <= 1.0F;
     const bool outward = snapshot.origin_valid && !snapshot.homing_active &&
-                         (snapshot.speed_loop_active || motor_stall) &&
+                         (snapshot.speed_loop_active || motor_stall) && !target_near &&
                          snapshot.target_mm > snapshot.position_mm + 0.5F;
     const int32_t iq_magnitude =
         snapshot.iq_current_raw < 0 ? -(int32_t)snapshot.iq_current_raw : snapshot.iq_current_raw;
@@ -181,6 +210,7 @@ static void update_outward_stall(uint32_t now_ms)
                  snapshot.bus_current_raw, raw_current_to_ma(snapshot.bus_current_raw));
         return;
     }
+    prv_record_motion_failure(OD2_M0603_MOTION_OUTER_BLOCKED);
     s_stall_tracking = false;
     s_speed_recovery_requested = true;
     portENTER_CRITICAL(&s_lock);
@@ -203,7 +233,8 @@ static bool speed_loop_motion_expected(const od2_m0603_snapshot_t *snapshot)
         return false;
     }
     if (snapshot->homing_active) {
-        return !snapshot->limit_active;
+        /* 只在真实寻位运动时跟踪原始位置，握手和限位停稳阶段不计入停滞。 */
+        return snapshot->moving && !snapshot->limit_active;
     }
     if (!snapshot->origin_valid) {
         return false;
@@ -241,6 +272,7 @@ static void update_generic_speed_loop_stall(void)
         return;
     }
     s_generic_stall_sample_sequence = snapshot.iq_current_sequence;
+    /* 只计算一次 Iq 绝对值，后续堵转判定直接复用该结果。 */
     const int32_t iq_magnitude =
         snapshot.iq_current_raw < 0 ? -(int32_t)snapshot.iq_current_raw : snapshot.iq_current_raw;
     if (iq_magnitude < (int32_t)config.speed_loop_stall_current_raw) {
@@ -273,6 +305,7 @@ static void update_generic_speed_loop_stall(void)
                  snapshot.bus_current_raw, raw_current_to_ma(snapshot.bus_current_raw));
         return;
     }
+    prv_record_motion_failure(OD2_M0603_MOTION_BLOCKED);
     s_speed_recovery_requested = true;
     APP_LOGW(TAG,
              "Speed-loop stall detected: iq_raw=%d iq_ma=%.1f total_raw=%d total_ma=%.1f "
@@ -304,6 +337,11 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
         }
         return;
     }
+    /* 回零尚无逻辑坐标，必须跳过普通目标容差并走后面的原始编码器分支。 */
+    if (!snapshot.homing_active && fabsf(snapshot.target_mm - snapshot.position_mm) <= 1.0F) {
+        reset_progress_tracking();
+        return;
+    }
     if (!snapshot.speed_loop_active || !speed_loop_motion_expected(&snapshot)) {
         reset_progress_tracking();
         return;
@@ -322,6 +360,8 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
         s_progress_raw_tracking = use_raw_position;
         if (use_raw_position) {
             s_progress_reference_ticks = snapshot.raw_position_ticks;
+            APP_LOGD(TAG, "Homing progress tracking started: raw_ticks=%lld",
+                     (long long)snapshot.raw_position_ticks);
         } else {
             s_progress_reference_mm = snapshot.position_mm;
         }
@@ -349,9 +389,10 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
         s_progress_since_ms = now_ms;
         s_progress_seen_motion = true;
     }
-    const uint32_t confirm_ms = s_progress_seen_motion
-                                    ? PROGRESS_STALL_CONFIRM_MS
-                                    : PROGRESS_STALL_START_GRACE_MS;
+    /* 最低 0.1 rpm 时推进 0.05 mm 约需 263 ms；700 ms 覆盖两倍推进时间与回帧余量。 */
+    const uint32_t confirm_ms = s_motion_deceleration_um > 0U ? FOLLOW_PROGRESS_STALL_CONFIRM_MS
+                               : s_progress_seen_motion ? PROGRESS_STALL_CONFIRM_MS
+                                                        : PROGRESS_STALL_START_GRACE_MS;
     if (now_ms - s_progress_since_ms < confirm_ms) {
         return;
     }
@@ -361,6 +402,7 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
     }
     const bool outward_stall =
         !snapshot.homing_active && snapshot.target_mm > snapshot.position_mm;
+    prv_record_motion_failure(outward_stall ? OD2_M0603_MOTION_OUTER_BLOCKED : OD2_M0603_MOTION_BLOCKED);
     reset_progress_tracking();
     s_speed_recovery_requested = true;
     if (outward_stall) {
@@ -380,6 +422,56 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
              (unsigned int)outward_stall, (unsigned int)snapshot.homing_active);
 }
 
+/* 整体受理一轮随动目标；外端锁存按真实驱动位置判断方向。 */
+static void prv_execute_motion(const od2_m0603_motion_request_t *request)
+{
+    portENTER_CRITICAL(&s_lock);
+    const bool same_cycle_failed = s_snapshot.motion_cycle_id == request->cycle_id &&
+                                  s_snapshot.motion_failure != OD2_M0603_MOTION_OK;
+    const bool outer_limit = s_snapshot.outer_limit_reached;
+    if (!same_cycle_failed) {
+        s_snapshot.motion_cycle_id = request->cycle_id;
+        s_snapshot.motion_failure = OD2_M0603_MOTION_OK;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (same_cycle_failed) {
+        return;
+    }
+    drv_m0603b223_telemetry_t telemetry = { 0 };
+    if (!drv_m0603b223_motor_get_telemetry(&telemetry) ||
+        (outer_limit && request->target_um >= telemetry.position_um)) {
+        prv_record_motion_failure(OD2_M0603_MOTION_REJECTED);
+        return;
+    }
+    const drv_m0603b223_motion_request_t motion = {
+        .target_um = request->target_um,
+        .deceleration_um = request->deceleration_um,
+        .settle_ms = request->settle_ms,
+        .seek_retract_limit = request->seek_retract_limit,
+    };
+    if (!drv_m0603b223_motor_set_motion(&motion)) {
+        prv_record_motion_failure(OD2_M0603_MOTION_REJECTED);
+        return;
+    }
+    portENTER_CRITICAL(&s_lock);
+    if (outer_limit && request->target_um < telemetry.position_um) {
+        s_snapshot.outer_limit_reached = false;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    s_last_command_target_mm = (float)request->target_um / 1000.0F;
+    s_motion_deceleration_um = request->deceleration_um;
+    if (!s_progress_tracking) {
+        s_progress_tracking = true;
+        s_progress_seen_motion = false;
+        s_progress_raw_tracking = false;
+        s_progress_reference_mm = (float)telemetry.position_um / 1000.0F;
+        s_progress_since_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    }
+    s_speed_recovery_requested = false;
+    APP_LOGD(TAG, "Follow motion accepted cycle=%lu target_um=%ld",
+             (unsigned long)request->cycle_id, (long)request->target_um);
+}
+
 /* 在通信任务中执行一条最新值命令。 */
 static void execute_command(const link_command_t *command)
 {
@@ -387,6 +479,9 @@ static void execute_command(const link_command_t *command)
         return;
     }
     switch (command->type) {
+    case LINK_COMMAND_MOTION:
+        prv_execute_motion(&command->motion);
+        break;
     case LINK_COMMAND_TARGET: {
         float target_mm = command->value;
         if (target_mm > OD2_TRAY_COMMAND_MAX_MM) {
@@ -407,7 +502,12 @@ static void execute_command(const link_command_t *command)
             portEXIT_CRITICAL(&s_lock);
         }
         if (drv_m0603b223_motor_set_target((int32_t)(target_mm * 1000.0F))) {
+            portENTER_CRITICAL(&s_lock);
+            s_snapshot.motion_cycle_id = 0U;
+            s_snapshot.motion_failure = OD2_M0603_MOTION_OK;
+            portEXIT_CRITICAL(&s_lock);
             s_last_command_target_mm = target_mm;
+            s_motion_deceleration_um = 0U;
             s_stall_tracking = false;
             s_generic_stall_sample_count = 0U;
             s_generic_stall_started_ms = 0U;
@@ -427,7 +527,16 @@ static void execute_command(const link_command_t *command)
         (void)drv_m0603b223_motor_set_speed_limit_rpm((uint16_t)command->value);
         break;
     case LINK_COMMAND_HOME:
-        s_last_command_target_mm = 0.0F;
+        /* 显式回零建立独立运动身份，不能继承随动失败。 */
+        s_motion_deceleration_um = 0U;
+        portENTER_CRITICAL(&s_lock);
+        s_snapshot.outer_limit_reached = false;
+        s_snapshot.motion_cycle_id = 0U;
+        s_snapshot.motion_failure = OD2_M0603_MOTION_OK;
+        portEXIT_CRITICAL(&s_lock);
+        s_stall_tracking = false;
+        s_generic_stall_sample_count = 0U;
+        s_generic_stall_started_ms = 0U;
         reset_progress_tracking();
         s_speed_recovery_requested = false;
         (void)drv_m0603b223_motor_start_homing();
@@ -492,18 +601,26 @@ static void execute_command(const link_command_t *command)
 static void link_task(void *context)
 {
     (void)context;
+    uint32_t last_resource_ms = 0U;
     while (s_started) {
         link_command_t urgent = { 0 };
         link_command_t normal = { 0 };
+        /* 在同一临界区取出查询标志，不覆盖普通或紧急运动命令。 */
+        bool status_query_pending = false;
         portENTER_CRITICAL(&s_lock);
         urgent = s_urgent_command;
         s_urgent_command = (link_command_t){ 0 };
         normal = s_pending_command;
         s_pending_command = (link_command_t){ 0 };
+        status_query_pending = s_status_query_pending;
+        s_status_query_pending = false;
         portEXIT_CRITICAL(&s_lock);
 
         execute_command(&urgent);
         execute_command(&normal);
+        if (status_query_pending) {
+            (void)drv_m0603b223_motor_query_status();
+        }
         drv_m0603b223_motor_poll();
         update_snapshot();
         if (s_config_save_pending && drv_m0603b223_motor_save_config()) {
@@ -513,6 +630,14 @@ static void link_task(void *context)
         update_outward_stall(now_ms);
         update_generic_speed_loop_stall();
         update_speed_loop_progress_stall(now_ms);
+        /* 新增快照和邮箱字段后保留内部堆与通信任务栈余量证据。 */
+        if (last_resource_ms == 0U || now_ms - last_resource_ms >= 30000U) {
+            last_resource_ms = now_ms;
+            APP_LOGD(TAG, "Resource heap=%lu min_heap=%lu stack_hwm=%u",
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        }
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(LINK_POLL_MS));
     }
     vTaskSuspend(NULL);
@@ -548,6 +673,21 @@ esp_err_t od2_m0603_link_start(void)
     }
     s_config_save_pending = false;
     s_started = true;
+    /* 每次启动从空查询标志开始，初始化失败时不留下待处理请求。 */
+    portENTER_CRITICAL(&s_lock);
+    s_status_query_pending = false;
+    s_pending_command = (link_command_t){ 0 };
+    s_urgent_command = (link_command_t){ 0 };
+    s_snapshot = (od2_m0603_snapshot_t){ .position_mm = -1.0F };
+    portEXIT_CRITICAL(&s_lock);
+    reset_progress_tracking();
+    s_speed_recovery_requested = false;
+    s_stall_tracking = false;
+    s_generic_stall_sample_count = 0U;
+    s_generic_stall_started_ms = 0U;
+    s_last_command_target_mm = 0.0F;
+    s_motion_deceleration_um = 0U;
+    APP_LOGI(TAG, "Motion mailbox reset on start");
     s_task = xTaskCreateStatic(link_task, "m0603_link", LINK_TASK_STACK_BYTES / sizeof(StackType_t), NULL,
                                LINK_TASK_PRIORITY, s_task_stack, &s_task_control);
     if (s_task == NULL) {
@@ -570,6 +710,15 @@ void od2_m0603_link_stop(void)
         vTaskDelete(s_task);
         s_task = NULL;
     }
+    /* 通信任务已退出，丢弃尚未发送的查询，避免下次启动误发。 */
+    portENTER_CRITICAL(&s_lock);
+    s_status_query_pending = false;
+    s_pending_command = (link_command_t){ 0 };
+    s_urgent_command = (link_command_t){ 0 };
+    s_snapshot.motion_cycle_id = 0U;
+    s_snapshot.motion_failure = OD2_M0603_MOTION_OK;
+    portEXIT_CRITICAL(&s_lock);
+    APP_LOGI(TAG, "Motion mailbox cleared on stop");
     s_config_save_pending = false;
     drv_m0603b223_motor_deinit();
 }
@@ -577,6 +726,18 @@ void od2_m0603_link_stop(void)
 esp_err_t od2_m0603_link_set_target_mm(float target_mm)
 {
     const link_command_t command = { .type = LINK_COMMAND_TARGET, .value = target_mm };
+    return submit_command(&command, false);
+}
+
+/* 随动位置与曲线只写一次邮箱，不借助全局速度配置实现减速。 */
+esp_err_t od2_m0603_link_set_motion(const od2_m0603_motion_request_t *request)
+{
+    if (request == NULL || request->cycle_id == 0U || request->target_um < 0 ||
+        request->target_um > (int32_t)(OD2_TRAY_COMMAND_MAX_MM * 1000.0F) || request->settle_ms == 0U) {
+        APP_LOGW(TAG, "Follow mailbox request rejected: invalid profile");
+        return ESP_ERR_INVALID_ARG;
+    }
+    const link_command_t command = { .type = LINK_COMMAND_MOTION, .motion = *request };
     return submit_command(&command, false);
 }
 
@@ -630,6 +791,23 @@ esp_err_t od2_m0603_link_clear_fault(void)
 {
     const link_command_t command = { .type = LINK_COMMAND_CLEAR_FAULT };
     return submit_command(&command, true);
+}
+
+/* 仅提交独立查询标志，UART 队列仍只由通信任务访问。 */
+esp_err_t od2_m0603_link_query_status(void)
+{
+    if (!s_started) {
+        APP_LOGW(TAG, "Motor status query rejected: link is not started");
+        return ESP_ERR_INVALID_STATE;
+    }
+    portENTER_CRITICAL(&s_lock);
+    s_status_query_pending = true;
+    portEXIT_CRITICAL(&s_lock);
+    if (s_task != NULL) {
+        xTaskNotifyGive(s_task);
+    }
+    APP_LOGI(TAG, "Motor status query submitted: command=0x%02X", 0x75U);
+    return ESP_OK;
 }
 
 bool od2_m0603_link_get_snapshot(od2_m0603_snapshot_t *snapshot)
