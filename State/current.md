@@ -18,6 +18,28 @@
 - 未闭环项：由于前方长期有人/物体，尚未取得 200 mm 全程无阻挡数据；此前多次“无接触”测试都在 73～155 mm 处出现同样的电流爬升和减速后停车。已有 50 mm 短程完全自由运动（峰值 5078 raw、无触发）和各轮自由段数据，可支撑“自由运动不误触发”的结论；若后续需要 200 mm 全程数据，应确保测试时前方完全清空。
 - 待用户验证：正常加速和换向不误触发（本次匀速 Iq 约 3300 raw，距 6144 有约 2.8 A 等价裕量）；位置无进展兜底；至少两个 DEBUG 资源统计周期。若现场需要调整阈值，可直接用 `keyboard stall-current <raw>` 远程修改。
 
+# MTU 缓存失步导致 SW5 清配对取消（2026-12-11，已修改待验证）
+
+- 实机 SaveWindows2026_12_11_17-49-03.TXT 显示安全握手成功，但固件连续输出 `BLE MTU exchange requested status=2 mtu=23`，全程没有 `BLE MTU updated`；与此同时 adapter 已连接并报告 MTU=512。
+- 三次 SW5 长按均进入 `BLE unpair request queued phase=1`，随后在约 20 ms 内输出 `BLE MTU cannot carry fragment mtu=23` 和 `BLE unpair cancelled`。adapter 没有收到 `BLE_UNPAIR_REQUEST`，两端配对均未删除。
+- 根因是固件只用 GAP MTU 事件更新 `s_mtu`；事件缺失时缓存一直为 23。NimBLE 的 `ble_att_mtu()` 保存了连接实际 MTU，但原代码没有读取。清配对又直接在 MTU 23 时分片并发送，失败后按普通发送失败取消。
+- 修复为在 GATT 写入、订阅、通知和协议查询前从 NimBLE 连接同步实际 MTU。`BLE_HS_EALREADY` 只表示 MTU 请求已发送，不再安排无意义的 500 ms 重试。
+- `tick_unpair()` 在 MTU 未达到 160 时保留本轮状态并等待，不再生成请求号或立即取消。达到阈值后仍只发送一次 `BLE_UNPAIR_REQUEST`，等待相同 request_id 的成功 ACK；ACK 后断线删本机密钥，成功后才闪烁。
+- 清配对准备、READY 和 WAITING_ACK 分开推进，避免通用维护定时覆盖 ACK 的 2 s 截止时间。清配对期间主动断线不会提前恢复广播；ACK 前连接丢失会取消本轮并恢复广播。
+- 增加 INFO 日志 `BLE MTU synchronized`、`BLE MTU exchange requested/result`、`BLE unpair deferred for MTU` 和 `BLE unpair waiting adapter ack`，便于下次实机确认。
+- 本次只修改 `od2_ble.c`、`od2_ble_protocol.c`、`od2_ble_internal.h` 和 BLE README；未编译、烧录或运行设备。
+# SW5 长按清除两端蓝牙配对（2026-12-11，MTU 时序修复已构建待实机验证）
+
+- SW5 短按在松手时执行原随动预览/切换；单独长按 2000 ms 只触发一次，组合键和童锁屏蔽。触发时不闪烁，`bLE` 只在本机电脑密钥删除成功后开始 200 ms 亮灭三次。
+- 实机日志证明安全握手成功，但 MTU 在安全流程尚未结束时被并发请求，连续返回 `BLE_HS_EALREADY`，连接最终停在 23。现在连接阶段只启动安全流程；`ENC_CHANGE` 成功后才请求 MTU。`EALREADY` 不触发重试，交换失败只记录结果，交回订阅或后续维护路径重新尝试。
+- MTU 重试增加截止时间和布尔全局约 8 B，复用协议循环与现有 NPL 维护事件，不新增任务、队列、动态内存或协议缓冲，任务栈不变。2026-12-11 编译失败的原因是交换回调残留调用未定义的 `prv_schedule_mtu_retry()`；已按方案 B 删除该调用并补英文日志，未恢复自动重试。
+- `tick_unpair` 单次发送带唯一 `event_request_id` 的 `BLE_UNPAIR_REQUEST`，2 s 内只接受相同请求号的成功 Response ACK。协议任务按 1 s 节流向 Host 投递维护事件；发送失败或 ACK 超时由 Host 恢复广播，不删除固件或电脑配对，也不闪烁。维护期仅放行 WAITING_ACK 入站帧。
+- ACK 匹配表示 adapter 已接管请求，固件才进入 CLEARING；Host 断线回调立即调度删除。`clear_computer_bonds` 成功清除电脑安全记录、订阅和地址缓存后恢复广播并置成功显示提示，失败每秒重试。
+- adapter 通知回调只登记设备键、请求号和待 ACK；管理线程用不占普通 pending 的 reply 接口先发 Response ACK，成功后取消回连并执行 Windows `UnpairAsync()` 或 macOS 断开。ACK 失败只断链并丢弃待办；平台失败保留 acknowledged 状态，只重试系统解绑。
+- 新增固件状态约 48 B，adapter 每设备新增约 72 B、32 槽合计约 2.3 KiB；无新增任务、队列或协议缓冲，任务栈不变。
+- 验证：adapter `ble-session-test` 通过，确认单次通知、原请求号、1 次 ACK 和断线后拒绝迟到事件；adapter 主目标因旧运行实例占用 exe 未完成链接。固件 `ninja -C build` 增量构建成功，生成 `od2_new.elf`、`od2_new.bin` 和 `factory.bin`；APP 分区剩余 84%。未烧录或实机操作。MTU 修复后需确认安全握手完成 → MTU 交换 → `BLE MTU updated mtu>=160`，再验证 SW5 通知、ACK 和两端密钥删除。
+- 待验证：错误/重复/超时 ACK、删除失败不闪烁、删除成功后闪烁、Windows 系统删除与持久回连撤销、macOS 自动回连撤销；实机观察至少两个 30 s 资源周期。
+
 # 随动参数收敛与 TOF 取数加速（2026-12-11，已修改待用户验证）
 
 - 日志 SaveWindows2026_12_11_14-56-36.TXT 的直接证据：最后一次正常随动从停车到完成 301 ms，其中电流环恢复约 100 ms；一轮内目标方向变化 16 次，14 次停车重新启动平均约 300 ms；TOF 更新中位 54 ms、P90 213 ms、最大 1.22 s，存在明显取数等待与短时断流。
