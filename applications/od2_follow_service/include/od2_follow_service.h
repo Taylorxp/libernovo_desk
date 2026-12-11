@@ -1,6 +1,6 @@
 /**
  * @file od2_follow_service.h
- * @brief 声明距离跟随和升降联动状态机接口。
+ * @brief 声明桌高变化随动状态机接口。
  */
 #ifndef OD2_FOLLOW_SERVICE_H
 #define OD2_FOLLOW_SERVICE_H
@@ -14,18 +14,17 @@
 
 /** 随动状态机当前所需的调度频率。 */
 typedef enum od2_follow_schedule_mode {
-    OD2_FOLLOW_SCHEDULE_OFF = 0, /**< 随动和联动均关闭。 */
+    OD2_FOLLOW_SCHEDULE_OFF = 0, /**< 随动关闭。 */
     OD2_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE, /**< 等待新的桌高反馈样本。 */
-    OD2_FOLLOW_SCHEDULE_ACTIVE, /**< 随动周期或升降联动正在执行。 */
+    OD2_FOLLOW_SCHEDULE_ACTIVE, /**< 随动周期正在执行。 */
 } od2_follow_schedule_mode_t;
 
 #define OD2_FOLLOW_ACTIVE_TICK_MS 50U /**< 随动执行阶段调度周期，单位 ms。 */
 
-/** 跟随与升降联动的完整运行状态。 */
+/** 桌高变化随动的完整运行状态。 */
 typedef struct od2_follow_status {
     od2_follow_state_t state;
     bool follow_enabled;
-    bool coordination_enabled;
     uint8_t follow_safe_distance_mm;
     /* 触发随动的桌高变化阈值，单位毫米。 */
     uint16_t follow_height_delta_mm;
@@ -39,7 +38,7 @@ typedef struct od2_follow_status {
 
 esp_err_t od2_follow_service_start(void);
 void od2_follow_service_stop(void);
-esp_err_t od2_follow_service_set_enabled(bool follow_enabled, bool coordination_enabled);
+esp_err_t od2_follow_service_set_enabled(bool follow_enabled);
 esp_err_t od2_follow_service_set_safe_distance(uint8_t distance_mm);
 /** @brief 设置触发随动的桌高变化阈值，单位毫米。 */
 esp_err_t od2_follow_service_set_height_delta(uint16_t height_delta_mm);

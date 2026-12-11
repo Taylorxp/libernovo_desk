@@ -31,17 +31,16 @@ enum {
     CONTROL_TASK_STACK_BYTES = 6144U,
     CONTROL_TASK_PRIORITY = 6U,
     CONTROL_TICK_MS = 10U,
-    CONTROL_STARTUP_GUARD_MS = 5000U,
     CONTROL_DESK_OPERATION_TIMEOUT_MS = 65000U,
     CONTROL_KEYBOARD_OPERATION_TIMEOUT_MS = 140000U,
     CONTROL_GEAR_TIMEOUT_MS = 300000U,
     CONTROL_GEAR_STALL_CONFIRM_MS = 3000U,
     CONTROL_FOLLOW_RESUME_DELAY_MS = 2000U,
+    CONTROL_FOLLOW_HEARTBEAT_MS = 1000U,
 };
 
 typedef enum gear_phase {
     GEAR_IDLE = 0,
-    GEAR_RETRACT_HOME,
     GEAR_KEYBOARD_FIRST,
     GEAR_DESK_MOVE,
     GEAR_KEYBOARD_LAST,
@@ -74,34 +73,43 @@ static StaticTask_t s_task_control;
 static StackType_t s_task_stack[CONTROL_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_task;
 static bool s_started;
-static uint32_t s_start_guard_until_ms;
+static bool s_motion_ready_logged;
 static gear_phase_t s_gear_phase;
 static uint8_t s_gear_target;
-static bool s_gear_long_move;
 static bool s_gear_follow_owns_keyboard;
 static uint32_t s_gear_phase_started_ms;
 static uint16_t s_gear_height_mm[OD2_GEAR_COUNT] = { 650U, 1030U, 770U, 800U };
 static float s_gear_keyboard_mm[OD2_GEAR_COUNT] = { 0.0F, 80.0F, 160.0F, 225.0F };
 static od2_app_stored_t s_app_stored;
-static od2_command_t s_pending_desk_command;
-static bool s_has_pending_desk_command;
-static uint32_t s_pending_desk_since_ms;
-static bool s_last_dispatch_deferred;
 static control_operation_t s_desk_operation;
 static control_operation_t s_keyboard_operation;
 static control_operation_t s_gear_operation;
+/* 保留开启请求到首轮终态，后续自动周期使用内部请求标识。 */
+static control_operation_t s_follow_operation;
+static uint32_t s_follow_completion_sequence;
 static uint8_t s_last_hand_saved_gear;
 static uint32_t s_hand_gear_save_sequence;
 static uint32_t s_follow_resume_after_ms;
 static uint32_t s_gear_stall_since_ms;
 static uint32_t s_last_follow_desk_sample_ms;
 static uint32_t s_last_follow_service_ms;
+static uint32_t s_last_follow_heartbeat_ms;
 static uint32_t s_state_change_sequence;
 static od2_control_snapshot_t s_control_snapshot;
 static portMUX_TYPE s_control_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static void execute_command(const od2_command_t *command, bool publish);
 static void cancel_gear_sequence(void);
+
+/* 取消路径消费随动终态，声明必须早于取消辅助函数。 */
+static void prv_service_follow_outcome(void);
+
+/* 判断桌面服务是否已具备受理运动命令的运行时状态。 */
+static bool desk_motion_ready(void)
+{
+    od2_desk_snapshot_t desk = { 0 };
+    return od2_desk_service_snapshot(&desk) && desk.online;
+}
 
 /* 仅在随动需要运行时刷新 TOF 快照，避免关闭模式周期复制。 */
 static void refresh_follow_tof_snapshot(void)
@@ -142,8 +150,6 @@ static uint32_t prv_state_change_mask(od2_command_type_t type)
     switch (type) {
     case OD2_CMD_FOLLOW_SET:
         return OD2_STATE_CHANGE_FOLLOW_ENABLED;
-    case OD2_CMD_LIFT_COORDINATION_SET:
-        return OD2_STATE_CHANGE_LIFT_COORDINATION;
     case OD2_CMD_FOLLOW_SAFE_DISTANCE:
         return OD2_STATE_CHANGE_FOLLOW_SAFE_DISTANCE;
     case OD2_CMD_FOLLOW_HEIGHT_DELTA:
@@ -298,7 +304,7 @@ static void begin_operation(control_operation_t *operation,
     }
 }
 
-/* 发布跟随与联动开关变化，供 BLE 和诊断模块同步。 */
+/* 发布随动开关变化，供 BLE 和诊断模块同步。 */
 static void publish_follow_event(void)
 {
     od2_follow_status_t status = { 0 };
@@ -307,16 +313,39 @@ static void publish_follow_event(void)
     }
     const od2_follow_event_t event = {
         .follow_enabled = status.follow_enabled,
-        .lift_coordination_enabled = status.coordination_enabled,
         .state = status.state,
     };
     publish_control_event(OD2_EVENT_FOLLOW_CHANGED, &event, sizeof(event));
 }
 
-/* 更新跟随和联动两个独立开关，失败时保持原值。 */
-static esp_err_t set_follow_flags(bool follow_enabled, bool coordination_enabled)
+/* 消费一次随动终态；发布后保留 ON，由下一次桌高变化触发新周期。 */
+static void prv_service_follow_outcome(void)
 {
-    const esp_err_t error = od2_follow_service_set_enabled(follow_enabled, coordination_enabled);
+    od2_follow_status_t status = { 0 };
+    if (!od2_follow_service_get_status(&status) ||
+        status.completion_sequence == s_follow_completion_sequence) {
+        return;
+    }
+    s_follow_completion_sequence = status.completion_sequence;
+    if (!s_follow_operation.active) {
+        s_follow_operation = (control_operation_t){
+            .active = true,
+            .source = OD2_SOURCE_UNKNOWN,
+            .command_type = OD2_CMD_FOLLOW_SET,
+        };
+    }
+    APP_LOGI(TAG, "Follow outcome request_id=%lu sequence=%lu success=%u os_error=0x%08lx enabled=%u",
+             (unsigned long)s_follow_operation.request_id, (unsigned long)status.completion_sequence,
+             (unsigned)status.completion_success, (unsigned long)status.completion_os_error,
+             (unsigned)status.follow_enabled);
+    finish_operation(&s_follow_operation, status.completion_error, status.completion_os_error);
+    publish_follow_event();
+}
+
+/* 更新随动开关，失败时保持原值。 */
+static esp_err_t set_follow_flags(bool follow_enabled)
+{
+    const esp_err_t error = od2_follow_service_set_enabled(follow_enabled);
     if (error == ESP_OK) {
         publish_follow_event();
     }
@@ -330,17 +359,14 @@ static bool prv_is_follow_enabled(void)
     return od2_follow_service_get_status(&status) && status.follow_enabled;
 }
 
-/* 从随动服务读取唯一的升降联动状态。 */
-static bool prv_is_coordination_enabled(void)
-{
-    od2_follow_status_t status = { 0 };
-    return od2_follow_service_get_status(&status) && status.coordination_enabled;
-}
 
 /* 取消当前自动随动周期，但保留随动模式开关状态。 */
 static void cancel_follow_cycle(void)
 {
     od2_follow_service_cancel_cycle();
+    prv_service_follow_outcome();
+    /* 等待触发时也可能被用户接管，原开启请求必须收到取消终态。 */
+    finish_operation(&s_follow_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
 }
 
 /* 在控制任务上下文消费一条统一命令。 */
@@ -383,16 +409,17 @@ static esp_err_t save_gear(uint8_t gear)
     return ESP_OK;
 }
 
-/* 提交小桌板目标；零点目标必须走物理回零流程。 */
+/* 提交小桌板普通目标；物理回零只能由显式用户命令触发。 */
 static esp_err_t send_keyboard_target(float target_mm)
 {
     const od2_command_t command = {
-        .type = target_mm <= 0.5F ? OD2_CMD_KEYBOARD_HOME : OD2_CMD_KEYBOARD_POSITION,
+        .type = OD2_CMD_KEYBOARD_POSITION,
         .source = OD2_SOURCE_HAND_CONTROLLER,
         .float_value = target_mm,
     };
     return od2_keyboard_handle(&command);
 }
+
 
 /* 判断小桌板是否已到达普通目标或限位原点。 */
 static bool keyboard_reached_target(const od2_keyboard_snapshot_t *keyboard, float target_mm)
@@ -401,7 +428,8 @@ static bool keyboard_reached_target(const od2_keyboard_snapshot_t *keyboard, flo
         return false;
     }
     if (target_mm <= 0.5F) {
-        return keyboard->limit_active && keyboard->position_mm >= -0.5F &&
+        /* 驱动只在真实限位确认后结束零目标；电流环主动释放开关不撤销已确认原点。 */
+        return keyboard->current_loop_active && keyboard->position_mm >= 0.0F &&
                keyboard->position_mm <= 2.0F;
     }
     return fabsf(keyboard->position_mm - target_mm) <= 2.0F;
@@ -490,6 +518,10 @@ static void service_keyboard_operation(uint32_t now_ms,
         return;
     }
     if (keyboard_reached_target(keyboard, s_keyboard_operation.target_mm)) {
+        /* 记录近零目标与普通定位的完成判据，便于实机核对原点确认。 */
+        APP_LOGI(TAG, "Keyboard operation complete target_mm=%.3f position_mm=%.3f zero_limit=%u",
+                 (double)s_keyboard_operation.target_mm, (double)keyboard->position_mm,
+                 (unsigned int)(s_keyboard_operation.target_mm <= 0.5F));
         finish_operation(&s_keyboard_operation, ESP_OK, OD2_ERROR_NONE);
     } else if (!s_keyboard_operation.saw_motion &&
                now_ms - s_keyboard_operation.started_ms >= 3000U) {
@@ -525,7 +557,6 @@ static esp_err_t start_gear(uint8_t gear)
     }
     cancel_gear_sequence();
     s_gear_target = gear;
-    s_gear_long_move = abs(desk.height_mm - (int32_t)s_gear_height_mm[gear - 1U]) > 50;
     s_gear_follow_owns_keyboard = prv_is_follow_enabled();
     if (s_gear_follow_owns_keyboard) {
         const od2_command_t command = {
@@ -540,9 +571,9 @@ static esp_err_t start_gear(uint8_t gear)
         return error;
     }
     const esp_err_t error =
-        send_keyboard_target(s_gear_long_move ? 0.0F : s_gear_keyboard_mm[gear - 1U]);
+        send_keyboard_target(s_gear_keyboard_mm[gear - 1U]);
     if (error == ESP_OK) {
-        enter_gear_phase(s_gear_long_move ? GEAR_RETRACT_HOME : GEAR_KEYBOARD_FIRST);
+        enter_gear_phase(GEAR_KEYBOARD_FIRST);
     }
     return error;
 }
@@ -580,9 +611,7 @@ static void tick_gear(void)
     (void)od2_keyboard_snapshot(&keyboard);
     const float keyboard_target_mm = s_gear_keyboard_mm[s_gear_target - 1U];
     bool phase_reached = false;
-    if (s_gear_phase == GEAR_RETRACT_HOME) {
-        phase_reached = keyboard_reached_target(&keyboard, 0.0F);
-    } else if (s_gear_phase == GEAR_KEYBOARD_FIRST || s_gear_phase == GEAR_KEYBOARD_LAST) {
+    if (s_gear_phase == GEAR_KEYBOARD_FIRST || s_gear_phase == GEAR_KEYBOARD_LAST) {
         phase_reached = keyboard_reached_target(&keyboard, keyboard_target_mm);
     } else if (s_gear_phase == GEAR_DESK_MOVE) {
         phase_reached = !desk.moving && desk.height_valid &&
@@ -631,14 +660,7 @@ static void tick_gear(void)
         APP_LOGE(TAG, "Gear sequence fault index=%u", (unsigned)s_gear_target);
         return;
     }
-    if (s_gear_phase == GEAR_RETRACT_HOME) {
-        if (keyboard_reached_target(&keyboard, 0.0F)) {
-            (void)advance_gear_after_keyboard(false);
-        } else if (!keyboard.moving && now_ms - s_gear_phase_started_ms >= 1000U) {
-            (void)send_keyboard_target(0.0F);
-            s_gear_phase_started_ms = now_ms;
-        }
-    } else if (s_gear_phase == GEAR_KEYBOARD_FIRST) {
+    if (s_gear_phase == GEAR_KEYBOARD_FIRST) {
         const float target_mm = s_gear_keyboard_mm[s_gear_target - 1U];
         if (keyboard_reached_target(&keyboard, target_mm)) {
             (void)advance_gear_after_keyboard(false);
@@ -649,23 +671,8 @@ static void tick_gear(void)
     } else if (s_gear_phase == GEAR_DESK_MOVE) {
         if (!desk.moving && desk.height_valid &&
             abs(desk.height_mm - (int32_t)s_gear_height_mm[s_gear_target - 1U]) <= 3) {
-            if (s_gear_follow_owns_keyboard) {
-                enter_gear_phase(GEAR_COMPLETE);
-                return;
-            }
-            const float target_mm = s_gear_keyboard_mm[s_gear_target - 1U];
-            if (s_gear_long_move && target_mm > 0.5F) {
-                const esp_err_t error = send_keyboard_target(target_mm);
-                if (error == ESP_OK) {
-                    enter_gear_phase(GEAR_KEYBOARD_LAST);
-                }
-            } else {
-                enter_gear_phase(GEAR_COMPLETE);
-            }
+            enter_gear_phase(GEAR_COMPLETE);
         }
-    } else if (s_gear_phase == GEAR_KEYBOARD_LAST &&
-               keyboard_reached_target(&keyboard, s_gear_keyboard_mm[s_gear_target - 1U])) {
-        (void)advance_gear_after_keyboard(true);
     }
     if (s_gear_phase == GEAR_COMPLETE) {
         finish_operation(&s_gear_operation, ESP_OK, OD2_ERROR_NONE);
@@ -674,6 +681,7 @@ static void tick_gear(void)
         enter_gear_phase(GEAR_IDLE);
     }
 }
+
 
 /* 停止当前档位流程，避免人工操作与后台联动争抢键盘驱动。 */
 static void cancel_gear_sequence(void)
@@ -732,105 +740,14 @@ static esp_err_t cancel_gear_request(const char *action_id)
     return ESP_OK;
 }
 
-/* 清理被人工操作覆盖的待执行桌面命令。 */
-static void cancel_pending_desk_command(void)
-{
-    if (s_has_pending_desk_command) {
-        control_operation_t pending = {
-            .active = true,
-            .source = s_pending_desk_command.source,
-            .request_id = s_pending_desk_command.request_id,
-            .command_type = s_pending_desk_command.type,
-        };
-        (void)snprintf(pending.action_id, sizeof(pending.action_id), "%s", s_pending_desk_command.request_text);
-        finish_operation(&pending, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
-        s_has_pending_desk_command = false;
-    }
-}
-
-/* 结束因安全收回失败而无法继续的待执行桌面命令。 */
-static void fail_pending_desk_command(esp_err_t error, uint32_t os_error)
-{
-    if (!s_has_pending_desk_command) {
-        return;
-    }
-    control_operation_t pending = {
-        .active = true,
-        .source = s_pending_desk_command.source,
-        .request_id = s_pending_desk_command.request_id,
-        .command_type = s_pending_desk_command.type,
-    };
-    (void)snprintf(pending.action_id, sizeof(pending.action_id), "%s", s_pending_desk_command.request_text);
-    finish_operation(&pending, error, os_error);
-    s_has_pending_desk_command = false;
-}
-
-/* 桌面动作前按联动约束先收回小桌板到 150 mm 安全端。 */
-static esp_err_t prepare_desk_motion(const od2_command_t *command, bool *is_deferred)
-{
-    if (is_deferred == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    *is_deferred = false;
-    if (!prv_is_coordination_enabled() || prv_is_follow_enabled()) {
-        return ESP_OK;
-    }
-    od2_keyboard_snapshot_t keyboard = { 0 };
-    if (!od2_keyboard_snapshot(&keyboard) || !keyboard.origin_valid || keyboard.fault ||
-        keyboard.position_mm <= 150.0F) {
-        return ESP_OK;
-    }
-    s_pending_desk_command = *command;
-    s_has_pending_desk_command = true;
-    s_pending_desk_since_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    const esp_err_t error = send_keyboard_target(150.0F);
-    if (error != ESP_OK) {
-        s_has_pending_desk_command = false;
-    } else {
-        *is_deferred = true;
-    }
-    return error;
-}
-
-/* 小桌板到达安全端后执行被暂存的桌面动作。 */
-static void service_pending_desk_command(void)
-{
-    if (!s_has_pending_desk_command) {
-        return;
-    }
-    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    if (now_ms - s_pending_desk_since_ms > 30000U) {
-        fail_pending_desk_command(ESP_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
-        return;
-    }
-    od2_keyboard_snapshot_t keyboard = { 0 };
-    if (!od2_keyboard_snapshot(&keyboard)) {
-        return;
-    }
-    if (keyboard.fault) {
-        fail_pending_desk_command(ESP_ERR_INVALID_STATE, OD2_ERROR_KEYBOARD_NOT_HOMED);
-    } else if (!keyboard.moving && keyboard.position_mm <= 151.5F) {
-        const od2_command_t command = s_pending_desk_command;
-        s_has_pending_desk_command = false;
-        execute_command(&command, false);
-    }
-}
-
-/* 转发桌面动作，必要时先完成小桌板收回。 */
+/* 转发桌面动作；通用升降联动已删除。 */
 static esp_err_t execute_desk_command(const od2_command_t *command)
 {
-    if (is_desk_motion(command->type)) {
-        bool is_deferred = false;
-        const esp_err_t error = prepare_desk_motion(command, &is_deferred);
-        s_last_dispatch_deferred = is_deferred;
-        if (error != ESP_OK || is_deferred) {
-            return error;
-        }
-    }
     return od2_desk_service_handle(command);
 }
 
-/* 处理持续随动模式命令和独立升降联动开关。 */
+
+/* 处理持续随动模式命令。 */
 static esp_err_t execute_follow_command(const od2_command_t *command)
 {
     if (command->type == OD2_CMD_FOLLOW_SET) {
@@ -843,15 +760,15 @@ static esp_err_t execute_follow_command(const od2_command_t *command)
         }
         APP_LOGI(TAG, "Follow mode changed enabled=%u request_id=%lu",
                  (unsigned)command->bool_value, (unsigned long)command->request_id);
-        return set_follow_flags(command->bool_value, prv_is_coordination_enabled());
+        return set_follow_flags(command->bool_value);
     }
-    return set_follow_flags(prv_is_follow_enabled(), command->bool_value);
+    return ESP_ERR_INVALID_ARG;
 }
 
 /* 判断命令是否改变跟随控制输出。 */
 static bool is_follow_command(od2_command_type_t type)
 {
-    return type == OD2_CMD_FOLLOW_SET || type == OD2_CMD_LIFT_COORDINATION_SET;
+    return type == OD2_CMD_FOLLOW_SET;
 }
 
 /* 分发命令到对应应用状态机。 */
@@ -906,7 +823,6 @@ static void execute_command(const od2_command_t *command, bool publish)
     if (command == NULL) {
         return;
     }
-    s_last_dispatch_deferred = false;
     const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
     if (is_reserved_gear_command(command)) {
         control_operation_t noop = { 0 };
@@ -918,23 +834,26 @@ static void execute_command(const od2_command_t *command, bool publish)
         APP_LOGD(TAG, "Gear 4 reserved no-op");
         return;
     }
-    const bool is_motion = is_desk_motion(command->type) ||
-                           command->type == OD2_CMD_DESK_GEAR_RUN ||
-                           command->type == OD2_CMD_KEYBOARD_POSITION ||
-                           command->type == OD2_CMD_KEYBOARD_HOME;
-    if (is_motion && (int32_t)(now_ms - s_start_guard_until_ms) < 0) {
+    const bool is_guarded_motion = is_desk_motion(command->type) ||
+                                   command->type == OD2_CMD_DESK_GEAR_RUN ||
+                                   command->type == OD2_CMD_KEYBOARD_POSITION ||
+                                   command->type == OD2_CMD_KEYBOARD_HOME;
+    if (is_guarded_motion && !desk_motion_ready()) {
         if (publish) {
             publish_result(command, ESP_ERR_INVALID_STATE, OD2_ERROR_BUSY);
         }
         return;
     }
+    /* 桌面服务首次可受理时记录一次就绪日志，便于核对显示与按键同步。 */
+    if (is_desk_motion(command->type) && !s_motion_ready_logged) {
+        s_motion_ready_logged = true;
+        APP_LOGI(TAG, "Desk motion input ready");
+    }
     if (command->type == OD2_CMD_DESK_GEAR_RUN) {
-        cancel_pending_desk_command();
         finish_operation(&s_desk_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
         finish_operation(&s_keyboard_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
     }
     if (is_manual_motion(command->type)) {
-        cancel_pending_desk_command();
         cancel_gear_sequence();
         const bool cancels_automatic_cycle =
             command->type == OD2_CMD_DESK_EMERGENCY_STOP ||
@@ -1005,9 +924,6 @@ static void execute_command(const od2_command_t *command, bool publish)
         }
         return;
     }
-    if (s_last_dispatch_deferred) {
-        return;
-    }
     if (is_tracked_desk_command(command->type)) {
         begin_operation(&s_desk_operation, command, now_ms);
     } else if (is_tracked_keyboard_command(command->type)) {
@@ -1019,6 +935,11 @@ static void execute_command(const od2_command_t *command, bool publish)
         }
     } else if (command->type == OD2_CMD_DESK_GEAR_RUN) {
         begin_operation(&s_gear_operation, command, now_ms);
+    } else if (command->type == OD2_CMD_FOLLOW_SET && command->bool_value) {
+        /* 先发布受理结果，再等待本轮完成，不能立即成功并丢失原请求标识。 */
+        finish_operation(&s_follow_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
+        begin_operation(&s_follow_operation, command, now_ms);
+        APP_LOGI(TAG, "Follow request retained request_id=%lu", (unsigned long)command->request_id);
     } else {
         control_operation_t immediate = { 0 };
         begin_operation(&immediate, command, now_ms);
@@ -1048,6 +969,10 @@ static void control_task(void *context)
         const bool immediate_follow_update = od2_follow_service_has_immediate_update();
         const bool desk_sample_changed =
             desk.height_valid && desk.sampled_ms != s_last_follow_desk_sample_ms;
+        const bool follow_heartbeat_due =
+            follow_schedule == OD2_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE &&
+            (s_last_follow_heartbeat_ms == 0U ||
+             now_ms - s_last_follow_heartbeat_ms >= CONTROL_FOLLOW_HEARTBEAT_MS);
         const bool active_follow_due =
             follow_schedule == OD2_FOLLOW_SCHEDULE_ACTIVE &&
             (s_last_follow_service_ms == 0U ||
@@ -1056,15 +981,20 @@ static void control_task(void *context)
             follow_schedule != OD2_FOLLOW_SCHEDULE_OFF && !keyboard_manual_active && follow_resumed &&
             (immediate_follow_update ||
              (follow_schedule == OD2_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE && desk_sample_changed) ||
+             follow_heartbeat_due ||
              active_follow_due);
         if (service_follow) {
             refresh_follow_tof_snapshot();
             s_last_follow_desk_sample_ms = desk.sampled_ms;
             s_last_follow_service_ms = now_ms;
+            s_last_follow_heartbeat_ms = now_ms;
             od2_follow_service_update(&desk, &keyboard, now_ms);
+        } else if (follow_schedule == OD2_FOLLOW_SCHEDULE_OFF) {
+            s_last_follow_heartbeat_ms = 0U;
         }
+        /* 取消路径与正常调度均经过同一终态消费入口。 */
+        prv_service_follow_outcome();
         tick_gear();
-        service_pending_desk_command();
         if (last_resource_ms == 0U || now_ms - last_resource_ms >= 30000U) {
             last_resource_ms = now_ms;
             APP_LOGD(TAG, "Resource heap=%lu min_heap=%lu stack_hwm=%u",
@@ -1159,7 +1089,17 @@ esp_err_t od2_control_start(void)
     }
     s_notify_subscribed = true;
     s_started = true;
-    s_start_guard_until_ms = (uint32_t)(esp_timer_get_time() / 1000) + CONTROL_STARTUP_GUARD_MS;
+    s_motion_ready_logged = false;
+    s_last_follow_heartbeat_ms = 0U;
+    s_last_follow_service_ms = 0U;
+    s_last_follow_desk_sample_ms = 0U;
+    s_follow_resume_after_ms = 0U;
+    s_follow_operation = (control_operation_t){ 0 };
+    od2_follow_status_t follow_status = { 0 };
+    if (od2_follow_service_get_status(&follow_status)) {
+        s_follow_completion_sequence = follow_status.completion_sequence;
+    }
+    APP_LOGI(TAG, "Follow outcome tracking started sequence=%lu", (unsigned long)s_follow_completion_sequence);
     s_task = xTaskCreateStatic(control_task, "od2_control", CONTROL_TASK_STACK_BYTES / sizeof(StackType_t), NULL,
                                CONTROL_TASK_PRIORITY, s_task_stack, &s_task_control);
     if (s_task == NULL) {
@@ -1178,7 +1118,10 @@ void od2_control_stop(void)
     s_started = false;
     vTaskDelete(s_task);
     s_task = NULL;
+    /* 任务退出后取消随动并结束未完成请求，防止重复启动继承旧请求。 */
+    cancel_follow_cycle();
     release_notify_resources();
+    APP_LOGI(TAG, "Follow outcome tracking stopped");
 }
 
 bool od2_control_snapshot(od2_control_snapshot_t *snapshot)
