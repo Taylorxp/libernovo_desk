@@ -25,8 +25,13 @@ enum {
     /* Iq 突变窗口样本数约等于 30 ms 控制反馈；连续命中两次才确认撞停。 */
     IQ_JUMP_WINDOW_SAMPLES = 3U,
     IQ_JUMP_CONFIRM_HITS = 2U,
-    /* 慢速顶住时电流爬升，连续三个新鲜样本超过绝对阈值（约 60 ms）即停车。 */
+    /* 慢速顶住时电流爬升，连续 3 个新鲜样本超阈值后才做速度确认。 */
     IQ_STALL_CONFIRM_SAMPLES = 3U,
+    /* 绝对电流判据要求速度确实被拖低：下降至少 8 rpm，或已低于 5 rpm。 */
+    IQ_STALL_SPEED_DROP_RPM = 8,
+    IQ_STALL_SPEED_NEAR_ZERO_RPM = 5,
+    /* 普通定位最后 20 mm 会正常减速，该区间不按绝对电流判停。 */
+    IQ_STALL_DECEL_MARGIN_MM = 20,
     PROGRESS_STALL_CONFIRM_MS = 120U,
     PROGRESS_STALL_START_GRACE_MS = 200U,
     FOLLOW_PROGRESS_STALL_CONFIRM_MS = 700U,
@@ -86,6 +91,8 @@ static uint32_t s_iq_jump_sequence;
 /* 绝对电流判据的连续样本计数；慢速顶住时电流是爬升而不是突变。 */
 static uint8_t s_iq_stall_sample_count;
 static uint32_t s_iq_stall_sequence;
+/* 连续超阈值窗口起点的速度，用于区分负载变大和真正被拖停。 */
+static float s_iq_stall_speed_reference_rpm;
 static bool s_progress_tracking;
 static bool s_progress_seen_motion;
 static bool s_progress_raw_tracking;
@@ -187,8 +194,9 @@ static void reset_iq_jump_tracking(void)
 /* 清空绝对电流连续样本计数；与突变窗口一起在新命令和条件失效时复用。 */
 static void reset_iq_absolute_tracking(void)
 {
-    s_iq_stall_sample_count = 0U;
-    s_iq_stall_sequence     = 0U;
+    s_iq_stall_sample_count        = 0U;
+    s_iq_stall_sequence            = 0U;
+    s_iq_stall_speed_reference_rpm = 0.0F;
 }
 
 /* 同时清空突变窗口和绝对电流计数。 */
@@ -288,7 +296,16 @@ static bool detect_iq_absolute_stall(void)
     }
     /* 绝对电流判据只用于外伸方向；内收加速电流本身可能超过阈值，不能据此停车。 */
     if (snapshot.target_mm <= snapshot.position_mm + 0.5F) {
-        s_iq_stall_sample_count = 0U;
+        reset_iq_absolute_tracking();
+        return false;
+    }
+    /* 接近目标时速度会按定位曲线正常下降，不能当成被障碍拖慢。 */
+    const float remaining_mm = snapshot.target_mm - snapshot.position_mm;
+    const float decel_margin_mm = s_motion_deceleration_um > 0U
+                                      ? (float)s_motion_deceleration_um / 1000.0F
+                                      : (float)IQ_STALL_DECEL_MARGIN_MM;
+    if (remaining_mm <= decel_margin_mm) {
+        reset_iq_absolute_tracking();
         return false;
     }
     if (snapshot.iq_current_sequence == s_iq_stall_sequence) {
@@ -298,7 +315,15 @@ static bool detect_iq_absolute_stall(void)
     const int32_t magnitude =
         snapshot.iq_current_raw < 0 ? -(int32_t)snapshot.iq_current_raw : snapshot.iq_current_raw;
     if (magnitude < (int32_t)threshold_raw) {
-        s_iq_stall_sample_count = 0U;
+        s_iq_stall_sample_count        = 0U;
+        s_iq_stall_speed_reference_rpm = 0.0F;
+        return false;
+    }
+    const float speed_rpm = fabsf(snapshot.velocity_rpm);
+    if (s_iq_stall_sample_count == 0U) {
+        /* 记录连续超阈值窗口起点的速度，后两个样本必须看到速度被拖低。 */
+        s_iq_stall_speed_reference_rpm = speed_rpm;
+        s_iq_stall_sample_count        = 1U;
         return false;
     }
     if (s_iq_stall_sample_count < UINT8_MAX) {
@@ -307,11 +332,21 @@ static bool detect_iq_absolute_stall(void)
     if (s_iq_stall_sample_count < IQ_STALL_CONFIRM_SAMPLES) {
         return false;
     }
-    s_iq_stall_sample_count = 0U;
+    /* 负载变大但仍在加速或匀速时不停车；必须看到速度下降或接近停转。 */
+    const bool speed_dropped =
+        speed_rpm + (float)IQ_STALL_SPEED_DROP_RPM <= s_iq_stall_speed_reference_rpm;
+    const bool speed_near_zero = speed_rpm <= (float)IQ_STALL_SPEED_NEAR_ZERO_RPM;
+    if (!speed_dropped && !speed_near_zero) {
+        /* 负载变大但速度仍然稳定：保留窗口继续等速度下降，不能重复计数或清零。 */
+        return false;
+    }
+    const float speed_reference_rpm = s_iq_stall_speed_reference_rpm;
+    s_iq_stall_sample_count        = 0U;
+    s_iq_stall_speed_reference_rpm = 0.0F;
     APP_LOGW(TAG, "Iq outward absolute stall detected: iq_raw=%d threshold_raw=%u position_mm=%.3f "
-                   "velocity_rpm=%.1f",
+                   "speed_ref_rpm=%.1f speed_now_rpm=%.1f",
              snapshot.iq_current_raw, (unsigned int)threshold_raw, (double)snapshot.position_mm,
-             (double)snapshot.velocity_rpm);
+             (double)speed_reference_rpm, (double)speed_rpm);
     return true;
 }
 
@@ -500,9 +535,16 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
         s_progress_seen_motion = true;
     }
     /* 最低 0.1 rpm 时推进 0.05 mm 约需 263 ms；700 ms 覆盖两倍推进时间与回帧余量。 */
-    const uint32_t confirm_ms = s_motion_deceleration_um > 0U ? FOLLOW_PROGRESS_STALL_CONFIRM_MS
-                               : s_progress_seen_motion ? PROGRESS_STALL_CONFIRM_MS
-                                                        : PROGRESS_STALL_START_GRACE_MS;
+    const float remaining_mm = fabsf(snapshot.target_mm - snapshot.position_mm);
+    const float decel_margin_mm = s_motion_deceleration_um > 0U
+                                      ? (float)s_motion_deceleration_um / 1000.0F
+                                      : (float)IQ_STALL_DECEL_MARGIN_MM;
+    /* 接近目标时速度按定位曲线正常降低，推进窗口必须放宽到 700 ms。 */
+    const bool near_target = !use_raw_position && remaining_mm <= decel_margin_mm;
+    const uint32_t confirm_ms = (s_motion_deceleration_um > 0U || near_target)
+                                    ? FOLLOW_PROGRESS_STALL_CONFIRM_MS
+                                    : s_progress_seen_motion ? PROGRESS_STALL_CONFIRM_MS
+                                                             : PROGRESS_STALL_START_GRACE_MS;
     if (now_ms - s_progress_since_ms < confirm_ms) {
         return;
     }
