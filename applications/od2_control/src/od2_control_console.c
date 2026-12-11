@@ -225,6 +225,7 @@ static void handle_status_command(char *line)
     printf("desk: online=%u moving=%u height=%ldmm target_valid=%u target=%ldmm err=0x%02x\r\n",
            desk.online, desk.moving, (long)desk.height_mm, desk.target_valid, (long)desk.target_mm,
            desk.error_code);
+    printf("keypad: child_lock=%u\r\n", (unsigned)control.hand_child_lock);
     printf("keyboard: online=%u moving=%u origin=%u limit=%u outer_limit=%u "
            "position=%.1fmm target=%.1fmm velocity=%.1frpm current=%umA "
            "speed_loop=%u current_loop=%u fault=0x%02x\r\n",
