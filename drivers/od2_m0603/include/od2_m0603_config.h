@@ -41,19 +41,19 @@ _Static_assert(OD2_M0603_USER_MODIFIED_SPEED_I_BASE + OD2_M0603_SPEED_PI_SEGMENT
 
 /** ESP32 内部维护的完整 M0603 参数表。 */
 typedef struct od2_m0603_config {
-    uint16_t assist_current_raw; /**< 手推助力电流幅值，原始值。 */
+    uint16_t assist_current_raw; /**< 手推助力配置幅值，实际输出硬上限为 1500 raw。 */
     int32_t  assist_min_um; /**< 允许手推助力的最小逻辑位置，单位 um。 */
     int32_t  assist_max_um; /**< 允许手推助力的最大逻辑位置，单位 um。 */
     uint16_t assist_max_speed_rpm; /**< 手推助力最大速度，单位 rpm。 */
-    int16_t  limit_release_current_raw; /**< 限位释放电流给定，原始有符号值。 */
-    uint16_t limit_release_max_ms; /**< 单次限位释放最长时间，单位 ms。 */
-    uint16_t limit_release_retry_ms; /**< 限位释放重试间隔，单位 ms。 */
+    int16_t  limit_release_current_raw; /**< 单次限位释放最终负向电流，范围 -2000～-1 raw。 */
+    uint16_t limit_release_max_ms; /**< 单次限位释放斜坡最长时间，单位 ms。 */
+    uint16_t limit_release_retry_ms; /**< 旧版兼容字段，当前释放流程不再周期重试。 */
     uint16_t stall_clear_current_ma; /**< 堵转软件锁存清除电流，单位 mA。 */
     uint16_t stall_clear_hold_ms; /**< 堵转锁存清除确认时间，单位 ms。 */
     uint16_t speed_loop_stall_current_raw; /**< 速度环 Iq 遇阻阈值，协议原始值。 */
     uint16_t outward_stall_confirm_ms; /**< 外伸结构堵转确认时间，单位 ms。 */
     uint16_t outward_stall_position_um; /**< 外伸堵转位置稳定容差，单位 um。 */
-    uint8_t  limit_release_max_attempts; /**< 单次回零后的最大释放次数。 */
+    uint8_t  limit_release_max_attempts; /**< 旧版兼容字段，当前每次触发只释放一次。 */
     uint8_t  acceleration_ms_per_rpm; /**< 速度环每 rpm 加速时间，单位 ms。 */
     uint32_t speed_p_num[OD2_M0603_SPEED_PI_SEGMENTS]; /**< 八段速度环 P 被除数。 */
     uint16_t speed_i_num[OD2_M0603_SPEED_PI_SEGMENTS]; /**< 八段速度环 I 被除数。 */

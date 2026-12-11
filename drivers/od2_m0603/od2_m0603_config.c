@@ -11,7 +11,7 @@
 
 enum {
     M0603_CONFIG_MAGIC = 0x4D303643U,
-    M0603_CONFIG_VERSION = 9U,
+    M0603_CONFIG_VERSION = 10U,
 };
 
 typedef struct m0603_stored_config {
@@ -188,10 +188,10 @@ void od2_m0603_config_set_defaults(od2_m0603_config_t *config)
     config->assist_min_um               = 0;
     config->assist_max_um               = 225000;
     config->assist_max_speed_rpm        = 180U;
-    config->limit_release_current_raw   = -800;
-    config->limit_release_max_ms        = 120U;
-    config->limit_release_retry_ms      = 500U;
-    config->limit_release_max_attempts  = 3U;
+    config->limit_release_current_raw   = -2000;
+    config->limit_release_max_ms        = 1000U;
+    config->limit_release_retry_ms      = 0U;
+    config->limit_release_max_attempts  = 1U;
     config->acceleration_ms_per_rpm     = 6U;
     config->stall_clear_current_ma      = 500U;
     config->stall_clear_hold_ms         = 350U;
@@ -210,8 +210,7 @@ bool od2_m0603_config_validate(const od2_m0603_config_t *config)
     return config->assist_current_raw >= 1U && config->assist_current_raw <= 3000U &&
            config->assist_min_um >= 0 && config->assist_max_um > config->assist_min_um &&
            config->assist_max_um <= 230000 && config->assist_max_speed_rpm <= 180U &&
-           config->limit_release_current_raw >= -3000 && config->limit_release_current_raw <= 3000 &&
-           config->limit_release_current_raw != 0 &&
+           config->limit_release_current_raw >= -2000 && config->limit_release_current_raw <= -1 &&
            config->limit_release_max_ms >= 1U && config->limit_release_max_ms <= 2000U &&
            config->limit_release_retry_ms <= 5000U &&
            config->limit_release_max_attempts >= 1U && config->limit_release_max_attempts <= 10U &&
@@ -220,6 +219,31 @@ bool od2_m0603_config_validate(const od2_m0603_config_t *config)
            config->speed_loop_stall_current_raw <= 32767U &&
            config->outward_stall_confirm_ms <= 10000U &&
            config->outward_stall_position_um <= 10000U;
+}
+
+/* 旧版单次释放参数未显式修改时迁移到新的递增加流默认值。 */
+static void upgrade_limit_release_defaults(od2_m0603_config_t *config)
+{
+    const uint32_t current_bit =
+        UINT32_C(1) << (uint32_t)OD2_M0603_PARAM_LIMIT_RELEASE_CURRENT;
+    const uint32_t max_ms_bit =
+        UINT32_C(1) << (uint32_t)OD2_M0603_PARAM_LIMIT_RELEASE_MAX_MS;
+    const uint32_t retry_bit =
+        UINT32_C(1) << (uint32_t)OD2_M0603_PARAM_LIMIT_RELEASE_RETRY_MS;
+    const uint32_t attempts_bit =
+        UINT32_C(1) << (uint32_t)OD2_M0603_PARAM_LIMIT_RELEASE_ATTEMPTS;
+    if ((config->user_modified_mask & current_bit) == 0U) {
+        config->limit_release_current_raw = -2000;
+    }
+    if ((config->user_modified_mask & max_ms_bit) == 0U) {
+        config->limit_release_max_ms = 1000U;
+    }
+    if ((config->user_modified_mask & retry_bit) == 0U) {
+        config->limit_release_retry_ms = 0U;
+    }
+    if ((config->user_modified_mask & attempts_bit) == 0U) {
+        config->limit_release_max_attempts = 1U;
+    }
 }
 
 esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
@@ -251,7 +275,7 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             return ESP_OK;
         }
         if (stored.magic == M0603_CONFIG_MAGIC &&
-            (stored.version == 7U || stored.version == 8U) &&
+            (stored.version == 7U || stored.version == 8U || stored.version == 9U) &&
             stored.size == sizeof(stored.config) &&
             stored.checksum == config_checksum(&stored.config) &&
             od2_m0603_config_validate(&stored.config)) {
@@ -267,6 +291,7 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             if ((upgraded.user_modified_mask & assist_current_bit) == 0U) {
                 upgraded.assist_current_raw = 1500U;
             }
+            upgrade_limit_release_defaults(&upgraded);
             *config = upgraded;
             (void)od2_m0603_config_save(&upgraded);
             return ESP_OK;
