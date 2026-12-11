@@ -25,6 +25,7 @@ enum {
     HAND_TICK_MS = 10U,
     HAND_DEBOUNCE_MS = 35U,
     HAND_LONG_PRESS_MS = 3000U,
+    HAND_DIRECTION_REFRESH_MS = 200U,
     HAND_GEAR_LONG_PRESS_MS = 350U,
     HAND_GEAR_SAVE_FLASH_PHASE_MS = 200U,
     HAND_GEAR_SAVE_FLASH_COUNT = 3U,
@@ -42,6 +43,7 @@ static uint8_t s_stable_mask;
 static uint8_t s_last_raw_mask;
 static uint8_t s_last_reported_mask;
 static uint32_t s_raw_changed_ms;
+static uint32_t s_direction_refresh_ms;
 static uint32_t s_combo_started_ms;
 static bool s_child_locked;
 static bool s_combo_handled;
@@ -89,6 +91,24 @@ static void publish_simple_command(od2_command_type_t type, int32_t int_value, b
         .bool_value = bool_value,
     };
     publish_command(&command);
+}
+
+/* 按住方向键期间续发运动请求，确保控制入口就绪后无需松开再按。 */
+static void refresh_direction_hold(uint32_t now_ms)
+{
+    if (s_child_locked || s_wait_all_released) {
+        return;
+    }
+    const uint8_t direction_mask = (uint8_t)(s_stable_mask & (OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW2));
+    if (direction_mask != OD2_HAND_KEY_SW1 && direction_mask != OD2_HAND_KEY_SW2) {
+        return;
+    }
+    if (s_direction_refresh_ms != 0U && now_ms - s_direction_refresh_ms < HAND_DIRECTION_REFRESH_MS) {
+        return;
+    }
+    s_direction_refresh_ms = now_ms;
+    publish_simple_command(
+        direction_mask == OD2_HAND_KEY_SW1 ? OD2_CMD_DESK_UP : OD2_CMD_DESK_DOWN, 0, true);
 }
 
 /* 在保存成功后的限定时段内刷新 5-X 闪烁，结束或无反馈时返回 false。 */
@@ -298,9 +318,11 @@ static void handle_press(uint8_t key, uint32_t now_ms)
     if (key == OD2_HAND_KEY_SW1) {
         publish_simple_command(OD2_CMD_DESK_UP, 0, true);
         s_last_reported_mask = key;
+        s_direction_refresh_ms = now_ms;
     } else if (key == OD2_HAND_KEY_SW2) {
         publish_simple_command(OD2_CMD_DESK_DOWN, 0, true);
         s_last_reported_mask = key;
+        s_direction_refresh_ms = now_ms;
     } else if (key == OD2_HAND_KEY_SW3 || key == OD2_HAND_KEY_SW4 || key == OD2_HAND_KEY_SW5) {
         begin_gear_press(key, now_ms);
     } else if (key == OD2_HAND_KEY_SW6) {
@@ -317,6 +339,7 @@ static void handle_release(uint8_t key, uint32_t now_ms)
     if ((key & (OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW2)) != 0U) {
         publish_simple_command(OD2_CMD_DESK_STOP, 0, false);
         s_last_reported_mask = 0U;
+        s_direction_refresh_ms = 0U;
     }
 }
 
@@ -335,6 +358,7 @@ static void tick_gestures(uint32_t now_ms)
         }
     }
     if (both_direction) {
+        s_direction_refresh_ms = 0U;
         if (s_combo_started_ms == 0U) {
             s_combo_started_ms = now_ms;
             s_combo_handled = false;
@@ -344,8 +368,8 @@ static void tick_gestures(uint32_t now_ms)
             s_child_locked = !s_child_locked;
             s_combo_handled = true;
             s_wait_all_released = true;
+            s_direction_refresh_ms = 0U;
             publish_simple_command(OD2_CMD_FOLLOW_SET, 0, false);
-            publish_simple_command(OD2_CMD_LIFT_COORDINATION_SET, 0, false);
             publish_simple_command(OD2_CMD_KEYBOARD_STOP, 0, false);
             publish_simple_command(OD2_CMD_DESK_STOP, 0, false);
         }
@@ -359,10 +383,12 @@ static void tick_gestures(uint32_t now_ms)
         (s_last_reported_mask & OD2_HAND_KEY_SW1) == 0U) {
         publish_simple_command(OD2_CMD_DESK_UP, 0, true);
         s_last_reported_mask = OD2_HAND_KEY_SW1;
+        s_direction_refresh_ms = now_ms;
     } else if ((s_stable_mask & (OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW2)) == OD2_HAND_KEY_SW2 &&
                (s_last_reported_mask & OD2_HAND_KEY_SW2) == 0U) {
         publish_simple_command(OD2_CMD_DESK_DOWN, 0, true);
         s_last_reported_mask = OD2_HAND_KEY_SW2;
+        s_direction_refresh_ms = now_ms;
     }
 }
 
@@ -391,6 +417,7 @@ static void hand_task(void *context)
             }
         }
         tick_gestures(now_ms);
+        refresh_direction_hold(now_ms);
         tick_gear_press(now_ms);
         update_display(now_ms);
         vTaskDelay(pdMS_TO_TICKS(HAND_TICK_MS));
@@ -410,6 +437,7 @@ esp_err_t od2_hand_controller_start(void)
     s_started = true;
     s_gear_press_key = 0U;
     s_gear_long_handled = false;
+    s_direction_refresh_ms = 0U;
     s_down_at_bottom_since_ms = 0U;
     s_reset_display_sample_ms = 0U;
     s_reset_display_active = false;
@@ -440,6 +468,7 @@ void od2_hand_controller_stop(void)
     s_task = NULL;
     s_gear_press_key = 0U;
     s_gear_long_handled = false;
+    s_direction_refresh_ms = 0U;
     s_gear_save_display_gear = 0U;
     s_down_at_bottom_since_ms = 0U;
     s_reset_display_active = false;

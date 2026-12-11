@@ -155,18 +155,15 @@ static void handle_keyboard_command(char *line)
         print_command_result("keyboard stop", publish_console_command(&command));
         return;
     }
-    if (operation != NULL &&
-        (strcasecmp(operation, "follow") == 0 || strcasecmp(operation, "coordination") == 0)) {
+    if (operation != NULL && strcasecmp(operation, "follow") == 0) {
         const char *state = next_token(&cursor);
         if (state == NULL || (strcasecmp(state, "on") != 0 && strcasecmp(state, "off") != 0)) {
-            puts("usage: keyboard follow|coordination on|off");
+            puts("usage: keyboard follow on|off");
             return;
         }
-        command.type = strcasecmp(operation, "follow") == 0 ? OD2_CMD_FOLLOW_SET
-                                                            : OD2_CMD_LIFT_COORDINATION_SET;
+        command.type = OD2_CMD_FOLLOW_SET;
         command.bool_value = strcasecmp(state, "on") == 0;
-        print_command_result(strcasecmp(operation, "follow") == 0 ? "keyboard follow" : "keyboard coordination",
-                             publish_console_command(&command));
+        print_command_result("keyboard follow", publish_console_command(&command));
         return;
     }
     if (operation != NULL && strcasecmp(operation, "follow-delta") == 0) {
@@ -204,8 +201,10 @@ static void handle_keyboard_command(char *line)
     }
     command.type = OD2_CMD_KEYBOARD_POSITION;
     command.float_value = (float)position;
+    command.bool_value = true;
     print_command_result("keyboard", publish_console_command(&command));
 }
+
 
 /* 汇总桌面、小桌板、跟随、控制和服务状态。 */
 static void handle_status_command(char *line)
@@ -238,8 +237,8 @@ static void handle_status_command(char *line)
            keyboard.iq_current_raw, keyboard.iq_current_valid,
            keyboard.speed_loop_stall_current_raw, keyboard.fault_latched,
            keyboard.mode_failed);
-    printf("follow: state=%u enabled=%u coordination=%u delta=%umm cycle=%u\r\n",
-           (unsigned)follow.state, follow.follow_enabled, follow.coordination_enabled,
+    printf("follow: state=%u enabled=%u delta=%umm cycle=%u\r\n",
+           (unsigned)follow.state, follow.follow_enabled,
            (unsigned)follow.follow_height_delta_mm, (unsigned)follow.cycle_active);
     printf("gear: active=%u phase=%u status=%u target=%u\r\n",
            control.gear_sequence_active, control.gear_phase, (unsigned)control.gear_action.status,
@@ -260,7 +259,7 @@ static void handle_status_command(char *line)
 static const od2_console_command_t s_console_commands[] = {
     { "height", "move desk to height in mm", handle_height_command },
     { "desk", "desk stop or gear run|save", handle_desk_command },
-    { "keyboard", "position, stop, follow, follow-delta, coordination", handle_keyboard_command },
+    { "keyboard", "position, stop, follow, follow-delta", handle_keyboard_command },
     { "status", "show desk, keyboard, follow and resources", handle_status_command },
 };
 

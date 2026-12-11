@@ -11,7 +11,7 @@
 - 应用层小桌板组件统一命名为 `od2_keyboard`，不包含具体型号或 `motor` 标识。
 - 桌面、键盘和档位动作采用“受理回执 + 执行终态事件”，动作失败后仍允许 adapter 继续下发新的控制命令。
 - GPIO41 机械限位回零、225 mm 正常外伸上限、230 mm 外伸堵转上限。
-- GP2AP04VT TOF 支持 1～3 槽，当前配置 1 槽，并保留距离跟随和升降联动状态机。
+- GP2AP04VT TOF 支持 1～3 槽，当前配置 1 槽，并保留桌高变化随动状态机。
 - BLE 直连 Protobuf 与 BLE Mesh 共用 NimBLE Host，支持同时启动。
 - BLE OTA、NVS 四档参数持久化。
 - USB Serial/JTAG 文本调试终端。
@@ -49,11 +49,9 @@ keyboard <0..230>
 keyboard stop
 keyboard follow on
 keyboard follow off
-keyboard coordination on
-keyboard coordination off
 ```
 
-普通小桌板目标虽可输入到 230 mm，物理控制目标最高为 225 mm。230 mm 只由外伸堵转事件认定为结构极限。
+普通小桌板目标虽可输入到 230 mm，物理控制目标最高为 225 mm；用户显式输入 `keyboard 0` 才会执行物理回零。230 mm 只由外伸堵转事件认定为结构极限。
 
 每个应用、驱动、平台和协议模块均维护独立 `README.md`，记录职责、接口、资源、线程安全和验证要求。
 

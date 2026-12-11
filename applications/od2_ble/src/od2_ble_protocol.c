@@ -516,7 +516,6 @@ static void send_state(void)
         (void)cJSON_AddNumberToObject(root, distance_field, distance_mm);
         (void)cJSON_AddNumberToObject(root, error_field, error_code);
     }
-    (void)cJSON_AddBoolToObject(root, "keyboard_tray_lift_coordination", follow.coordination_enabled);
     (void)cJSON_AddBoolToObject(root, "keyboard_follow_origin_confirmed", keyboard.origin_valid);
     (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_CURRENT_MA, keyboard.current_ma);
     (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_IQ_CURRENT_RAW,
@@ -709,7 +708,6 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
         cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_height_delta_mm");
     const cJSON *follow_safe_distance =
         cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_safe_distance_mm");
-    const cJSON *coordination = cJSON_GetObjectItemCaseSensitive(root, "keyboard_tray_lift_coordination");
     const cJSON *desk_emergency = cJSON_GetObjectItemCaseSensitive(root, "desk_emergency_stop");
     const cJSON *desk_memory_run = cJSON_GetObjectItemCaseSensitive(root, "desk_memory_run");
     const cJSON *desk_memory_save = cJSON_GetObjectItemCaseSensitive(root, "desk_memory_save");
@@ -752,6 +750,7 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
             .request_id = request_id,
             .action_id = action_id[0] != '\0' ? action_id : NULL,
             .float_value = (float)keyboard_pos->valuedouble,
+            .bool_value = true,
         };
         result = submit_direct_command(&command);
     } else if (cJSON_IsNumber(keyboard_speed)) {
@@ -822,14 +821,6 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
             .bool_value = cJSON_IsBool(follow_enabled)
                               ? cJSON_IsTrue(follow_enabled)
                               : (cJSON_IsBool(follow_legacy) ? cJSON_IsTrue(follow_legacy) : true),
-        };
-        result = submit_direct_command(&command);
-    } else if (cJSON_IsBool(coordination)) {
-        const direct_command_request_t command = {
-            .type = OD2_CMD_LIFT_COORDINATION_SET,
-            .request_id = request_id,
-            .action_id = action_id[0] != '\0' ? action_id : NULL,
-            .bool_value = cJSON_IsTrue(coordination),
         };
         result = submit_direct_command(&command);
     } else if (cJSON_IsBool(desk_emergency) && cJSON_IsTrue(desk_emergency)) {

@@ -21,7 +21,6 @@ typedef enum od2_event_id {
 /** 多来源可写状态的统一变化位。 */
 typedef enum od2_state_change_flag {
     OD2_STATE_CHANGE_FOLLOW_ENABLED = 1U << 0,
-    OD2_STATE_CHANGE_LIFT_COORDINATION = 1U << 1,
     OD2_STATE_CHANGE_FOLLOW_SAFE_DISTANCE = 1U << 2,
     OD2_STATE_CHANGE_FOLLOW_HEIGHT_DELTA = 1U << 3,
     OD2_STATE_CHANGE_KEYBOARD_SPEED = 1U << 4,
@@ -57,7 +56,6 @@ typedef struct od2_component_fault_event {
 /** 跟随状态变化事件。 */
 typedef struct od2_follow_event {
     bool follow_enabled;
-    bool lift_coordination_enabled;
     od2_follow_state_t state;
 } od2_follow_event_t;
 

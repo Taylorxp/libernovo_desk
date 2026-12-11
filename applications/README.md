@@ -9,10 +9,10 @@
 - `od2_contracts`：跨模块命令、状态、错误码和事件载荷。
 - `od2_sys_notify`：适配 OA_RC 架构的静态消息池、组件队列、发布订阅、请求响应和定时事件。
 - `od2_supervisor`：记录组件初始化和故障状态。
-- `od2_control`：统一命令仲裁、档位联动、安全收回、随动调度和终端业务命令注册；在自身控制任务中消费事件队列。
+- `od2_control`：统一命令仲裁、档位双轴控制、随动调度和终端业务命令注册；在自身控制任务中消费事件队列。
 - `od2_desk_service`：JCB35N 桌面应用状态机。
 - `od2_keyboard`：键盘小桌板驱动注册、回零、定位和 225/230 mm 边界状态机。
-- `od2_follow_service`：TOF 距离跟随与升降联动状态机。
+- `od2_follow_service`：TOF 距离跟随状态机。
 - `od2_tof_service`：按实际配置数量采样 GP2AP04VT，当前为单路。
 - `od2_hand_controller`：六键手势和三数码管桌高显示。
 - `od2_ble`：BLE 直连、Mesh、OTA 和统一通知生命周期。
