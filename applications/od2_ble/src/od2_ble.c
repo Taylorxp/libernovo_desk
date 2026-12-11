@@ -8,9 +8,12 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "host/ble_att.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
@@ -43,6 +46,7 @@ enum {
     BLE_HOST_SYNC_TIMEOUT_MS = 5000U,
     BLE_FRAME_LIMIT = 509U,
     BLE_IDENTITY_LIMIT = 512U,
+    BLE_MTU_RETRY_MS = 500U,
 };
 
 _Static_assert(BLE_ADV_INSTANCE < CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES,
@@ -74,10 +78,63 @@ static uint16_t s_mtu;
 static bool s_response_subscribed;
 static bool s_advertising_configured;
 static bool s_mtu_exchange_requested;
+/* MTU 延迟重试由现有维护事件推进，不新增任务或队列。 */
+static uint32_t s_mtu_retry_due_ms;
+static bool s_mtu_retry_pending;
 static bool s_started;
 static char s_device_name[16];
 static uint8_t s_identity_buffer[BLE_IDENTITY_LIMIT];
 static uint8_t s_request_buffer[BLE_FRAME_LIMIT];
+/* Host 事件串行执行断线和存储删除，临界区仅保护跨任务阶段。 */
+static struct ble_npl_event s_unpair_event;
+static portMUX_TYPE s_unpair_lock = portMUX_INITIALIZER_UNLOCKED;
+static od2_ble_unpair_phase_t s_unpair_phase;
+static uint32_t s_unpair_generation;
+static bool s_unpair_success_pending;
+
+/* 查询阶段时不持有 Host 锁，避免协议任务与 GAP 回调交叉阻塞。 */
+od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *generation)
+{
+    portENTER_CRITICAL(&s_unpair_lock);
+    const od2_ble_unpair_phase_t phase = s_unpair_phase;
+    if (generation != NULL) {
+        *generation = s_unpair_generation;
+    }
+    portEXIT_CRITICAL(&s_unpair_lock);
+    return phase;
+}
+
+/* 只在短临界区修改阶段，底层 BLE 和 NVS 操作在区外执行。 */
+static void set_unpair_phase(od2_ble_unpair_phase_t phase)
+{
+    portENTER_CRITICAL(&s_unpair_lock);
+    s_unpair_phase = phase;
+    portEXIT_CRITICAL(&s_unpair_lock);
+}
+
+/* 用 NimBLE 连接通道实际 MTU 修正本地缓存，避免 GAP 更新事件丢失后永久停在 23。 */
+static uint16_t prv_sync_negotiated_mtu(uint16_t connection)
+{
+    uint16_t host_mtu = BLE_ATT_MTU_DFLT;
+    if (connection != BLE_HS_CONN_HANDLE_NONE) {
+        host_mtu = ble_att_mtu(connection);
+    }
+    if (host_mtu < BLE_ATT_MTU_DFLT) {
+        host_mtu = BLE_ATT_MTU_DFLT;
+    }
+    portENTER_CRITICAL(&s_unpair_lock);
+    const uint16_t cached_mtu = s_mtu;
+    if (host_mtu > s_mtu) {
+        s_mtu = host_mtu;
+    }
+    const uint16_t negotiated_mtu = s_mtu;
+    portEXIT_CRITICAL(&s_unpair_lock);
+    if (host_mtu > cached_mtu) {
+        ESP_LOGI(TAG, "BLE MTU synchronized conn=%u mtu=%u cached=%u", (unsigned)connection,
+                 (unsigned)negotiated_mtu, (unsigned)cached_mtu);
+    }
+    return negotiated_mtu;
+}
 
 /* 读取身份特征，协议编码失败时返回 ATT 错误。 */
 static int identity_access(uint16_t connection, uint16_t attribute,
@@ -106,7 +163,8 @@ static int request_access(uint16_t connection, uint16_t attribute, struct ble_ga
         context->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     }
-    if (s_mtu < DESK_BLE_ATT_MTU_MIN_BYTES) {
+    const uint16_t mtu = prv_sync_negotiated_mtu(connection);
+    if (mtu < DESK_BLE_ATT_MTU_MIN_BYTES) {
         return BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     const uint16_t length = OS_MBUF_PKTLEN(context->om);
@@ -206,28 +264,54 @@ static void prv_start_security(uint16_t connection)
              (unsigned)description.sec_state.encrypted);
 }
 
-/* MTU 交换失败时释放重试门禁，订阅完成后可再次发起。 */
+/* MTU 结果同步 Host 实际值；EALREADY 表示请求已发送，不能再次发起。 */
 static int prv_on_mtu_exchange(uint16_t connection, const struct ble_gatt_error *error, uint16_t mtu, void *argument)
 {
-    (void)mtu;
     (void)argument;
-    if (connection == s_connection && error != NULL && error->status != 0) {
-        s_mtu_exchange_requested = false;
-        ESP_LOGW(TAG, "BLE MTU exchange failed conn=%u status=%d", (unsigned)connection, error->status);
+    if (connection != s_connection) {
+        return 0;
     }
+    const int status = error != NULL ? error->status : 0;
+    s_mtu_exchange_requested = status == BLE_HS_EALREADY;
+    if (status == 0 && mtu >= DESK_BLE_ATT_MTU_MIN_BYTES) {
+        portENTER_CRITICAL(&s_unpair_lock);
+        s_mtu = mtu;
+        s_mtu_retry_pending = false;
+        portEXIT_CRITICAL(&s_unpair_lock);
+    } else if (status != BLE_HS_EALREADY) {
+        /* 交换失败只记录结果，交回订阅或后续维护路径重新尝试。 */
+        ESP_LOGW(TAG, "BLE MTU exchange failed without retry request conn=%u status=%d mtu=%u",
+                 (unsigned)connection, status, (unsigned)mtu);
+    }
+    ESP_LOGI(TAG, "BLE MTU exchange result conn=%u status=%d mtu=%u", (unsigned)connection, status,
+             (unsigned)mtu);
     return 0;
 }
 
-/* 主动请求协议要求的最小 MTU，失败时在订阅阶段再次尝试。 */
+/* 安全握手完成后再请求协议最小 MTU；已发送的请求不能重复发起。 */
 static void prv_request_mtu_exchange(uint16_t connection)
 {
-    if (s_mtu_exchange_requested || s_mtu >= DESK_BLE_ATT_MTU_MIN_BYTES) {
+    if (connection != s_connection || s_mtu_exchange_requested ||
+        prv_sync_negotiated_mtu(connection) >= DESK_BLE_ATT_MTU_MIN_BYTES) {
+        return;
+    }
+    struct ble_gap_conn_desc description = { 0 };
+    const int find_status = ble_gap_conn_find(connection, &description);
+    if (find_status != 0 || !description.sec_state.encrypted) {
+        ESP_LOGI(TAG, "BLE MTU exchange waiting encryption conn=%u status=%d encrypted=%u",
+                 (unsigned)connection, find_status, (unsigned)description.sec_state.encrypted);
         return;
     }
     const int status = ble_gattc_exchange_mtu(connection, prv_on_mtu_exchange, NULL);
-    s_mtu_exchange_requested = status == 0;
-    ESP_LOGI(TAG, "BLE MTU exchange requested conn=%u status=%d mtu=%u", (unsigned)connection, status,
-             (unsigned)s_mtu);
+    s_mtu_exchange_requested = status == 0 || status == BLE_HS_EALREADY;
+    portENTER_CRITICAL(&s_unpair_lock);
+    s_mtu_retry_pending = status != 0 && status != BLE_HS_EALREADY;
+    if (s_mtu_retry_pending) {
+        s_mtu_retry_due_ms = (uint32_t)(esp_timer_get_time() / 1000) + BLE_MTU_RETRY_MS;
+    }
+    portEXIT_CRITICAL(&s_unpair_lock);
+    ESP_LOGI(TAG, "BLE MTU exchange requested conn=%u status=%d mtu=%u", (unsigned)connection,
+             status, (unsigned)prv_sync_negotiated_mtu(connection));
 }
 
 /* 加密失败时清理失配 bond 并断开，让适配器用下一次连接重新配对。 */
@@ -246,6 +330,10 @@ static void prv_recover_security_failure(uint16_t connection)
 /* 配置单一可连接广播；Mesh 协议栈广播在同一 Host 内独立运行。 */
 static int start_advertising(void)
 {
+    // 清配对期间禁止新直连，Mesh 广播实例不受影响。
+    if (od2_ble_unpair_phase(NULL) != OD2_BLE_UNPAIR_IDLE) {
+        return 0;
+    }
     if (ble_gap_ext_adv_active(BLE_ADV_INSTANCE)) {
         return 0;
     }
@@ -285,6 +373,216 @@ static int start_advertising(void)
     return result;
 }
 
+/* 逐条删除电脑记录，同时保留本机 IRK、Mesh 和其他业务 NVS 数据。 */
+static int clear_computer_bonds(void)
+{
+    union ble_store_key key = { 0 };
+    union ble_store_value value = { 0 };
+    key.sec.peer_addr = *BLE_ADDR_ANY;
+    int status = ble_store_read(BLE_STORE_OBJ_TYPE_OUR_SEC, &key, &value);
+    while (status == 0) {
+        status = ble_store_util_delete_peer(&value.sec.peer_addr);
+        if (status != 0) {
+            return status;
+        }
+        status = ble_store_read(BLE_STORE_OBJ_TYPE_OUR_SEC, &key, &value);
+    }
+    if (status != BLE_HS_ENOENT) {
+        return status;
+    }
+    // 清除无对应本地安全记录的残留订阅、远端安全和地址缓存。
+    const int types[] = { BLE_STORE_OBJ_TYPE_PEER_SEC, BLE_STORE_OBJ_TYPE_CCCD,
+                          BLE_STORE_OBJ_TYPE_CSFC, BLE_STORE_OBJ_TYPE_PEER_ADDR };
+    for (size_t index = 0U; index < sizeof(types) / sizeof(types[0]); ++index) {
+        status = ble_store_util_delete_all(types[index], &key);
+        if (status != 0) {
+            return status;
+        }
+    }
+    return 0;
+}
+
+/* 只在 NimBLE Host 事件线程执行；断线回调完成后再删除，防止旧连接重新存入密钥。 */
+static void unpair_host_event(struct ble_npl_event *event)
+{
+    (void)event;
+    portENTER_CRITICAL(&s_unpair_lock);
+    const bool started = s_started;
+    portEXIT_CRITICAL(&s_unpair_lock);
+    if (!started) {
+        return;
+    }
+    ESP_LOGD(TAG, "Resources heap=%u min_heap=%u stack_hwm=%u",
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    const od2_ble_unpair_phase_t phase = od2_ble_unpair_phase(NULL);
+    /* 只有维护准备阶段补发 MTU，避免等待 ACK 时重复发起协商。 */
+    if (phase == OD2_BLE_UNPAIR_IDLE || phase == OD2_BLE_UNPAIR_PREPARING || phase == OD2_BLE_UNPAIR_CLEARING) {
+        if (s_connection != BLE_HS_CONN_HANDLE_NONE && s_mtu < DESK_BLE_ATT_MTU_MIN_BYTES) {
+            prv_request_mtu_exchange(s_connection);
+        }
+    }
+    if (phase == OD2_BLE_UNPAIR_IDLE) {
+        /* ACK 超时取消后恢复已停止的广播，确保用户能重新触发。 */
+        (void)start_advertising();
+        return;
+    }
+    if (!ble_hs_synced()) {
+        ESP_LOGW(TAG, "BLE unpair waiting for host sync phase=%u", (unsigned)phase);
+        return;
+    }
+    if (phase == OD2_BLE_UNPAIR_PREPARING) {
+        const int status = ble_gap_ext_adv_active(BLE_ADV_INSTANCE) ?
+            ble_gap_ext_adv_stop(BLE_ADV_INSTANCE) : 0;
+        ESP_LOGI(TAG, "BLE unpair prepared advertising_status=%d", status);
+        if (status == 0) {
+            set_unpair_phase(OD2_BLE_UNPAIR_READY);
+        }
+        return;
+    }
+    if (phase != OD2_BLE_UNPAIR_CLEARING) {
+        return;
+    }
+    if (s_connection != BLE_HS_CONN_HANDLE_NONE) {
+        const int status = ble_gap_terminate(s_connection, BLE_ERR_REM_USER_CONN_TERM);
+        ESP_LOGI(TAG, "BLE unpair disconnect status=%d", status);
+        return;
+    }
+    const int status = clear_computer_bonds();
+    ESP_LOGI(TAG, "BLE unpair local clear status=%d", status);
+    if (status == 0) {
+        set_unpair_phase(OD2_BLE_UNPAIR_IDLE);
+        /* 广播恢复失败仍保留成功提示，删除结果已经确定。 */
+        (void)start_advertising();
+        /* 数码管只以本机密钥删除成功作为成功提示。 */
+        portENTER_CRITICAL(&s_unpair_lock);
+        s_unpair_success_pending = true;
+        portEXIT_CRITICAL(&s_unpair_lock);
+    }
+}
+
+/* 手控器仅排队请求，已有请求合并；Host 未启动时明确拒绝。 */
+esp_err_t od2_ble_request_unpair(void)
+{
+    portENTER_CRITICAL(&s_unpair_lock);
+    const bool started = s_started;
+    if (started && s_unpair_phase == OD2_BLE_UNPAIR_IDLE) {
+        ++s_unpair_generation;
+        s_unpair_phase = OD2_BLE_UNPAIR_PREPARING;
+    }
+    portEXIT_CRITICAL(&s_unpair_lock);
+    if (!started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* 仅协议任务向 Host 入队，避免两个线程同时操作同一 NPL 事件的 queued 标志。 */
+    ESP_LOGI(TAG, "BLE unpair request queued phase=%u", (unsigned)od2_ble_unpair_phase(NULL));
+    return ESP_OK;
+}
+
+/* 单次通知入队成功后才等待 ACK；发送失败由协议任务取消。 */
+/* 协议任务仅投递 Host 事件，准备广播、断线和删除均由 Host 串行执行。 */
+void od2_ble_unpair_kick(uint32_t generation)
+{
+    bool pending = false;
+    portENTER_CRITICAL(&s_unpair_lock);
+    pending = s_started && generation == s_unpair_generation && s_unpair_phase != OD2_BLE_UNPAIR_IDLE;
+    portEXIT_CRITICAL(&s_unpair_lock);
+    if (pending) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
+}
+void od2_ble_unpair_notification_sent(uint32_t generation)
+{
+    portENTER_CRITICAL(&s_unpair_lock);
+    if (generation == s_unpair_generation && s_unpair_phase == OD2_BLE_UNPAIR_READY) {
+        s_unpair_phase = OD2_BLE_UNPAIR_WAITING_ACK;
+    }
+    portEXIT_CRITICAL(&s_unpair_lock);
+    ESP_LOGI(TAG, "BLE unpair waiting adapter ack generation=%lu", (unsigned long)generation);
+}
+
+/* 发送前 MTU 不足时保留本轮维护状态，达到可发送阈值后由协议任务继续。 */
+void od2_ble_unpair_defer(uint32_t generation)
+{
+    bool pending = false;
+    portENTER_CRITICAL(&s_unpair_lock);
+    if (generation == s_unpair_generation && s_unpair_phase != OD2_BLE_UNPAIR_IDLE) {
+        pending = true;
+    }
+    portEXIT_CRITICAL(&s_unpair_lock);
+    ESP_LOGW(TAG, "BLE unpair deferred for MTU generation=%lu pending=%u", (unsigned long)generation,
+             (unsigned)pending);
+}
+
+/* ACK 必须匹配当前代次；确认后才允许断线删除本机密钥。 */
+void od2_ble_unpair_acknowledge(uint32_t generation)
+{
+    bool pending = false;
+    portENTER_CRITICAL(&s_unpair_lock);
+    if (generation == s_unpair_generation && s_unpair_phase == OD2_BLE_UNPAIR_WAITING_ACK) {
+        s_unpair_phase = OD2_BLE_UNPAIR_CLEARING;
+        pending = s_started;
+    }
+    portEXIT_CRITICAL(&s_unpair_lock);
+    ESP_LOGI(TAG, "BLE unpair adapter ack generation=%lu pending=%u", (unsigned long)generation,
+             (unsigned)pending);
+    if (pending) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
+    }
+}
+
+/* 通知失败或 ACK 超时恢复广播；两端密钥均保持，等待下一次用户触发。 */
+void od2_ble_unpair_cancel(uint32_t generation)
+{
+    bool restore = false;
+    portENTER_CRITICAL(&s_unpair_lock);
+    if (generation == s_unpair_generation && s_unpair_phase != OD2_BLE_UNPAIR_IDLE) {
+        s_unpair_phase = OD2_BLE_UNPAIR_IDLE;
+        restore = s_started;
+    }
+    portEXIT_CRITICAL(&s_unpair_lock);
+    ESP_LOGW(TAG, "BLE unpair cancelled generation=%lu restore=%u", (unsigned long)generation, (unsigned)restore);
+    if (restore) {
+        /* 恢复广播必须回到 Host 事件线程执行。 */
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
+    }
+}
+/* 手控器仅在本机电脑密钥删除成功并恢复广播后消费一次显示提示。 */
+uint32_t od2_ble_take_unpair_success(void)
+{
+    bool pending = false;
+    portENTER_CRITICAL(&s_unpair_lock);
+    pending = s_unpair_success_pending;
+    s_unpair_success_pending = false;
+    portEXIT_CRITICAL(&s_unpair_lock);
+    return pending ? 1U : 0U;
+}
+/* 仅协议任务调用，复用 Host 事件以获得该任务自身的栈高水位。 */
+/* 资源统计复用同一 Host 事件，不启动额外重试任务。 */
+void od2_ble_log_host_resources(void)
+{
+    portENTER_CRITICAL(&s_unpair_lock);
+    const bool started = s_started;
+    portEXIT_CRITICAL(&s_unpair_lock);
+    if (started) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
+    }
+}
+
+/* 协议任务按截止时间投递既有 Host 事件，执行 MTU 交换重试。 */
+void od2_ble_mtu_poll(uint32_t now_ms)
+{
+    bool post = false;
+    portENTER_CRITICAL(&s_unpair_lock);
+    if (s_started && s_mtu_retry_pending && (int32_t)(now_ms - s_mtu_retry_due_ms) >= 0) {
+        s_mtu_retry_pending = false;
+        post = true;
+    }
+    portEXIT_CRITICAL(&s_unpair_lock);
+    if (post) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
+    }
+}
+
 /** @brief 清除与当前连接冲突的旧 bond，并决定是否继续新的配对流程。 */
 static int handle_repeat_pairing(const struct ble_gap_repeat_pairing *pairing)
 {
@@ -322,9 +620,18 @@ static int gap_event(struct ble_gap_event *event, void *argument)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             s_connection = event->connect.conn_handle;
+            // 停广播前已经在途的新连接不进入配对，等待本轮解绑完成。
+            if (od2_ble_unpair_phase(NULL) != OD2_BLE_UNPAIR_IDLE) {
+                const int status = ble_gap_terminate(s_connection, BLE_ERR_REM_USER_CONN_TERM);
+                ESP_LOGI(TAG, "BLE unpair rejected incoming connection status=%d", status);
+                break;
+            }
             s_mtu = BLE_ATT_MTU_DFLT;
             s_response_subscribed = false;
             s_mtu_exchange_requested = false;
+            portENTER_CRITICAL(&s_unpair_lock);
+            s_mtu_retry_pending = false;
+            portEXIT_CRITICAL(&s_unpair_lock);
             struct ble_gap_conn_desc description = { 0 };
             if (ble_gap_conn_find(s_connection, &description) == 0) {
                 prv_log_connection_state("BLE connected", &description, 0);
@@ -343,24 +650,48 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             s_mtu = BLE_ATT_MTU_DFLT;
             s_response_subscribed = false;
             s_mtu_exchange_requested = false;
+            portENTER_CRITICAL(&s_unpair_lock);
+            s_mtu_retry_pending = false;
+            portEXIT_CRITICAL(&s_unpair_lock);
         }
-        if (ble_hs_synced()) {
+        const od2_ble_unpair_phase_t unpair_phase = od2_ble_unpair_phase(NULL);
+        if (unpair_phase == OD2_BLE_UNPAIR_PREPARING || unpair_phase == OD2_BLE_UNPAIR_READY ||
+            unpair_phase == OD2_BLE_UNPAIR_WAITING_ACK) {
+            ESP_LOGW(TAG, "BLE unpair connection lost before ACK phase=%u reason=%d", (unsigned)unpair_phase,
+                     event->disconnect.reason);
+            od2_ble_unpair_cancel(od2_ble_unpair_phase(NULL));
+        }
+        if (ble_hs_synced() && unpair_phase != OD2_BLE_UNPAIR_CLEARING) {
             (void)start_advertising();
+        }
+        // 删除必须晚于断线后的协议栈存储收尾，由协议任务重试时投递 Host 事件。
+        if (unpair_phase == OD2_BLE_UNPAIR_CLEARING) {
+            /* 断线回调结束后立即调度删除，避免等待下一轮维护事件。 */
+            ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
+            ESP_LOGI(TAG, "BLE unpair cleanup scheduled after disconnect reason=%d", event->disconnect.reason);
         }
         break;
     case BLE_GAP_EVENT_REPEAT_PAIRING:
         return handle_repeat_pairing(&event->repeat_pairing);
     case BLE_GAP_EVENT_MTU:
         if (event->mtu.conn_handle == s_connection) {
-            s_mtu = event->mtu.value;
+            portENTER_CRITICAL(&s_unpair_lock);
+            if (event->mtu.value > s_mtu) {
+                s_mtu = event->mtu.value;
+            }
             s_mtu_exchange_requested = false;
-            ESP_LOGI(TAG, "BLE MTU updated conn=%u mtu=%u", (unsigned)s_connection, (unsigned)s_mtu);
+            s_mtu_retry_pending = false;
+            const uint16_t mtu = s_mtu;
+            portEXIT_CRITICAL(&s_unpair_lock);
+            ESP_LOGI(TAG, "BLE MTU updated conn=%u mtu=%u", (unsigned)s_connection, (unsigned)mtu);
         }
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (event->enc_change.conn_handle == s_connection) {
             if (event->enc_change.status == 0) {
                 ESP_LOGI(TAG, "BLE encryption established conn=%u", (unsigned)s_connection);
+                /* 加密完成后再发 MTU 请求，避免安全流程占用导致 EALREADY。 */
+                prv_request_mtu_exchange(event->enc_change.conn_handle);
             } else {
                 prv_recover_security_failure(event->enc_change.conn_handle);
             }
@@ -370,8 +701,9 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         if (event->subscribe.conn_handle == s_connection &&
             event->subscribe.attr_handle == s_response_handle) {
             s_response_subscribed = event->subscribe.cur_notify;
+            const uint16_t mtu = prv_sync_negotiated_mtu(s_connection);
             ESP_LOGI(TAG, "BLE response subscription conn=%u enabled=%u mtu=%u",
-                     (unsigned)s_connection, (unsigned)s_response_subscribed, (unsigned)s_mtu);
+                     (unsigned)s_connection, (unsigned)s_response_subscribed, (unsigned)mtu);
             if (s_response_subscribed) {
                 prv_request_mtu_exchange(s_connection);
             }
@@ -398,6 +730,9 @@ static void host_reset(int reason)
     s_mtu = BLE_ATT_MTU_DFLT;
     s_response_subscribed = false;
     s_mtu_exchange_requested = false;
+    portENTER_CRITICAL(&s_unpair_lock);
+    s_mtu_retry_pending = false;
+    portEXIT_CRITICAL(&s_unpair_lock);
     ESP_LOGW(TAG, "NimBLE Host reset reason=%d", reason);
 }
 
@@ -410,9 +745,9 @@ static void host_task(void *argument)
 
 esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length)
 {
+    const uint16_t mtu = prv_sync_negotiated_mtu(s_connection);
     if (bytes == NULL || length == 0U || s_connection == BLE_HS_CONN_HANDLE_NONE ||
-        !s_response_subscribed || s_mtu < DESK_BLE_ATT_MTU_MIN_BYTES ||
-        length > (size_t)(s_mtu - 3U)) {
+        !s_response_subscribed || mtu < DESK_BLE_ATT_MTU_MIN_BYTES || length > (size_t)(mtu - 3U)) {
         return ESP_ERR_INVALID_STATE;
     }
     struct os_mbuf *packet = ble_hs_mbuf_from_flat(bytes, (uint16_t)length);
@@ -423,13 +758,14 @@ esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length)
 
 uint16_t od2_ble_negotiated_mtu(void)
 {
-    return s_mtu;
+    return prv_sync_negotiated_mtu(s_connection);
 }
 
 bool od2_ble_can_notify(void)
 {
+    const uint16_t mtu = prv_sync_negotiated_mtu(s_connection);
     return s_connection != BLE_HS_CONN_HANDLE_NONE && s_response_subscribed &&
-           s_mtu >= DESK_BLE_ATT_MTU_MIN_BYTES;
+           mtu >= DESK_BLE_ATT_MTU_MIN_BYTES;
 }
 
 const char *od2_ble_device_name(void)
@@ -442,6 +778,10 @@ esp_err_t od2_ble_start(void)
     if (s_started) {
         return ESP_OK;
     }
+    // 重启不继承上次维护阶段，NPL 事件必须在 nimble_port_init 后才可初始化。
+    set_unpair_phase(OD2_BLE_UNPAIR_IDLE);
+    /* 重启后不继承旧成功提示，必须由新会话重新完成删除。 */
+    s_unpair_success_pending = false;
     uint8_t mac[6];
     if (esp_read_mac(mac, ESP_MAC_BT) != ESP_OK) {
         return ESP_FAIL;
@@ -475,6 +815,8 @@ esp_err_t od2_ble_start(void)
         return ESP_FAIL;
     }
     ble_store_config_init();
+    ble_npl_event_init(&s_unpair_event, unpair_host_event, NULL);
+    ESP_LOGD(TAG, "BLE unpair state initialized event_bytes=%u", (unsigned)sizeof(s_unpair_event));
 #if CONFIG_APP_ENABLE_BLE_MESH && CONFIG_BLE_MESH_USE_BLE_50
     bt_mesh_gatts_svcs_add();
     ESP_LOGI(TAG, "BLE Mesh GATT services registered before host start");
@@ -483,6 +825,7 @@ esp_err_t od2_ble_start(void)
     if (xSemaphoreTake(s_sync_signal, pdMS_TO_TICKS(BLE_HOST_SYNC_TIMEOUT_MS)) != pdTRUE) {
         od2_ble_protocol_stop();
         (void)nimble_port_stop();
+        ble_npl_event_deinit(&s_unpair_event);
         nimble_port_deinit();
         return ESP_ERR_TIMEOUT;
     }
@@ -500,10 +843,16 @@ esp_err_t od2_ble_start(void)
         od2_ble_mesh_stop();
 #endif
         od2_ble_protocol_stop();
+        // 先等 Host 退出，再释放新增的 NPL 事件；失败回滚与正常停止保持对称。
+        (void)nimble_port_stop();
+        ble_npl_event_deinit(&s_unpair_event);
+        ESP_LOGW(TAG, "BLE unpair event released after advertising failure status=%d", ESP_FAIL);
         nimble_port_deinit();
         return ESP_FAIL;
     }
+    portENTER_CRITICAL(&s_unpair_lock);
     s_started = true;
+    portEXIT_CRITICAL(&s_unpair_lock);
 #if CONFIG_APP_ENABLE_BLE_MESH
     ESP_LOGI(TAG, "BLE started name=%s direct+mesh", s_device_name);
 #else
@@ -517,18 +866,29 @@ void od2_ble_stop(void)
     if (!s_started) {
         return;
     }
+    // 先拒绝新手势，Host 停止后再复位维护状态。
+    portENTER_CRITICAL(&s_unpair_lock);
     s_started = false;
-    s_connection = BLE_HS_CONN_HANDLE_NONE;
-    s_mtu = BLE_ATT_MTU_DFLT;
-    s_response_subscribed = false;
-    s_advertising_configured = false;
-    s_mtu_exchange_requested = false;
+    portEXIT_CRITICAL(&s_unpair_lock);
 #if CONFIG_APP_ENABLE_BLE_MESH
     od2_ble_mesh_stop();
 #endif
     od2_ble_protocol_stop();
     (void)nimble_port_stop();
+    s_connection = BLE_HS_CONN_HANDLE_NONE;
+    s_mtu = BLE_ATT_MTU_DFLT;
+    s_response_subscribed = false;
+    s_advertising_configured = false;
+    s_mtu_exchange_requested = false;
+    portENTER_CRITICAL(&s_unpair_lock);
+    s_mtu_retry_pending = false;
+    portEXIT_CRITICAL(&s_unpair_lock);
+    ble_npl_event_deinit(&s_unpair_event);
     nimble_port_deinit();
+    set_unpair_phase(OD2_BLE_UNPAIR_IDLE);
+    /* 停止后清除成功提示，重新启动必须由新会话重新完成删除。 */
+    s_unpair_success_pending = false;
+    ESP_LOGD(TAG, "BLE unpair state stopped phase=%u", (unsigned)od2_ble_unpair_phase(NULL));
 }
 
 esp_err_t od2_ble_mesh_reset(void)

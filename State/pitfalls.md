@@ -1,3 +1,27 @@
+## MTU 事件丢失导致清配对通知始终发送失败（2026-12-11，已修改待实机验证）
+
+- 现象：SW5 长按后日志出现 `BLE unpair request queued phase=1`、`BLE unpair prepared`，但约 20 ms 后立即 `BLE unpair cancelled`；设备无 `bLE`，Windows 配对记录仍在。
+- 原因：adapter 已报告 MTU=512，固件缓存却因未收到 GAP MTU 更新事件一直保持 23。协议层因此拒绝分片发送，`tick_unpair()` 把发送失败当作最终失败并取消。
+- 解决：从 NimBLE 已建立连接读取实际 ATT MTU，并在 GATT 写入、通知、订阅和协议侧查询时同步；MTU 低于 160 时保留清配对维护状态等待，达到后重新尝试一次发送。ACK 2 s 超时、发送错误和 ACK 前断线仍取消并恢复广播。
+- 证据：SaveWindows2026_12_11_17-49-03.TXT 三次清配对均出现 `BLE MTU cannot carry fragment mtu=23`；全文无 `BLE MTU updated`。adapter 同期 MTU=512，且无任何 `BLE_UNPAIR_REQUEST` 或 ACK 日志。
+- 状态：源码和状态文档已修改；尚未编译、烧录和实机验证。
+- 遗留风险：若 NimBLE 对端始终未完成 MTU 交换，清配对会保持等待而不是删除密钥。需要下一次实机确认 `BLE MTU synchronized mtu>=160`、通知、ACK、断线和本机删除链路都出现。
+## 安全握手期间并发请求 MTU 导致连接停在 23（2026-12-11，已修复待实机验证）
+
+- 现象：设备日志显示安全请求成功后立即请求 MTU 并返回 `status=2`；约 1 s 后加密完成，MTU 仍为 23。协议要求 160，长按通知在发送前被取消。
+- 原因：连接回调在启动安全握手后立即调用 `ble_gattc_exchange_mtu()`，NimBLE 返回 `BLE_HS_EALREADY`；`ENC_CHANGE` 成功后未补发，订阅回调第二次尝试仍被占用。
+- 解决：MTU 请求先读取连接描述符，仅在已加密时发起；安全握手成功后立即补发。`BLE_HS_EALREADY` 不触发重试，交换失败只记录英文日志，交回订阅或后续维护路径重新尝试。连接、断线、Host reset 和停止均清空重试状态。
+- 证据：SaveWindows2026_12_11_17-18-01.TXT 第 1166-1191 行两次 MTU 请求均为 status=2，之后无 MTU 更新日志。SaveWindows2026_12_11_17-49-03.TXT 的首次清配对还出现 `BLE MTU cannot carry fragment mtu=23`。
+- 状态：源码已修改；2026-12-11 构建曾因交换回调残留调用未定义的 `prv_schedule_mtu_retry()` 失败，现已按方案 B 删除调用并补英文日志。尚未重新编译、烧录。待实机确认 MTU 达到 160 以上、通知与 ACK 成功、删除成功后 `bLE` 才闪烁。
+
+## 固件未确认 adapter 收件即删除本端密钥（2026-12-11，ACK 收口已修改待验证）
+
+- 现象：adapter 未收到通知时，固件仍可能在三次发送后删除本端密钥；adapter 继续自动回连，旧配对和 GATT 服务发现失败形成断连循环。数码管还会在触发瞬间误报成功。
+- 原因：旧实现按发送次数而不是 adapter 确认推进，且显示在手势触发时启动；维护期拒绝所有入站 GATT 写入，会连同 ACK 一起拒绝。
+- 解决：单次通知、匹配 `event_request_id` 的 Response ACK、2 s 超时；WAITING_ACK 仅放行入站帧。ACK 匹配才断线删本机密钥，删除成功才置显示提示。adapter 先 ACK 成功再执行系统解绑，ACK 失败不删电脑配对；平台失败保留 acknowledged 只重试平台操作。
+- 证据：adapter 日志已观测首次 `Windows BLE unpair result status=0`；后续设备端删除没有新 `BLE_UNPAIR_REQUEST`，证明通知失败会留下自动回连。adapter host 回归现验证 1 次通知、1 次 ACK、请求号匹配。
+- 状态：源码和文档已修改；adapter host 测试通过，主目标因旧进程占用未完成链接。固件 `ninja -C build` 增量构建成功，APP 分区剩余 84%；未烧录和实机验证。遗留：通知/ACK 丢包时需用户重新长按；macOS 仍需手动忽略系统设备。
+
 ## 人体附近随动停走过密与 TOF 取数延迟（2026-12-11，已修改待用户验证）
 
 - 现象：随动接近人体时结束和恢复节奏慢；日志单轮 175 次目标下发、16 次方向变化，14 次中途停车后再启动。

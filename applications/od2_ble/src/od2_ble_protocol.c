@@ -14,6 +14,7 @@
 #include "desk_ble_legacy.h"
 #include "desk_ble_message.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_random.h"
@@ -45,6 +46,9 @@ enum {
     BLE_PROTOCOL_STACK_BYTES = 8192U,
     BLE_PROTOCOL_PRIORITY = 5U,
     BLE_STATE_PERIOD_MS = 500U,
+    /* Host 维护和删除失败按一秒节流重试。 */
+    BLE_UNPAIR_RETRY_MS = 1000U,
+    BLE_UNPAIR_ACK_TIMEOUT_MS = 2000U,
 };
 
 typedef struct direct_frame_item {
@@ -109,6 +113,10 @@ static StaticSemaphore_t s_send_lock_storage;
 static SemaphoreHandle_t s_send_lock;
 static char s_device_id[65];
 static char s_boot_id[17];
+/* 通知和 ACK 状态只由协议任务使用，不扩充已有任务栈。 */
+static uint32_t s_unpair_due_ms;
+static uint32_t s_unpair_generation;
+static char s_unpair_request_id[48];
 
 /* 生成线程安全的 BLE 消息序号。 */
 static uint64_t next_message_id(void)
@@ -295,6 +303,77 @@ static bool take_request(uint32_t hash, char request_id[65])
     return found;
 }
 
+/* 解绑通知复用统一编码与分片发送路径。 */
+static esp_err_t send_message(const desk_ble_message_t *message);
+
+/* 单次发送解绑通知并等待 adapter 匹配 ACK。 */
+static void tick_unpair(uint32_t now_ms)
+{
+    uint32_t generation = 0U;
+    const od2_ble_unpair_phase_t phase = od2_ble_unpair_phase(&generation);
+    if (phase == OD2_BLE_UNPAIR_IDLE) {
+        s_unpair_request_id[0] = '\0';
+        return;
+    }
+    if (generation != s_unpair_generation) {
+        s_unpair_generation = generation;
+        s_unpair_due_ms = now_ms;
+        s_unpair_request_id[0] = '\0';
+        // 新代次中止旧 OTA，释放句柄与哈希上下文。
+        if (od2_ble_ota_active()) {
+            od2_ble_ota_reset();
+        }
+    }
+    if (phase == OD2_BLE_UNPAIR_PREPARING && (int32_t)(now_ms - s_unpair_due_ms) >= 0) {
+        od2_ble_unpair_kick(generation);
+        s_unpair_due_ms = now_ms + BLE_UNPAIR_RETRY_MS;
+        return;
+    }
+    if (phase == OD2_BLE_UNPAIR_READY) {
+        if (s_unpair_request_id[0] != '\0') {
+            return;
+        }
+        if (od2_ble_negotiated_mtu() < DESK_BLE_ATT_MTU_MIN_BYTES) {
+            if ((int32_t)(now_ms - s_unpair_due_ms) >= 0) {
+                od2_ble_unpair_defer(generation);
+                s_unpair_due_ms = now_ms + BLE_UNPAIR_RETRY_MS;
+            }
+            return;
+        }
+        (void)snprintf(s_unpair_request_id, sizeof(s_unpair_request_id), "unpair-%lu-%llu",
+                       (unsigned long)generation, (unsigned long long)next_message_id());
+        const desk_ble_message_t message = {
+            .kind = DESK_BLE_MESSAGE_EVENT,
+            .message_id = next_message_id(),
+            .sent_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
+            .event_code = { (const uint8_t *)"BLE_UNPAIR_REQUEST", sizeof("BLE_UNPAIR_REQUEST") - 1U },
+            .event_request_id = { (const uint8_t *)s_unpair_request_id, strlen(s_unpair_request_id) },
+        };
+        if (send_message(&message) != ESP_OK) {
+            od2_ble_unpair_cancel(generation);
+        } else {
+            od2_ble_unpair_notification_sent(generation);
+            s_unpair_due_ms = now_ms + BLE_UNPAIR_ACK_TIMEOUT_MS;
+        }
+        return;
+    }
+    if (phase == OD2_BLE_UNPAIR_WAITING_ACK && (int32_t)(now_ms - s_unpair_due_ms) >= 0) {
+        od2_ble_unpair_cancel(generation);
+    }
+}
+
+/* 只接受相同未过期的成功 Response ACK。 */
+static void process_unpair_ack(const desk_ble_message_t *message)
+{
+    uint32_t generation = 0U;
+    if (message == NULL || od2_ble_unpair_phase(&generation) != OD2_BLE_UNPAIR_WAITING_ACK ||
+        s_unpair_request_id[0] == '\0' || message->result != 1U ||
+        message->request_id.size != strlen(s_unpair_request_id) ||
+        memcmp(message->request_id.data, s_unpair_request_id, message->request_id.size) != 0) {
+        return;
+    }
+    od2_ble_unpair_acknowledge(generation);
+}
 /* 编码并发送一条 DeskMessage。 */
 static esp_err_t send_message(const desk_ble_message_t *message)
 {
@@ -1014,6 +1093,12 @@ static void process_frame(const direct_frame_item_t *item)
         desk_ble_reassembly_reset(&s_reassembly);
         return;
     }
+    const od2_ble_unpair_phase_t unpair_phase = od2_ble_unpair_phase(NULL);
+    if (unpair_phase != OD2_BLE_UNPAIR_IDLE) {
+        if (message.kind == DESK_BLE_MESSAGE_RESPONSE) process_unpair_ack(&message);
+        desk_ble_reassembly_reset(&s_reassembly);
+        return;
+    }
     if (message.kind == DESK_BLE_MESSAGE_GET_STATE) {
         char request_id[65] = { 0 };
         const size_t size = message.request_id.size < sizeof(request_id) - 1U ? message.request_id.size
@@ -1055,16 +1140,28 @@ static void protocol_task(void *context)
 {
     (void)context;
     uint32_t last_state_ms = 0U;
+    uint32_t resource_logged_ms = 0U;
     while (s_started) {
         if (xQueueReceive(s_rx_queue, &s_task_frame, pdMS_TO_TICKS(20U)) == pdPASS) {
             process_frame(&s_task_frame);
         }
         (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_BLE, 0U);
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+        tick_unpair(now_ms);
+        /* MTU 重试复用既有协议循环与 Host 事件，不增加任务栈。 */
+        od2_ble_mtu_poll(now_ms);
         od2_ble_mesh_tick(now_ms);
         if (od2_ble_can_notify() && now_ms - last_state_ms >= BLE_STATE_PERIOD_MS) {
             last_state_ms = now_ms;
             send_state();
+        }
+        if (now_ms - resource_logged_ms >= 30000U) {
+            resource_logged_ms = now_ms;
+            od2_ble_log_host_resources();
+            ESP_LOGD(TAG, "Resources heap=%u min_heap=%u stack_hwm=%u",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
         }
     }
     vTaskSuspend(NULL);
@@ -1113,6 +1210,10 @@ esp_err_t od2_ble_protocol_start(void)
     if (s_started) {
         return ESP_OK;
     }
+    // 不继承上一次启动的解绑请求号或维护阶段。
+    s_unpair_request_id[0] = '\0';
+    s_unpair_due_ms = 0U;
+    s_unpair_generation = 0U;
     s_rx_queue = xQueueCreateStatic(BLE_RX_QUEUE_LENGTH, sizeof(direct_frame_item_t), s_rx_queue_storage,
                                     &s_rx_queue_control);
     if (s_rx_queue == NULL) {
@@ -1244,6 +1345,11 @@ esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
 {
     if (!s_started || frame == NULL || length == 0U || length > BLE_FRAME_LIMIT) {
         return ESP_ERR_INVALID_ARG;
+    }
+    /* 维护期间只放行 WAITING_ACK，ACK 由协议任务匹配，旧控制仍丢弃。 */
+    const od2_ble_unpair_phase_t phase = od2_ble_unpair_phase(NULL);
+    if (phase != OD2_BLE_UNPAIR_IDLE && phase != OD2_BLE_UNPAIR_WAITING_ACK) {
+        return ESP_ERR_INVALID_STATE;
     }
     /* NimBLE Host 串行调用 GATT 回调，固定暂存不会跨请求并发。 */
     s_submit_frame.length = length;
