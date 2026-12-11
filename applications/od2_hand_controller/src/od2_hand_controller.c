@@ -8,10 +8,12 @@
 #include <string.h>
 
 #include "app_log.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "od2_control.h"
+#include "od2_ble.h"
 #include "od2_contracts.h"
 #include "od2_desk_service.h"
 #include "od2_events.h"
@@ -32,6 +34,9 @@ enum {
     // 合并 origin/main：RST 显示与随动状态显示常量保留，同时保留新键位的童锁组合掩码。
     HAND_RESET_HOLD_MS = 5000U,
     HAND_FOLLOW_STATUS_DISPLAY_MS = 2000U,
+    HAND_UNPAIR_HOLD_MS = 2000U,
+    HAND_UNPAIR_FLASH_MS = 200U,
+    HAND_UNPAIR_FLASH_PHASES = 6U,
     HAND_DESK_BOTTOM_HEIGHT_MM = 635,
     // GN1650 只能上报同 SEG 的 KI1+KI2 组合码，业务映射为升键 SW1 与降键 SW3。
     HAND_CHILD_LOCK_CHORD_MASK = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3,
@@ -64,6 +69,14 @@ static bool s_reset_reported_for_press;
 static uint32_t s_follow_display_until_ms;
 static bool s_follow_display_valid;
 static bool s_follow_toggle_armed;
+/* SW5 手势只由手控器任务推进，不在按键路径执行 BLE 编码或 NVS 操作。 */
+static struct {
+    uint32_t pressed_ms;
+    uint32_t flash_started_ms;
+    bool armed;
+    bool handled;
+    bool flashing;
+} s_unpair_gesture;
 static char s_last_display_text[4] = { ' ', ' ', ' ', '\0' };
 static uint8_t s_last_decimal_point_mask;
 
@@ -185,9 +198,18 @@ static void update_reset_display_state(const od2_desk_snapshot_t *desk, uint32_t
     }
 }
 
-/* 三数码管优先显示 RST、档位保存反馈和随动状态，否则显示变精度桌高。 */
+/* 清配对提示优先显示，结束后继续原有桌高及短时状态显示。 */
 static void update_display(uint32_t now_ms)
 {
+    if (s_unpair_gesture.flashing) {
+        const uint32_t phase = (now_ms - s_unpair_gesture.flash_started_ms) / HAND_UNPAIR_FLASH_MS;
+        if (phase < HAND_UNPAIR_FLASH_PHASES) {
+            (void)od2_gn1650_display_text((phase & 1U) == 0U ? "bLE" : "   ", 0U);
+            return;
+        }
+        s_unpair_gesture.flashing = false;
+        APP_LOGD(TAG, "BLE unpair display finished phases=%u", (unsigned)phase);
+    }
     od2_desk_snapshot_t desk = { 0 };
     (void)od2_desk_service_snapshot(&desk);
     update_reset_display_state(&desk, now_ms);
@@ -233,7 +255,7 @@ static void update_display(uint32_t now_ms)
     (void)od2_gn1650_display_text(text, decimal_point_mask);
 }
 
-/* 第一次显示当前随动状态，窗口内第二次按下切换模式。 */
+/* 第一次短按松手显示当前随动状态，窗口内第二次短按松手切换模式。 */
 static void handle_follow_press(uint32_t now_ms)
 {
     if (s_reset_display_active) {
@@ -255,6 +277,35 @@ static void handle_follow_press(uint32_t now_ms)
     }
     s_follow_display_valid = true;
     s_follow_display_until_ms = now_ms + HAND_FOLLOW_STATUS_DISPLAY_MS;
+}
+
+/* 单次长按只提交一次解绑请求；失败或等待 ACK 时不显示成功提示。 */
+static void trigger_unpair(uint32_t now_ms)
+{
+    s_unpair_gesture.handled = true;
+    s_unpair_gesture.flashing = false;
+    s_follow_toggle_armed = false;
+    s_follow_display_valid = false;
+    s_gear_save_display_gear = 0U;
+    s_reset_display_active = false;
+    const esp_err_t error = od2_ble_request_unpair();
+    APP_LOGI(TAG, "BLE unpair gesture key=SW5 status=%s", esp_err_to_name(error));
+}
+
+/* 组合键取消本次 SW5 手势，避免松手后误触随动或清配对。 */
+static void tick_follow_press(uint32_t now_ms)
+{
+    if (!s_unpair_gesture.armed) {
+        return;
+    }
+    if (s_child_locked || s_wait_all_released || s_stable_mask != OD2_HAND_KEY_SW5) {
+        s_unpair_gesture.armed = false;
+        APP_LOGD(TAG, "SW5 gesture cancelled mask=%u", (unsigned)s_stable_mask);
+        return;
+    }
+    if (!s_unpair_gesture.handled && now_ms - s_unpair_gesture.pressed_ms >= HAND_UNPAIR_HOLD_MS) {
+        trigger_unpair(now_ms);
+    }
 }
 
 /* 把右列档位按键 SW2/SW4/SW6 映射为 1～3 档，其他按键返回 0。 */
@@ -350,17 +401,29 @@ static void handle_press(uint8_t key, uint32_t now_ms)
     } else if (key == OD2_HAND_KEY_SW2 || key == OD2_HAND_KEY_SW4 || key == OD2_HAND_KEY_SW6) {
         begin_gear_press(key, now_ms);
     } else if (key == OD2_HAND_KEY_SW5) {
-        // 新键位随动键为 SW5，沿用 origin/main 的首次显示、二次切换实现。
-        handle_follow_press(now_ms);
+        // 短按延后到松手，保证长按不会先改变随动模式。
+        s_unpair_gesture.armed = s_stable_mask == OD2_HAND_KEY_SW5;
+        s_unpair_gesture.handled = false;
+        s_unpair_gesture.pressed_ms = now_ms;
+        APP_LOGD(TAG, "SW5 gesture armed=%u", (unsigned)s_unpair_gesture.armed);
     } else {
         APP_LOGD(TAG, "Unsupported hand key combination mask=%u", (unsigned)key);
     }
 }
 
-/* 释放方向键时停止桌面运动，预留按键不在释放阶段处理业务。 */
+/* SW5 松手补判两秒边界；短按保留首次预览、窗口内再次短按切换。 */
 static void handle_release(uint8_t key, uint32_t now_ms)
 {
-    (void)now_ms;
+    if ((key & OD2_HAND_KEY_SW5) != 0U && s_unpair_gesture.armed) {
+        if (!s_child_locked && !s_wait_all_released && !s_unpair_gesture.handled && s_stable_mask == 0U) {
+            if (now_ms - s_unpair_gesture.pressed_ms >= HAND_UNPAIR_HOLD_MS) {
+                trigger_unpair(now_ms);
+            } else {
+                handle_follow_press(now_ms);
+            }
+        }
+        s_unpair_gesture.armed = false;
+    }
     // 每个稳定释放边沿输出一次键名，便于确认单键和组合键的触发时序。
     APP_LOGI(TAG, "Key released key=%s mask=0x%02X", key_name_for_mask(key), (unsigned)key);
     // 被童锁或切换释放门控屏蔽的按键没有产生本机运动，释放时不得打断远程动作。
@@ -448,6 +511,7 @@ static void tick_gestures(uint32_t now_ms)
 static void hand_task(void *context)
 {
     (void)context;
+    uint32_t resource_logged_ms = 0U;
     while (s_started) {
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
         poll_gear_save_result(now_ms);
@@ -471,7 +535,22 @@ static void hand_task(void *context)
         tick_gestures(now_ms);
         refresh_direction_hold(now_ms);
         tick_gear_press(now_ms);
+        tick_follow_press(now_ms);
+        /* 只在蓝牙组件确认本机密钥删除成功后才开始 bLE 闪烁。 */
+        if (od2_ble_take_unpair_success() != 0U) {
+            s_unpair_gesture.flashing = true;
+            s_unpair_gesture.flash_started_ms = now_ms;
+            APP_LOGI(TAG, "BLE unpair local keys deleted; display success");
+        }
         update_display(now_ms);
+        /* 复用现有任务栈，调试时观察两次以上资源统计确认最深路径余量。 */
+        if (now_ms - resource_logged_ms >= 30000U) {
+            resource_logged_ms = now_ms;
+            APP_LOGD(TAG, "Resources heap=%u min_heap=%u stack_hwm=%u",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
+                     (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        }
         vTaskDelay(pdMS_TO_TICKS(HAND_TICK_MS));
     }
     vTaskSuspend(NULL);
@@ -498,6 +577,8 @@ esp_err_t od2_hand_controller_start(void)
     s_follow_display_valid = false;
     s_follow_toggle_armed = false;
     // 童锁不持久化，启动和重新启动均恢复解锁并同步到控制快照。
+    memset(&s_unpair_gesture, 0, sizeof(s_unpair_gesture));
+    APP_LOGD(TAG, "SW5 gesture reset bytes=%u", (unsigned)sizeof(s_unpair_gesture));
     s_child_locked = false;
     s_wait_all_released = false;
     s_combo_started_ms = 0U;
@@ -535,6 +616,9 @@ void od2_hand_controller_stop(void)
     s_follow_display_valid = false;
     s_follow_toggle_armed = false;
     s_child_locked = false;
+    // 停止时丢弃未完成手势和显示，重启后重新计时。
+    memset(&s_unpair_gesture, 0, sizeof(s_unpair_gesture));
+    APP_LOGD(TAG, "SW5 gesture stopped status=%u", (unsigned)s_started);
     s_wait_all_released = false;
     od2_control_set_hand_child_lock(false);
     od2_gn1650_stop();
