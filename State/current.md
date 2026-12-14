@@ -1,13 +1,24 @@
-# 三数码管桌面故障码短提示移植（2026-12-14，已修改待用户编译验证）
+# 三数码管桌面故障码短提示移植（2026-12-14，已合并 main 待用户编译验证）
 
 - 来源：`stash@{2}`（`WIP: 三数码管桌面故障码短提示`）全部改动 + `stash@{0}` 中 `od2_contracts.h` 的桌面部分（错误码枚举与 `error_sampled_ms`）；只读取 stash 内容后手工落盘，未执行 `git stash apply`，未删除任何 stash。
 - 契约 `od2_contracts.h`：新增 `od2_desk_error_code_t`（E01～E13、两个 H01、LOC，数值与 JCB35N 错误码表一致）和 `od2_desk_snapshot_t.error_sampled_ms`（最近一次错误帧时刻）；stash@{0} 中防撞/D2 相关的键盘扩展字段本次未移植，等防撞（stash@{4}）移植时再取。
 - 桌面服务 `consume_feedback()`：`error_valid` 语义从"收到过错误帧即置位"改为"当前存在非零故障"；清错帧（错误码 0）刷新时刻、清除标记并让 `DESK_APP_FAULT` 退出到 `DESK_APP_IDLE`；故障出现与清除各打印一次日志。当前分支压力膜新增的 `moving_down` 清理保留在故障分支内。
-- 手控器 `od2_hand_controller.c`：新增 `format_desk_fault()`（E01～E13/H01/LOC/Err 字形）与 `HAND_DESK_FAULT_DISPLAY_MS`（2 秒）短提示，插入优先级为 `bLE` 闪烁、`RST`、故障短提示、档位保存闪烁、随动状态、桌高；同一故障码只打印一次显示日志，故障清除后复位去重；start/stop 均复位 `s_last_fault_display_code`。
+- 手控器 `od2_hand_controller.c`：新增 `format_desk_fault()`（E01～E13/H01/LOC/Err 字形）与 `HAND_DESK_FAULT_DISPLAY_MS`（2 秒）短提示，同一故障码只打印一次显示日志，故障清除后复位去重；start/stop 均复位 `s_last_fault_display_code`。
+- 合并 `origin/main`（童锁 `LOC` 提示）：`od2_hand_controller.c`、`README.md`、`State/current.md` 冲突已解决，两侧常量、辅助函数和 start/stop 复位全部保留；显示优先级链为 `bLE` 闪烁、童锁 `LOC` 提示、`RST`、桌面故障短提示、档位保存闪烁、随动状态、桌高。童锁 `LOC` 是本地手控器提示，桌面故障 `LOC` 是控制器上报的按键锁定故障（0x10），二者互不改状态。
 - 影响范围：BLE `desk_error`/`desk_error_code`、串口状态帧 `error_valid` 位（`od2_serial_protocol.c` 仅用 `error_valid`）、控制层与压力膜防撞的故障判断（均为 `error_valid && error_code != 0`）在清错后归零，属修复语义（原实现清错后位仍置位），无破坏。
-- RAM：桌面快照 +4 字节（`error_sampled_ms`），手控器 +1 字节静态变量；无任务、队列、栈或动态内存变化。
+- RAM：桌面快照 +4 字节（`error_sampled_ms`），手控器 +1 字节静态变量（另含 main 童锁提示约 8 B）；无任务、队列、栈或动态内存变化。
 - 验证情况：未编译、未烧录、未运行（按项目规则由用户执行）。建议 `idf.py build` 通过后烧录，制造桌面故障（如断开 AB 控制器通讯线触发 E13）观察数码管。
-- 待验证：各故障码字形（E01～E13/H01/LOC/Err）、2 秒后回桌高、控制器持续上报错误帧时按查询周期重复提示、清错帧立即回桌高且 BLE/串口故障位归零、小桌板电机故障不改变面板显示、至少两个 DEBUG 资源统计周期。
+- 待验证：各故障码字形（E01～E13/H01/LOC/Err）、2 秒后回桌高、控制器持续上报错误帧时按查询周期重复提示、清错帧立即回桌高且 BLE/串口故障位归零、小桌板电机故障不改变面板显示、童锁 `LOC` 与故障短提示叠加时童锁优先且互不锁存、至少两个 DEBUG 资源统计周期。
+
+# 数码管童锁 LOC 提示显示（2026-12-14，已修改待用户编译验证）
+
+- 分支 `child-lock-display`。需求：上锁成功显示 `LOC` 2 秒后回落桌高；锁定期间任意按键触发同样显示 `LOC` 2 秒后回落；解锁不显示提示。显示字符由最初的 `LCK` 改为用户确认的 `LOC`，`L/O/C` 段码驱动层均已支持，`drivers/od2_gn1650` 无改动。
+- 实现位置均在 `applications/od2_hand_controller/src/od2_hand_controller.c`：新增常量 `HAND_CHILD_LOCK_DISPLAY_MS=2000` 和静态量 `s_child_lock_display_active/s_child_lock_display_until_ms`；新增 `begin_child_lock_display()` 启动 2 秒窗口；`toggle_child_lock()` 增加 `now_ms` 入参，仅上锁分支调用窗口启动；`handle_press()` 在童锁拦截分支触发窗口（仅 `s_child_locked` 为真，纯释放门控不触发）；`update_display()` 在 `bLE` 闪烁之后、`RST` 之前独占显示 `LOC`，到期回落下层显示；start/stop 复位窗口状态。
+- 行为细节：锁定期间重复按键刷新 2 秒窗口（从最后一次按键起算）；窗口到期时若 RST 模式仍活跃则回落 RST（RST 是持续模式显示）；`bLE` 清配对闪烁优先级仍高于 `LOC`。合并故障码短提示后显示优先级链更新为 `bLE`、童锁 `LOC`、`RST`、桌面故障短提示、档位保存闪烁、随动状态、桌高。
+- 文档：`applications/od2_hand_controller/README.md` 童锁段落与显示优先级描述已同步；`docs/OD2新板功能实现总结.md` 第 95 行为按键组合硬件确认的遗留描述，与本功能无冲突未改动。
+- 资源：新增 2 个静态变量约 8 B，无新增任务、队列、缓冲或动态分配，任务栈不变。
+- 验证情况：未编译、未烧录、未实机验证（按项目规则由用户执行）。
+- 待验证：`idf.py build flash monitor` 后确认 ①长按升+降 3 秒上锁显示 `LOC` 2 秒回桌高 ②锁定状态分别按升/降/档位/随动键均显示 `LOC` 2 秒回桌高 ③长按升+降解锁直接回桌高无 `LOC` ④日志出现 `Child lock display started/finished`。
 
 # 压力膜分支合并 main 的接口适配与编译修复（2026-12-11，已构建通过待实机验证）
 

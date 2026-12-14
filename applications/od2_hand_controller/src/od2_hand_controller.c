@@ -34,6 +34,8 @@ enum {
     // 合并 origin/main：RST 显示与随动状态显示常量保留，同时保留新键位的童锁组合掩码。
     HAND_RESET_HOLD_MS = 5000U,
     HAND_FOLLOW_STATUS_DISPLAY_MS = 2000U,
+    // 童锁 LOC 提示窗口时长，到期后自动回落桌高。
+    HAND_CHILD_LOCK_DISPLAY_MS = 2000U,
     // 最近一次错误帧后故障码的短提示时长，结束后回桌高显示，不锁存故障。
     HAND_DESK_FAULT_DISPLAY_MS = 2000U,
     HAND_UNPAIR_HOLD_MS = 2000U,
@@ -71,6 +73,8 @@ static bool s_reset_reported_for_press;
 static uint32_t s_follow_display_until_ms;
 static bool s_follow_display_valid;
 static bool s_follow_toggle_armed;
+static bool s_child_lock_display_active;
+static uint32_t s_child_lock_display_until_ms;
 /* SW5 手势只由手控器任务推进，不在按键路径执行 BLE 编码或 NVS 操作。 */
 static struct {
     uint32_t pressed_ms;
@@ -201,6 +205,15 @@ static void update_reset_display_state(const od2_desk_snapshot_t *desk, uint32_t
     }
 }
 
+/* 启动童锁 LOC 提示窗口，2 秒内数码管独占显示后回落桌高。 */
+static void begin_child_lock_display(uint32_t now_ms)
+{
+    s_child_lock_display_active = true;
+    s_child_lock_display_until_ms = now_ms + HAND_CHILD_LOCK_DISPLAY_MS;
+    APP_LOGD(TAG, "Child lock display started until_ms=%lu",
+             (unsigned long)s_child_lock_display_until_ms);
+}
+
 /* 把桌面错误码格式化为三位数码管字形：E01～E13、H01、LOC，其余非零码显示 Err。 */
 static void format_desk_fault(uint8_t error_code, char text[4])
 {
@@ -226,7 +239,7 @@ static void format_desk_fault(uint8_t error_code, char text[4])
     text[3] = '\0';
 }
 
-/* 清配对、RST、桌面故障短提示、档位保存反馈和随动状态优先显示，否则显示变精度桌高。 */
+/* 显示优先级：清配对 bLE、童锁 LOC、RST、桌面故障短提示、档位保存反馈、随动状态，否则显示变精度桌高。 */
 static void update_display(uint32_t now_ms)
 {
     if (s_unpair_gesture.flashing) {
@@ -237,6 +250,15 @@ static void update_display(uint32_t now_ms)
         }
         s_unpair_gesture.flashing = false;
         APP_LOGD(TAG, "BLE unpair display finished phases=%u", (unsigned)phase);
+    }
+    // 童锁提示窗口：上锁成功或锁定期间任意按键触发，2 秒内独占显示 LOC，到期自动回落。
+    if (s_child_lock_display_active) {
+        if ((int32_t)(now_ms - s_child_lock_display_until_ms) < 0) {
+            (void)od2_gn1650_display_text("LOC", 0U);
+            return;
+        }
+        s_child_lock_display_active = false;
+        APP_LOGD(TAG, "Child lock display finished");
     }
     od2_desk_snapshot_t desk = { 0 };
     (void)od2_desk_service_snapshot(&desk);
@@ -434,6 +456,10 @@ static void handle_press(uint8_t key, uint32_t now_ms)
     APP_LOGI(TAG, "Key pressed key=%s mask=0x%02X blocked=%u", key_name_for_mask(key), (unsigned)key,
              (unsigned)is_blocked);
     if (is_blocked || is_lock_chord) {
+        // 童锁期间任意按键触发 LOC 提示；仅释放门控（未锁定）时不提示，避免解锁后误显示。
+        if (s_child_locked) {
+            begin_child_lock_display(now_ms);
+        }
         return;
     }
     if (key == OD2_HAND_KEY_SW1) {
@@ -484,7 +510,7 @@ static void handle_release(uint8_t key, uint32_t now_ms)
 }
 
 /* 切换童锁：锁定时停止本机动作并关闭随动，解锁只停止动作，重启默认解锁。 */
-static void toggle_child_lock(void)
+static void toggle_child_lock(uint32_t now_ms)
 {
     const bool is_locked = !s_child_locked;
     s_child_locked = is_locked;
@@ -499,6 +525,8 @@ static void toggle_child_lock(void)
     if (is_locked) {
         // 锁定时关闭随动，解锁后不自动恢复；升降联动入口已删除。
         publish_simple_command(OD2_CMD_FOLLOW_SET, 0, false);
+        // 上锁成功立即显示 LOC 提示，解锁不显示。
+        begin_child_lock_display(now_ms);
     }
     od2_control_set_hand_child_lock(is_locked);
     APP_LOGI(TAG, "Child lock %s", is_locked ? "locked" : "unlocked");
@@ -532,7 +560,7 @@ static void tick_gestures(uint32_t now_ms)
             s_gear_long_handled = false;
             s_direction_refresh_ms = 0U;
         } else if (!s_combo_handled && now_ms - s_combo_started_ms >= HAND_LONG_PRESS_MS) {
-            toggle_child_lock();
+            toggle_child_lock(now_ms);
         }
         return;
     }
@@ -622,6 +650,8 @@ esp_err_t od2_hand_controller_start(void)
     s_follow_display_until_ms = 0U;
     s_follow_display_valid = false;
     s_follow_toggle_armed = false;
+    s_child_lock_display_active = false;
+    s_child_lock_display_until_ms = 0U;
     s_last_fault_display_code = 0U;
     // 童锁不持久化，启动和重新启动均恢复解锁并同步到控制快照。
     memset(&s_unpair_gesture, 0, sizeof(s_unpair_gesture));
@@ -664,6 +694,8 @@ void od2_hand_controller_stop(void)
     s_follow_toggle_armed = false;
     s_last_fault_display_code = 0U;
     s_child_locked = false;
+    // 停止时清除未到期的 LOC 提示窗口，重启后重新触发。
+    s_child_lock_display_active = false;
     // 停止时丢弃未完成手势和显示，重启后重新计时。
     memset(&s_unpair_gesture, 0, sizeof(s_unpair_gesture));
     APP_LOGD(TAG, "SW5 gesture stopped status=%u", (unsigned)s_started);
