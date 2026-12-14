@@ -48,7 +48,7 @@
   .row > button { flex: 1; }
   .grid-buttons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
   .grid-buttons.three { grid-template-columns: repeat(3, 1fr); }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 8px; min-height: 0; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(4, minmax(0, 1fr)); gap: 8px; min-height: 0; }
   .chart { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; min-height: 0; }
   .chart h3 { font-size: 12px; color: var(--muted); font-weight: 500; margin: 0 0 4px; display: flex; justify-content: space-between; gap: 8px; }
   .chart canvas { flex: 1; width: 100%; min-height: 90px; }
@@ -119,6 +119,18 @@
     </section>
 
     <section class="card">
+      <h2>压力膜</h2>
+      <div class="row"><label>防撞档位</label>
+        <select id="pressureLevel" title="一档最灵敏、三档最钝">
+          <option value="1">一档（最灵敏）</option>
+          <option value="2" selected>二档（默认）</option>
+          <option value="3">三档（最钝）</option>
+        </select>
+        <button id="pressureLevelSet">设置</button></div>
+      <p class="hint">一档 200、二档 400、三档 800 触发偏差，写入固件断电保持。</p>
+    </section>
+
+    <section class="card">
       <h2>快捷动作</h2>
       <div class="row"><label>小桌板位置</label></div>
       <div class="grid-buttons three">
@@ -149,6 +161,7 @@
     <div class="chart"><h3>小桌板位置 / mm <span id="trayValue">--</span></h3><canvas id="trayChart"></canvas></div>
     <div class="chart"><h3>TOF 距离 / mm <span id="tofValue">--</span></h3><canvas id="tofChart"></canvas></div>
     <div class="chart"><h3>小桌板速度 / rpm <span id="speedValue">--</span></h3><canvas id="speedChart"></canvas></div>
+    <div class="chart wide"><h3>压力膜 A/B 滤波 <span id="pressureValue">--</span></h3><canvas id="pressureChart"></canvas></div>
     <div class="chart wide"><h3>电机电流 <span id="currentValue">--</span></h3><canvas id="currentChart"></canvas></div>
   </section>
 
@@ -169,6 +182,12 @@
         <span>温度</span><span id="mTemp">--</span>
         <span>故障码</span><span id="mFault">--</span>
         <span>电流防撞</span><span id="mCollision">--</span>
+        <span>压力A 滤波</span><span id="mPressureA">--</span>
+        <span>压力B 滤波</span><span id="mPressureB">--</span>
+        <span>压力A 基准</span><span id="mPressureBaseA">--</span>
+        <span>压力B 基准</span><span id="mPressureBaseB">--</span>
+        <span>压力偏差</span><span id="mPressureDelta">--</span>
+        <span>压力档位</span><span id="mPressureLevel">--</span>
         <span>TOF</span><span id="mTof">--</span>
       </div>
     </section>
@@ -200,20 +219,21 @@ const COMMAND_IDS = {
   KEYBOARD_SPEED: 0x08, KEYBOARD_ACCELERATION: 0x09, KEYBOARD_STOP: 0x0A,
   KEYBOARD_EMERGENCY_STOP: 0x0B, KEYBOARD_HOME: 0x0C, KEYBOARD_CLEAR_FAULT: 0x0D,
   STATE_GET: 0x0E, KEYBOARD_COLLISION_LIMIT: 0x10, KEYBOARD_COLLISION_DELTA: 0x11,
-  KEYBOARD_STALL_LEVEL: 0x12,
+  KEYBOARD_STALL_LEVEL: 0x12, PRESSURE_LEVEL: 0x13,
 };
 const COMMAND_NAMES = Object.fromEntries(Object.entries(COMMAND_IDS).map(([k, v]) => [v, k]));
 const INTEGER_COMMANDS = new Set([
   "DESK_HEIGHT", "DESK_GEAR_RUN", "DESK_GEAR_SAVE", "DESK_SPEED_LIMIT",
   "DESK_RUN_SPEED", "KEYBOARD_SPEED", "KEYBOARD_ACCELERATION",
   "KEYBOARD_COLLISION_LIMIT", "KEYBOARD_COLLISION_DELTA", "KEYBOARD_STALL_LEVEL",
+  "PRESSURE_LEVEL",
 ]);
 const MOTION_ACTIONS = { stop: 0, up: 1, down: 2, emergency_stop: 3 };
 
 const windowSeconds = 60;
 const maxPoints = 3600;
 const series = {
-  desk: [], tray: [], tof: [], speed: [], current: [],
+  desk: [], tray: [], tof: [], speed: [], current: [], pressure: [],
 };
 let latest = null;
 let originSeconds = null;
@@ -301,6 +321,13 @@ function decodeState(payload) {
     tof: view.getInt16(35, true),
     tofFlags: view.getUint8(37),
     stallLevel: payload.length >= 43 ? view.getUint8(38) : 0,
+    /* 54 字节帧追加压力膜遥测；43 字节旧帧压力字段按无效处理。 */
+    pressureFilteredA: payload.length >= 54 ? view.getInt16(43, true) : null,
+    pressureFilteredB: payload.length >= 54 ? view.getInt16(45, true) : null,
+    pressureBaselineA: payload.length >= 54 ? view.getInt16(47, true) : null,
+    pressureBaselineB: payload.length >= 54 ? view.getInt16(49, true) : null,
+    pressureDelta: payload.length >= 54 ? view.getUint16(51, true) : null,
+    pressureLevel: payload.length >= 54 ? view.getUint8(53) : null,
   };
 }
 
@@ -314,6 +341,7 @@ function applyState(state) {
   pushPoint(series.tof, x, state.tof >= 0 ? state.tof : null);
   pushPoint(series.speed, x, state.speedRaw / 10);
   pushPoint(series.current, x, state.iqRaw, state.collisionLimit);
+  pushPoint(series.pressure, x, state.pressureFilteredA, state.pressureFilteredB);
   const collision = (state.flags & 0x80) !== 0 || state.fault === 0x80;
   if (collision && !collisionLatched) {
     series.current.push({ x, marker: true });
@@ -358,6 +386,16 @@ function updateReadouts(state) {
   const isCollision = (state.flags & 0x80) !== 0 || state.fault === 0x80;
   collision.textContent = isCollision ? "触发" : "正常";
   collision.classList.toggle("fault", isCollision);
+  const optionalPressure = (value) => (value === null || value < 0) ? "--" : String(value);
+  $("pressureValue").textContent = state.pressureFilteredA === null ? "--"
+    : `A ${optional(state.pressureFilteredA)} / B ${optional(state.pressureFilteredB)} / 偏差 ${state.pressureDelta ?? "--"}`;
+  $("mPressureA").textContent = optionalPressure(state.pressureFilteredA);
+  $("mPressureB").textContent = optionalPressure(state.pressureFilteredB);
+  $("mPressureBaseA").textContent = optionalPressure(state.pressureBaselineA);
+  $("mPressureBaseB").textContent = optionalPressure(state.pressureBaselineB);
+  $("mPressureDelta").textContent = state.pressureDelta ?? "--";
+  $("mPressureLevel").textContent = state.pressureLevel === null ? "--"
+    : state.pressureLevel > 0 ? `${state.pressureLevel} 档` : "自定义";
   $("mTof").textContent = optional(state.tof);
 }
 
@@ -414,7 +452,7 @@ function handleFrame(body) {
   const command = body[0];
   const payload = body.slice(1);
   if (command === CMD_STATE) {
-    if (payload.length === 39 || payload.length === 43) applyState(decodeState(payload));
+    if (payload.length === 39 || payload.length === 43 || payload.length === 54) applyState(decodeState(payload));
     return;
   }
   if (command === CMD_ACK || command === CMD_ERROR) {
@@ -598,6 +636,43 @@ function drawCurrent(list) {
   });
 }
 
+function drawPressure(list) {
+  const { context, width, height } = resize($("pressureChart"));
+  context.clearRect(0, 0, width, height);
+  drawGrid(context, width, height);
+  if (list.length < 2) return;
+  const valuesA = list.map((point) => point.values[0]);
+  const valuesB = list.map((point) => point.values[1]);
+  const baseA = latest && latest.pressureBaselineA !== null && latest.pressureBaselineA >= 0 ? latest.pressureBaselineA : null;
+  const baseB = latest && latest.pressureBaselineB !== null && latest.pressureBaselineB >= 0 ? latest.pressureBaselineB : null;
+  const scale = [...valuesA, ...valuesB, ...(baseA !== null ? [baseA] : []), ...(baseB !== null ? [baseB] : [])];
+  const [min, max] = range(scale);
+  const endX = list[list.length - 1].x;
+  const startX = Math.max(0, endX - windowSeconds);
+  const plotLine = (values, color, lineWidth) => {
+    context.strokeStyle = color;
+    context.lineWidth = lineWidth;
+    context.beginPath();
+    values.forEach((value, index) => {
+      const x = ((list[index].x - startX) / windowSeconds) * width;
+      const y = height - ((value - min) / (max - min)) * height;
+      if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+    });
+    context.stroke();
+  };
+  // A/B 滤波值实线，空载基准虚线；施压时曲线偏离基准超过偏差即触发保护。
+  plotLine(valuesA, "#38bdf8", 1.6);
+  plotLine(valuesB, "#a78bfa", 1.6);
+  context.setLineDash([4, 4]);
+  if (baseA !== null) plotLine(valuesA.map(() => baseA), "#38bdf8", 1);
+  if (baseB !== null) plotLine(valuesB.map(() => baseB), "#a78bfa", 1);
+  context.setLineDash([]);
+  context.fillStyle = "#8fa3c4";
+  context.font = "10px Consolas";
+  context.fillText(`${Math.round(max)} raw`, 4, 12);
+  context.fillText(`${Math.round(min)} raw`, 4, height - 4);
+}
+
 function range(values) {
   let min = Math.min(...values);
   let max = Math.max(...values);
@@ -620,6 +695,7 @@ function drawAll() {
   drawSingle("trayChart", series.tray, "#a78bfa", "mm");
   drawSingle("tofChart", series.tof, "#f472b6", "mm");
   drawSingle("speedChart", series.speed, "#fbbf24", "rpm");
+  drawPressure(series.pressure);
   drawCurrent(series.current);
 }
 
@@ -661,6 +737,7 @@ function bindControls() {
   $("traySpeedSet").addEventListener("click", () => sendCommand("KEYBOARD_SPEED", Number($("traySpeed").value)));
   $("trayAccelSet").addEventListener("click", () => sendCommand("KEYBOARD_ACCELERATION", Number($("trayAccel").value)));
   $("trayStallLevelSet").addEventListener("click", () => sendCommand("KEYBOARD_STALL_LEVEL", Number($("trayStallLevel").value)));
+  $("pressureLevelSet").addEventListener("click", () => sendCommand("PRESSURE_LEVEL", Number($("pressureLevel").value)));
   $("trayCollisionLimitSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_LIMIT", Number($("trayCollisionLimit").value)));
   $("trayCollisionDeltaSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_DELTA", Number($("trayCollisionDelta").value)));
   $("trayStop").addEventListener("click", () => sendCommand("KEYBOARD_STOP"));
