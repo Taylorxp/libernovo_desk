@@ -11,3 +11,5 @@
 零位置请求优先转换为物理回零，不会因为原点无效而被位置分支提前拒绝。普通模式握手失败可由后续合法请求恢复；回零失败态例外，HOME、位置和清故障都必须等待 GPIO41 恢复状态机完成。普通 0 mm 内收使用可中断位置目标并保留已有原点；显式寻找限位的零目标完成须真实触限，随动 TOF 后退到 0 mm 保持普通定位完成语义。
 
 随动内收到 0 mm 使用普通位置目标，不属于物理回零，因此桌面停止后可以保留原点并立即执行 TOF 跟随外伸。
+
+遇阻灵敏度支持按档位间接配置：`od2_keyboard_handle()` 受理 `OD2_CMD_KEYBOARD_STALL_LEVEL`（值 1～3）后，用契约层的 `od2_keyboard_stall_level_raw()` 换算为 Iq 绝对阈值（一档 5120 raw 最灵敏、二档 6144 raw、三档 6656 raw），再走既有 `set_speed_loop_stall_current_raw` 驱动回调写入电机参数表。本模块不解析具体驱动型号，也不新增持久化路径；档位经阈值参数随 NVS 一起保存，`od2_keyboard_snapshot_t.speed_loop_stall_level` 由 adapter 按当前阈值反查填写（0 表示现场自定义阈值）。

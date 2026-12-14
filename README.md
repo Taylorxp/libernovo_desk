@@ -50,6 +50,8 @@ keyboard <0..230>
 keyboard stop
 keyboard follow on
 keyboard follow off
+keyboard stall-level <1..3>
+keyboard stall-current <1..32767>
 ```
 
 普通小桌板目标虽可输入到 230 mm，物理控制目标最高为 225 mm；用户显式输入 `keyboard 0` 才会执行物理回零。230 mm 只由外伸堵转事件认定为结构极限。

@@ -46,6 +46,8 @@ enum {
 /* 0x10 设置 Iq 绝对阈值；0x11 为 Iq 突变阈值，本分支未接入，保留编号仅用于回不支持。 */
 #define COMMAND_ID_COLLISION_THRESHOLD 0x10U
 #define COMMAND_ID_COLLISION_DELTA 0x11U
+/* 0x12 用一档/二档/三档语义设置 Iq 绝对阈值，避免上位机记忆原始值。 */
+#define COMMAND_ID_STALL_LEVEL 0x12U
 
 static const char *TAG = "od2_protocol";
 static StaticTask_t s_task_control;
@@ -196,7 +198,8 @@ static void publish_state(void)
     put_u16(payload, 33U, keyboard_flags);
     put_u16(payload, 35U, (uint16_t)(int16_t)tof_mm);
     payload[37] = tof_flags;
-    payload[38] = 0U;
+    /* 偏移 38 原为保留字节，现上报遇阻档位 0～3；0 表示阈值不在档位表中。 */
+    payload[38] = keyboard.speed_loop_stall_level;
     /* 偏移 39 的 Iq 突变阈值来自防撞改动，当前分支没有数据源，固定输出 0。 */
     put_u32(payload, 39U, 0U);
     send_frame(FRAME_CMD_STATE, payload, sizeof(payload));
@@ -380,6 +383,9 @@ static void handle_command_frame(const uint8_t *body, size_t body_length)
         /* 本分支未接入 Iq 突变阈值，按不支持回复，避免修改电机侧契约。 */
         APP_LOGW(TAG, "Command 0x11 collision delta unsupported on this build");
         send_error(command_id, 1U);
+        break;
+    case COMMAND_ID_STALL_LEVEL:
+        handle_int_command(command_id, body, body_length, OD2_CMD_KEYBOARD_STALL_LEVEL);
         break;
     default:
         send_error(command_id, 1U);

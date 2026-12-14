@@ -73,14 +73,15 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 | 33 | u16 | `kb_flags` | bit0 online、1 origin、2 limit、3 moving、4 homing_failed、5 outer_limit、6 fault、7 collision、8 enabled（当前分支无数据源，恒为 0） |
 | 35 | i16 | `tof_mm` | TOF 距离，`-1` 无效 |
 | 37 | u8 | `tof_flags` | bit0 ready、1 sampled、2 valid、3 too_close、4 error |
-| 38 | u8 | `reserved` | 固定 0 |
+| 38 | u8 | `kb_stall_level` | 小桌板遇阻档位，1 一档最灵敏、2 二档、3 三档最钝；0 表示阈值不属于任何档位（现场自定义标定），旧固件固定为 0 |
 | 39 | i32 | `kb_collision_delta` | Iq 突变碰撞阈值原始值，当前分支无数据源，恒为 0 |
 
 帧总长 49 字节；50 Hz 约 2.45 KB/s。旧版 39 字节状态帧仍可解析，此时 `kb_collision_delta` 视为无效。
 
 当前分支（`binary-protocol`）未合入 Iq 突变防撞改动，因此偏移 25、31、39 与 `kb_flags` bit8
 恒为 0；`kb_pos_um`、`kb_target_um`、`kb_speed_raw` 由当前契约的浮点毫米和 rpm 换算。
-线格式保持不变，后续合入防撞改动时只需恢复这三处取值。
+线格式保持不变，后续合入防撞改动时只需恢复这三处取值。偏移 38 已由保留字节改为 `kb_stall_level`，
+旧上位机忽略该字节即可，不影响已有字段。
 
 ## 4. 命令帧
 
@@ -106,8 +107,9 @@ ACK 只表示已受理，动作结果以状态帧为准。
 | `0x0C` | `KEYBOARD_HOME` | 无 | - |
 | `0x0D` | `KEYBOARD_CLEAR_FAULT` | 无 | - |
 | `0x0E` | `STATE_GET` | 无 | - |
-| `0x10` | `KEYBOARD_COLLISION_LIMIT` | i32 Iq 绝对阈值 | 1..32767 |
+| `0x10` | `KEYBOARD_COLLISION_LIMIT` | i32 Iq 绝对阈值 | 1..32767；BLE `keyboard_speed_loop_stall_current_raw`、USB `keyboard stall-current` 为同一参数 |
 | `0x11` | `KEYBOARD_COLLISION_DELTA` | i32 Iq 突变阈值 | 当前分支不支持，回 `ERROR` 码 `1` |
+| `0x12` | `KEYBOARD_STALL_LEVEL` | i32 遇阻档位 | 1..3；一档 5120、二档 6144、三档 6656 raw |
 
 ### 4.2 桌子命令
 
@@ -247,6 +249,18 @@ AA 55 02 10 0D 22 70
 
 ```text
 8192            AA 55 06 10 10 00 20 00 00 ...
+```
+
+#### `0x12` KEYBOARD_STALL_LEVEL
+
+- 用一档/二档/三档语义设置遇阻灵敏度，避免上位机记忆原始电流值。
+- 档位与阈值映射：一档 `5120` raw（最灵敏）、二档 `6144` raw、三档 `6656` raw（最钝）。
+- 档位只写入 `0x10` 所用的同一个 Iq 绝对阈值参数，因此断电后随参数表一起恢复；状态帧偏移 38 回读当前档位。
+- 与 BLE `keyboard_speed_loop_stall_level`、USB `keyboard stall-level` 共用同一参数。
+- 固件映射：`OD2_CMD_KEYBOARD_STALL_LEVEL`。
+
+```text
+1               AA 55 06 10 12 01 00 00 00 ...
 ```
 
 #### `0x11` KEYBOARD_COLLISION_DELTA

@@ -161,6 +161,7 @@ static uint32_t prv_state_change_mask(od2_command_type_t type)
     case OD2_CMD_KEYBOARD_ACCELERATION:
         return OD2_STATE_CHANGE_KEYBOARD_ACCELERATION;
     case OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT:
+    case OD2_CMD_KEYBOARD_STALL_LEVEL:
         return OD2_STATE_CHANGE_KEYBOARD_STALL_CURRENT;
     case OD2_CMD_DESK_SPEED_LIMIT:
         return OD2_STATE_CHANGE_DESK_SPEED_LIMIT;
@@ -814,6 +815,7 @@ static esp_err_t dispatch_command(const od2_command_t *command)
     case OD2_CMD_KEYBOARD_HOME:
     case OD2_CMD_KEYBOARD_ACCELERATION:
     case OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT:
+    case OD2_CMD_KEYBOARD_STALL_LEVEL:
     case OD2_CMD_KEYBOARD_CLEAR_FAULT:
         return od2_keyboard_handle(command);
     default:

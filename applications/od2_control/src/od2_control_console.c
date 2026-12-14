@@ -200,6 +200,21 @@ static void handle_keyboard_command(char *line)
         print_command_result("keyboard stall-current", publish_console_command(&command));
         return;
     }
+    if (operation != NULL && strcasecmp(operation, "stall-level") == 0) {
+        /* 档位命令只是 raw 阈值的语义化封装，范围与协议定义保持一致。 */
+        const char *level_text = next_token(&cursor);
+        long level = 0;
+        if (!parse_integer(level_text, &level) ||
+            level < (long)OD2_KEYBOARD_STALL_LEVEL_MIN ||
+            level > (long)OD2_KEYBOARD_STALL_LEVEL_MAX) {
+            puts("keyboard stall-level: range must be 1..3 (1 most sensitive)");
+            return;
+        }
+        command.type = OD2_CMD_KEYBOARD_STALL_LEVEL;
+        command.int_value = (int32_t)level;
+        print_command_result("keyboard stall-level", publish_console_command(&command));
+        return;
+    }
     long position = 0;
     if (!parse_integer(operation, &position) || position < 0 || position > 230) {
         puts("keyboard: range must be 0..230, effective outward limit is 225");
@@ -239,11 +254,11 @@ static void handle_status_command(char *line)
            keyboard.outer_limit_reached, (double)keyboard.position_mm, (double)keyboard.target_mm,
            (double)keyboard.velocity_rpm, keyboard.current_ma, keyboard.speed_loop_active,
            keyboard.current_loop_active, keyboard.fault_code);
-    printf("keyboard_protection: iq_raw=%d iq_valid=%u stall_current_raw=%u "
+    printf("keyboard_protection: iq_raw=%d iq_valid=%u stall_current_raw=%u stall_level=%u "
            "fault_latched=%u mode_failed=%u\r\n",
            keyboard.iq_current_raw, keyboard.iq_current_valid,
-           keyboard.speed_loop_stall_current_raw, keyboard.fault_latched,
-           keyboard.mode_failed);
+           keyboard.speed_loop_stall_current_raw, (unsigned)keyboard.speed_loop_stall_level,
+           keyboard.fault_latched, keyboard.mode_failed);
     printf("follow: state=%u enabled=%u delta=%umm cycle=%u\r\n",
            (unsigned)follow.state, follow.follow_enabled,
            (unsigned)follow.follow_height_delta_mm, (unsigned)follow.cycle_active);
@@ -266,7 +281,7 @@ static void handle_status_command(char *line)
 static const od2_console_command_t s_console_commands[] = {
     { "height", "move desk to height in mm", handle_height_command },
     { "desk", "desk stop, retreat or gear run|save", handle_desk_command },
-    { "keyboard", "position, stop, follow, follow-delta", handle_keyboard_command },
+    { "keyboard", "position, stop, follow, follow-delta, stall-current, stall-level", handle_keyboard_command },
     { "status", "show desk, keyboard, follow and resources", handle_status_command },
 };
 

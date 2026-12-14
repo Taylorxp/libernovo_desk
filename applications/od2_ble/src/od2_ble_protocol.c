@@ -606,6 +606,8 @@ static void send_state(void)
                                 keyboard.iq_current_valid);
     (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_STALL_CURRENT_RAW,
                                   keyboard.speed_loop_stall_current_raw);
+    (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_STALL_LEVEL,
+                                  keyboard.speed_loop_stall_level);
     (void)cJSON_AddBoolToObject(root, DESK_BLE_FIELD_KEYBOARD_ONLINE, keyboard.online);
     (void)cJSON_AddBoolToObject(root, "keyboard_limit_active", keyboard.limit_active);
     (void)cJSON_AddBoolToObject(root, "keyboard_outer_limit_reached", keyboard.outer_limit_reached);
@@ -781,6 +783,8 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
         cJSON_GetObjectItemCaseSensitive(root, "keyboard_stepper_acceleration_ms_per_rpm");
     const cJSON *keyboard_stall_current =
         cJSON_GetObjectItemCaseSensitive(root, DESK_BLE_FIELD_KEYBOARD_STALL_CURRENT_RAW);
+    const cJSON *keyboard_stall_level =
+        cJSON_GetObjectItemCaseSensitive(root, DESK_BLE_FIELD_KEYBOARD_STALL_LEVEL);
     const cJSON *keyboard_clear_fault =
         cJSON_GetObjectItemCaseSensitive(root, "keyboard_stepper_clear_fault");
     const cJSON *follow_start = cJSON_GetObjectItemCaseSensitive(root, "keyboard_follow_start");
@@ -857,6 +861,15 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
             .request_id = request_id,
             .action_id = action_id[0] != '\0' ? action_id : NULL,
             .int_value = (int32_t)keyboard_stall_current->valuedouble,
+        };
+        result = submit_direct_command(&command);
+    } else if (cJSON_IsNumber(keyboard_stall_level)) {
+        /* 档位与 raw 阈值同帧出现时保留 raw 优先级，兼容旧上位机回写状态字段。 */
+        const direct_command_request_t command = {
+            .type = OD2_CMD_KEYBOARD_STALL_LEVEL,
+            .request_id = request_id,
+            .action_id = action_id[0] != '\0' ? action_id : NULL,
+            .int_value = (int32_t)keyboard_stall_level->valuedouble,
         };
         result = submit_direct_command(&command);
     } else if (cJSON_IsNumber(follow_safe_distance)) {

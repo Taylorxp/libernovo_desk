@@ -19,3 +19,5 @@
 手控器童锁状态随 `od2_control_snapshot()` 以 `hand_child_lock` 字段发布，供 BLE 根字段 `keypad_child_lock` 和串口 `status` 回显；童锁只限制本地按键，控制层不拦截远程命令。
 
 串口 `status` 和 BLE 状态同时显示 Iq 原始值、Iq 有效性、堵转阈值、软件故障锁存和模式握手失败状态，用于区分硬件故障、模式恢复失败与回零恢复锁存。
+
+小桌板遇阻灵敏度用 `keyboard stall-level <1..3>` 设置，一档最灵敏、三档最钝，分别对应 Iq 绝对阈值 5120/6144/6656 raw；`keyboard stall-current <raw>` 仍保留用于精细标定。档位命令最终只写入同一个 `speed_loop_stall_current_raw` 参数，因此断电后随参数表一起恢复；串口 `status` 的 `keyboard_protection` 行新增 `stall_level` 字段，0 表示当前阈值不属于任何档位。

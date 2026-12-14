@@ -142,6 +142,8 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
         .iq_current_raw = driver_snapshot.iq_current_raw,
         .iq_current_valid = driver_snapshot.iq_current_valid,
         .speed_loop_stall_current_raw = driver_snapshot.speed_loop_stall_current_raw,
+        /* 档位由当前阈值反查，现场自定义阈值上报为 0。 */
+        .speed_loop_stall_level = od2_keyboard_stall_level_from_raw(driver_snapshot.speed_loop_stall_current_raw),
         .iq_current_sampled_ms = driver_snapshot.iq_current_sampled_ms,
         .iq_current_sequence = driver_snapshot.iq_current_sequence,
         .acceleration_ms_per_rpm = driver_snapshot.acceleration_ms_per_rpm,
