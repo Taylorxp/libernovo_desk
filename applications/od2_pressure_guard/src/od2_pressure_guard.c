@@ -34,12 +34,12 @@ enum {
     PRESSURE_FILM_RETRACT_START_WINDOW_MS = 2500,     /**< 回退生效观察窗口，超时判定指令未生效。 */
     PRESSURE_FILM_RETRACT_STABLE_MS = 300,            /**< 回退后桌高稳定确认时间，单位 ms。 */
     PRESSURE_FILM_RETRACT_STILL_MM = 1,               /**< 桌高变化不超过该值视为静止，单位 mm。 */
+    PRESSURE_FILM_TRAY_EXTENDED_MM = 50,              /**< 小桌板伸出判定阈值：超过该值视为伸出，单位 mm。 */
     PRESSURE_FILM_REARM_DESK_MASK = 1U << 0,          /**< 桌面重新准入屏蔽位。 */
     PRESSURE_FILM_REARM_TRAY_MASK = 1U << 1,          /**< 小桌板重新准入屏蔽位。 */
 };
 
-/** 小桌板伸出判定和停稳位置容差，单位 mm。 */
-static const float s_tray_extended_mm = 1.0F;
+/** 小桌板停稳位置容差，单位 mm。 */
 static const float s_tray_still_mm = 0.1F;
 
 static const char *TAG = "pressure_guard";
@@ -732,8 +732,9 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
         const bool descending = (s_guard.rearm_mask & PRESSURE_FILM_REARM_DESK_MASK) == 0U &&
                                 view->desk->moving &&
                                 (view->desk->moving_down || s_guard.trend_descending);
+        /* 伸出阈值改为枚举常量，超过 50 mm 才判定为小桌板伸出。 */
         const bool extended = isfinite(view->keyboard->position_mm) &&
-                              view->keyboard->position_mm > s_tray_extended_mm;
+                              view->keyboard->position_mm > (float)PRESSURE_FILM_TRAY_EXTENDED_MM;
         const bool stop_both = descending && extended;
         const bool tray_moving = (s_guard.rearm_mask & PRESSURE_FILM_REARM_TRAY_MASK) == 0U &&
                                  view->keyboard->moving && view->keyboard->origin_valid;
