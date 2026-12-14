@@ -7,6 +7,8 @@
 命令 `0x11` 回 `ERROR` 码 `1`，其余字段和命令不变。
 状态帧偏移 38 上报小桌板遇阻档位（1～3 档，0 表示现场自定义阈值）；命令 `0x12` 按档位设置
 遇阻灵敏度，命令 `0x10` 仍可写入任意原始阈值用于精细标定。
+状态帧扩展到 54 字节：偏移 43～53 上报压力膜 A/B 滤波值、空载基准、触发偏差与防撞档位；
+命令 `0x13` 按一档/二档/三档设置压力膜防撞灵敏度，写入 NVS 断电保持。
 普通文本日志与二进制帧共用 USB Serial/JTAG，`od2_console` 的文本命令继续可用。
 
 ## 启用方式
@@ -55,7 +57,7 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 
 错误码：`0` BAD_ARG、`1` UNSUPPORTED、`2` REJECTED、`3` BAD_FRAME。
 
-## 3. 状态 payload（43 字节）
+## 3. 状态 payload（54 字节）
 
 | 偏移 | 类型 | 字段 | 说明 |
 |---|---|---|---|
@@ -77,8 +79,14 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 | 37 | u8 | `tof_flags` | bit0 ready、1 sampled、2 valid、3 too_close、4 error |
 | 38 | u8 | `kb_stall_level` | 小桌板遇阻档位，1 一档最灵敏、2 二档、3 三档最钝；0 表示阈值不属于任何档位（现场自定义标定），旧固件固定为 0 |
 | 39 | i32 | `kb_collision_delta` | Iq 突变碰撞阈值原始值，当前分支无数据源，恒为 0 |
+| 43 | i16 | `pressure_filtered_a` | 压力膜 A 路滤波值，ADC 计数，`-1` 尚未取得 |
+| 45 | i16 | `pressure_filtered_b` | 压力膜 B 路滤波值，ADC 计数，`-1` 尚未取得 |
+| 47 | i16 | `pressure_baseline_a` | 压力膜 A 路空载基准，ADC 计数，`-1` 尚未建立 |
+| 49 | i16 | `pressure_baseline_b` | 压力膜 B 路空载基准，ADC 计数，`-1` 尚未建立 |
+| 51 | u16 | `pressure_delta` | 压力膜触发偏差，ADC 计数 |
+| 53 | u8 | `pressure_level` | 压力膜防撞档位，1 一档最灵敏、2 二档、3 三档最钝；0 表示偏差不属于任何档位 |
 
-帧总长 49 字节；50 Hz 约 2.45 KB/s。旧版 39 字节状态帧仍可解析，此时 `kb_collision_delta` 视为无效。
+帧总长 60 字节；50 Hz 约 3.0 KB/s。旧版 39/43 字节状态帧仍可解析，此时压力膜字段视为无效。
 
 当前分支（`binary-protocol`）未合入 Iq 突变防撞改动，因此偏移 25、31、39 与 `kb_flags` bit8
 恒为 0；`kb_pos_um`、`kb_target_um`、`kb_speed_raw` 由当前契约的浮点毫米和 rpm 换算。
@@ -112,6 +120,7 @@ ACK 只表示已受理，动作结果以状态帧为准。
 | `0x10` | `KEYBOARD_COLLISION_LIMIT` | i32 Iq 绝对阈值 | 1..32767；BLE `keyboard_speed_loop_stall_current_raw`、USB `keyboard stall-current` 为同一参数 |
 | `0x11` | `KEYBOARD_COLLISION_DELTA` | i32 Iq 突变阈值 | 当前分支不支持，回 `ERROR` 码 `1` |
 | `0x12` | `KEYBOARD_STALL_LEVEL` | i32 遇阻档位 | 1..3；一档 5120、二档 6144、三档 6656 raw |
+| `0x13` | `PRESSURE_LEVEL` | i32 压力膜防撞档位 | 1..3；一档 200、二档 400、三档 800 delta |
 
 ### 4.2 桌子命令
 
@@ -284,6 +293,22 @@ AA 55 02 10 0D 22 70
 三档            AA 55 06 10 12 03 00 00 00 ...
 ```
 
+#### `0x13` PRESSURE_LEVEL
+
+- 用一档/二档/三档语义设置压力膜防撞触发偏差，避免上位机记忆 ADC 原始计数。
+- 档位与偏差映射：一档 `200`（最灵敏）、二档 `400`（出厂默认）、三档 `800`（最钝）；暂定值需实机标定。
+- 档位写入 NVS（命名空间 `od2_press`），断电后保持；上电无记录或数值越界时回退二档。
+- 档位取值 `1..3` 之外（含 `0`、`4`）回 `ERROR` 码 `0`（BAD_ARG），偏差保持不变；NVS 写入失败同样回执失败且不生效。
+- 状态帧偏移 51 回读当前偏差，偏移 53 回读档位；当前只有档位命令，无原始偏差精调命令，偏移 53 理论上不会出现 `0`，保留 `0` 语义给现场自定义场景。
+- 与 USB `pressure level` 共用同一参数；档位只改变触发偏差，采样、滤波、空载基准和回退逻辑均不变。
+- 固件映射：`OD2_CMD_PRESSURE_LEVEL`。
+
+```text
+一档            AA 55 06 10 13 01 00 00 00 ...
+二档            AA 55 06 10 13 02 00 00 00 ...
+三档            AA 55 06 10 13 03 00 00 00 ...
+```
+
 ### 4.4 通用命令
 
 #### `0x0E` STATE_GET
@@ -322,6 +347,7 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | `KEYBOARD_SPEED/ACCELERATION` | 速度、加速度设置 | 同左 |
 | `KEYBOARD_COLLISION_LIMIT` | 防撞阈值输入（原始值） | Iq 绝对阈值输入 |
 | `KEYBOARD_STALL_LEVEL` | 防撞档位 1～3 下拉 | 防撞档位 1～3 下拉 |
+| `PRESSURE_LEVEL` | 压力膜防撞档位 1～3 下拉 | 压力膜防撞档位 1～3 下拉 |
 | `KEYBOARD_STOP/EMERGENCY_STOP` | 停止/急停 | 同左 |
 | `KEYBOARD_HOME` | 回零 | 回零 / 快捷 0 mm |
 | `KEYBOARD_CLEAR_FAULT` | 清障 | 清障 |
@@ -345,13 +371,15 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | 小桌板速度 | `kb_speed_raw / 10` rpm |
 | 电流与阈值 | `kb_iq_raw`、`kb_iq_delta_raw`、`kb_collision_limit`、`kb_collision_delta` |
 | 遇阻档位 | `kb_stall_level`（1～3，0 表示自定义阈值） |
+| 压力膜 | `pressure_filtered_a`、`pressure_filtered_b` 滤波曲线；`pressure_baseline_a/b` 基准线；`pressure_delta` 阈值带 |
+| 压力膜档位 | `pressure_level`（1～3，0 表示自定义偏差） |
 | 碰撞触发 | `kb_flags` bit7 或 `kb_fault == 0x80` |
 
 ## 7. 浏览器上位机
 
 浏览器版位于固件工程根目录 `od2_ble/index.html`，使用 Web Serial 连接同一 COM 口，
-解析 D2 帧、绘制五张波形并提供快捷控制，其中小桌板卡片提供“遇阻档位”下拉（1～3 档）
-与原始 Iq 绝对阈值输入。需要通过 `localhost` 打开：
+解析 D2 帧、绘制六张波形并提供快捷控制，其中小桌板卡片提供“遇阻档位”下拉（1～3 档）
+与原始 Iq 绝对阈值输入，压力卡片提供“压力档位”下拉（1～3 档）与 A/B 滤波波形。需要通过 `localhost` 打开：
 
 ```bash
 cd od2_ble
