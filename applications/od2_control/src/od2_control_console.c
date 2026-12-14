@@ -21,6 +21,7 @@
 #include "od2_events.h"
 #include "od2_follow_service.h"
 #include "od2_keyboard.h"
+#include "od2_pressure_guard.h"
 #include "od2_supervisor.h"
 #include "od2_sys_notify_bridge.h"
 #include "sys_notify.h"
@@ -226,6 +227,29 @@ static void handle_keyboard_command(char *line)
     print_command_result("keyboard", publish_console_command(&command));
 }
 
+/* pressure level <1..3>：按档位设置压力膜防撞触发偏差并写入 NVS。 */
+static void handle_pressure_command(char *line)
+{
+    const char *operation = next_token(&line);
+    od2_command_t command = { .source = OD2_SOURCE_USB_CONSOLE };
+
+    if (operation == NULL || strcasecmp(operation, "level") != 0) {
+        puts("usage: pressure level <1..3>");
+        return;
+    }
+    const char *level_text = next_token(&line);
+    long level = 0;
+    if (!parse_integer(level_text, &level) ||
+        level < (long)OD2_PRESSURE_LEVEL_MIN ||
+        level > (long)OD2_PRESSURE_LEVEL_MAX) {
+        puts("pressure level: range must be 1..3 (1 most sensitive)");
+        return;
+    }
+    command.type = OD2_CMD_PRESSURE_LEVEL;
+    command.int_value = (int32_t)level;
+    print_command_result("pressure level", publish_console_command(&command));
+}
+
 
 /* 汇总桌面、小桌板、跟随、控制和服务状态。 */
 static void handle_status_command(char *line)
@@ -259,6 +283,14 @@ static void handle_status_command(char *line)
            keyboard.iq_current_raw, keyboard.iq_current_valid,
            keyboard.speed_loop_stall_current_raw, (unsigned)keyboard.speed_loop_stall_level,
            keyboard.fault_latched, keyboard.mode_failed);
+    /* 压力膜遥测：滤波值、基准与档位来源于保护组件快照。 */
+    od2_pressure_guard_snapshot_t pressure = { 0 };
+    od2_pressure_guard_snapshot(&pressure);
+    printf("pressure_protection: filtered_a=%d filtered_b=%d base_a=%d base_b=%d "
+           "delta=%u level=%u\r\n",
+           pressure.filtered_a_raw, pressure.filtered_b_raw, pressure.baseline_a_raw,
+           pressure.baseline_b_raw, (unsigned)pressure.delta_raw,
+           (unsigned)od2_pressure_level_from_delta_raw(pressure.delta_raw));
     printf("follow: state=%u enabled=%u delta=%umm cycle=%u\r\n",
            (unsigned)follow.state, follow.follow_enabled,
            (unsigned)follow.follow_height_delta_mm, (unsigned)follow.cycle_active);
@@ -282,6 +314,7 @@ static const od2_console_command_t s_console_commands[] = {
     { "height", "move desk to height in mm", handle_height_command },
     { "desk", "desk stop, retreat or gear run|save", handle_desk_command },
     { "keyboard", "position, stop, follow, follow-delta, stall-current, stall-level", handle_keyboard_command },
+    { "pressure", "level <1..3> pressure anti-collision sensitivity", handle_pressure_command },
     { "status", "show desk, keyboard, follow and resources", handle_status_command },
 };
 

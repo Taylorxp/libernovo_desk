@@ -33,3 +33,33 @@ uint8_t od2_keyboard_stall_level_from_raw(uint16_t current_raw)
     }
     return 0U;
 }
+
+/* 压力膜档位到触发偏差的唯一映射，档位越界时返回 0 供调用方拒绝。 */
+uint16_t od2_pressure_level_delta_raw(uint8_t level)
+{
+    switch (level) {
+    case 1U:
+        return OD2_PRESSURE_LEVEL_1_DELTA_RAW;
+    case 2U:
+        return OD2_PRESSURE_LEVEL_2_DELTA_RAW;
+    case 3U:
+        return OD2_PRESSURE_LEVEL_3_DELTA_RAW;
+    default:
+        return 0U;
+    }
+}
+
+/* 反查压力膜档位只用于状态上报，自定义偏差不属于任何档位。 */
+uint8_t od2_pressure_level_from_delta_raw(uint16_t delta_raw)
+{
+    if (delta_raw == OD2_PRESSURE_LEVEL_1_DELTA_RAW) {
+        return 1U;
+    }
+    if (delta_raw == OD2_PRESSURE_LEVEL_2_DELTA_RAW) {
+        return 2U;
+    }
+    if (delta_raw == OD2_PRESSURE_LEVEL_3_DELTA_RAW) {
+        return 3U;
+    }
+    return 0U;
+}

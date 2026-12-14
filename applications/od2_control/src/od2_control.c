@@ -798,6 +798,10 @@ static esp_err_t dispatch_command(const od2_command_t *command)
         }
         return od2_follow_service_set_height_delta((uint16_t)command->int_value);
     }
+    /* 压力膜档位由保护组件自行换算偏差并写入 NVS，不进入应用参数表。 */
+    if (command->type == OD2_CMD_PRESSURE_LEVEL) {
+        return od2_pressure_guard_set_level((uint8_t)command->int_value);
+    }
     if (command->type == OD2_CMD_DESK_GEAR_SAVE) {
         return save_gear((uint8_t)command->int_value);
     }

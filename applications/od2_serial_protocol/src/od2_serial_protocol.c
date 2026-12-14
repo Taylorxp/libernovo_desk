@@ -22,6 +22,7 @@
 #include "od2_desk_service.h"
 #include "od2_events.h"
 #include "od2_keyboard.h"
+#include "od2_pressure_guard.h"
 #include "od2_sys_notify_bridge.h"
 #include "od2_tof_service.h"
 #include "sys_notify.h"
@@ -31,7 +32,8 @@ enum {
     PROTOCOL_TASK_PRIORITY = 3U,
     PROTOCOL_PERIOD_MS = 20U,
     FRAME_MAX_BYTES = 64U,
-    STATE_PAYLOAD_BYTES = 43U,
+    /* 43 字节基础状态 + 11 字节压力膜遥测（43..53），总长 54。 */
+    STATE_PAYLOAD_BYTES = 54U,
     FRAME_HEADER_BYTES = 2U,
     FRAME_CRC_BYTES = 2U,
 };
@@ -48,6 +50,8 @@ enum {
 #define COMMAND_ID_COLLISION_DELTA 0x11U
 /* 0x12 用一档/二档/三档语义设置 Iq 绝对阈值，避免上位机记忆原始值。 */
 #define COMMAND_ID_STALL_LEVEL 0x12U
+/* 0x13 用一档/二档/三档语义设置压力膜防撞触发偏差。 */
+#define COMMAND_ID_PRESSURE_LEVEL 0x13U
 
 static const char *TAG = "od2_protocol";
 static StaticTask_t s_task_control;
@@ -202,6 +206,15 @@ static void publish_state(void)
     payload[38] = keyboard.speed_loop_stall_level;
     /* 偏移 39 的 Iq 突变阈值来自防撞改动，当前分支没有数据源，固定输出 0。 */
     put_u32(payload, 39U, 0U);
+    /* 偏移 43..53 上报压力膜遥测：A/B 滤波值、基准、触发偏差与档位。 */
+    od2_pressure_guard_snapshot_t pressure = { 0 };
+    od2_pressure_guard_snapshot(&pressure);
+    put_u16(payload, 43U, (uint16_t)pressure.filtered_a_raw);
+    put_u16(payload, 45U, (uint16_t)pressure.filtered_b_raw);
+    put_u16(payload, 47U, (uint16_t)pressure.baseline_a_raw);
+    put_u16(payload, 49U, (uint16_t)pressure.baseline_b_raw);
+    put_u16(payload, 51U, pressure.delta_raw);
+    payload[53] = od2_pressure_level_from_delta_raw(pressure.delta_raw);
     send_frame(FRAME_CMD_STATE, payload, sizeof(payload));
 }
 
@@ -386,6 +399,9 @@ static void handle_command_frame(const uint8_t *body, size_t body_length)
         break;
     case COMMAND_ID_STALL_LEVEL:
         handle_int_command(command_id, body, body_length, OD2_CMD_KEYBOARD_STALL_LEVEL);
+        break;
+    case COMMAND_ID_PRESSURE_LEVEL:
+        handle_int_command(command_id, body, body_length, OD2_CMD_PRESSURE_LEVEL);
         break;
     default:
         send_error(command_id, 1U);

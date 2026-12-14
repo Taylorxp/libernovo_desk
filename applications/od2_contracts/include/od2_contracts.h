@@ -25,6 +25,14 @@
 #define OD2_KEYBOARD_STALL_LEVEL_2_RAW 6144U /**< 二档 Iq 绝对阈值，约 0.75 A，与驱动默认值一致。 */
 #define OD2_KEYBOARD_STALL_LEVEL_3_RAW 6656U /**< 三档 Iq 绝对阈值，约 0.81 A。 */
 
+#define OD2_PRESSURE_LEVEL_MIN 1U /**< 压力膜防撞档位下限，一档最灵敏。 */
+#define OD2_PRESSURE_LEVEL_MAX 3U /**< 压力膜防撞档位上限，三档最钝。 */
+#define OD2_PRESSURE_DELTA_MIN_RAW 1U    /**< 压力膜触发偏差下限，单位 ADC 计数。 */
+#define OD2_PRESSURE_DELTA_MAX_RAW 2000U /**< 压力膜触发偏差上限，单位 ADC 计数，沿用参考工程设计范围。 */
+#define OD2_PRESSURE_LEVEL_1_DELTA_RAW 200U /**< 一档触发偏差，最灵敏；暂定值需实机标定。 */
+#define OD2_PRESSURE_LEVEL_2_DELTA_RAW 400U /**< 二档触发偏差，出厂默认，与参考工程一致。 */
+#define OD2_PRESSURE_LEVEL_3_DELTA_RAW 800U /**< 三档触发偏差，最钝；暂定值需实机标定。 */
+
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM 15U
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM 50U
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM 30U
@@ -45,6 +53,20 @@ uint16_t od2_keyboard_stall_level_raw(uint8_t level);
  * @return 匹配的档位；阈值不在档位表中（现场自定义标定值）时返回 0。
  */
 uint8_t od2_keyboard_stall_level_from_raw(uint16_t current_raw);
+
+/**
+ * @brief 把压力膜防撞档位换算为触发偏差原始值。
+ * @param[in] level 档位，有效范围 OD2_PRESSURE_LEVEL_MIN～OD2_PRESSURE_LEVEL_MAX。
+ * @return 对应档位的触发偏差；档位越界时返回 0，调用方必须按非法参数处理。
+ */
+uint16_t od2_pressure_level_delta_raw(uint8_t level);
+
+/**
+ * @brief 由压力膜触发偏差原始值反查防撞档位，供状态上报使用。
+ * @param[in] delta_raw 当前触发偏差原始值。
+ * @return 匹配的档位；偏差不在档位表中（现场自定义标定值）时返回 0。
+ */
+uint8_t od2_pressure_level_from_delta_raw(uint16_t delta_raw);
 
 /** 事件归属组件。 */
 typedef enum od2_component {
@@ -110,6 +132,7 @@ typedef enum od2_command_type {
     OD2_CMD_STATE_QUERY,
     OD2_CMD_MESH_RESET,
     OD2_CMD_KEYBOARD_STALL_LEVEL, /**< 按 1～3 档选择遇阻 Iq 绝对阈值，int_value 为档位；追加在末尾以免位移既有数值。 */
+    OD2_CMD_PRESSURE_LEVEL, /**< 按 1～3 档选择压力膜防撞触发偏差，int_value 为档位；追加在末尾以免位移既有数值。 */
 } od2_command_type_t;
 
 /** 统一命令对象，尺寸固定以便跨队列和系统通知传递。 */

@@ -9,6 +9,8 @@
 
 #include "app_log.h"
 #include "bsp_pressure_film.h"
+#include "freertos/FreeRTOS.h"
+#include "nvs.h"
 #include "od2_board.h"
 
 /** 压力膜保护参数；delta 沿用参考工程默认值，最终值需实机标定。 */
@@ -38,6 +40,10 @@ enum {
     PRESSURE_FILM_REARM_DESK_MASK = 1U << 0,          /**< 桌面重新准入屏蔽位。 */
     PRESSURE_FILM_REARM_TRAY_MASK = 1U << 1,          /**< 小桌板重新准入屏蔽位。 */
 };
+
+/* 压力膜防撞档位的 NVS 持久化：独立命名空间只保存触发偏差原始值。 */
+#define PRESSURE_FILM_NVS_NAMESPACE "od2_press"
+#define PRESSURE_FILM_NVS_KEY_DELTA  "delta"
 
 /** 小桌板停稳位置容差，单位 mm。 */
 static const float s_tray_still_mm = 0.1F;
@@ -103,6 +109,16 @@ typedef struct pressure_film_guard_state {
 
 static pressure_film_guard_state_t s_guard;
 static bool s_is_started;
+
+/* 遥测快照：控制任务写入、协议任务读取，用自旋锁保证跨任务一致性；
+ * 静态初值按“尚未取得/未建立”初始化，避免组件未启动时上报出 0 计数。 */
+static od2_pressure_guard_snapshot_t s_telemetry = {
+    .filtered_a_raw = -1,
+    .filtered_b_raw = -1,
+    .baseline_a_raw = -1,
+    .baseline_b_raw = -1,
+};
+static portMUX_TYPE s_telemetry_lock = portMUX_INITIALIZER_UNLOCKED;
 
 /* 判断原始计数是否为本轮有效采样；饱和值仍保留用于保护和显示。 */
 static bool prv_raw_is_present(int32_t raw)
@@ -703,6 +719,86 @@ void od2_pressure_guard_note_motion(const od2_command_t *command, const od2_desk
     }
 }
 
+/* 控制任务每拍末尾把滤波值、基准和触发偏差发布到自旋锁保护的遥测快照。 */
+static void prv_publish_telemetry(void)
+{
+    const int32_t filtered_a = prv_filtered_raw(0U);
+    const int32_t filtered_b = prv_filtered_raw(1U);
+    od2_pressure_guard_snapshot_t telemetry = {
+        .filtered_a_raw = filtered_a >= 0 ? (int16_t)filtered_a : -1,
+        .filtered_b_raw = filtered_b >= 0 ? (int16_t)filtered_b : -1,
+        .baseline_a_raw = s_guard.calibration_a.ready ? (int16_t)s_guard.calibration_a.baseline_raw : -1,
+        .baseline_b_raw = s_guard.calibration_b.ready ? (int16_t)s_guard.calibration_b.baseline_raw : -1,
+        .delta_raw = s_guard.delta_raw,
+    };
+
+    portENTER_CRITICAL(&s_telemetry_lock);
+    s_telemetry = telemetry;
+    portEXIT_CRITICAL(&s_telemetry_lock);
+}
+
+/* 从 NVS 加载触发偏差；无记录或越界值回退到默认档位并记录原因。 */
+static uint16_t prv_load_delta_from_nvs(void)
+{
+    nvs_handle_t handle = 0;
+
+    if (nvs_open(PRESSURE_FILM_NVS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) {
+        /* 首次上电无命名空间属正常情况，静默使用默认档位。 */
+        return PRESSURE_FILM_DELTA_RAW;
+    }
+    uint16_t stored_raw = 0;
+    const esp_err_t error = nvs_get_u16(handle, PRESSURE_FILM_NVS_KEY_DELTA, &stored_raw);
+    nvs_close(handle);
+    if (error != ESP_OK || stored_raw < OD2_PRESSURE_DELTA_MIN_RAW ||
+        stored_raw > OD2_PRESSURE_DELTA_MAX_RAW) {
+        APP_LOGW(TAG, "Pressure delta in NVS invalid error=%d stored=%u, fallback to default",
+                 (int)error, (unsigned)stored_raw);
+        return PRESSURE_FILM_DELTA_RAW;
+    }
+    return stored_raw;
+}
+
+/* 档位换算为触发偏差后立即写 NVS；保存失败时保持旧偏差并返回错误。 */
+esp_err_t od2_pressure_guard_set_level(uint8_t level)
+{
+    const uint16_t delta_raw = od2_pressure_level_delta_raw(level);
+
+    if (delta_raw == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_is_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    nvs_handle_t handle = 0;
+    esp_err_t error = nvs_open(PRESSURE_FILM_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (error == ESP_OK) {
+        error = nvs_set_u16(handle, PRESSURE_FILM_NVS_KEY_DELTA, delta_raw);
+        if (error == ESP_OK) {
+            error = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+    if (error != ESP_OK) {
+        APP_LOGE(TAG, "Pressure level save failed level=%u error=%d", (unsigned)level, (int)error);
+        return error;
+    }
+    /* 与 tick 同为控制任务上下文串行执行，直接更新保护判定使用的偏差。 */
+    s_guard.delta_raw = delta_raw;
+    APP_LOGI(TAG, "Pressure level set level=%u delta=%u", (unsigned)level, (unsigned)delta_raw);
+    return ESP_OK;
+}
+
+/* 读取遥测快照；自旋锁拷贝保证协议任务读到一组一致的波形数据。 */
+void od2_pressure_guard_snapshot(od2_pressure_guard_snapshot_t *snapshot)
+{
+    if (snapshot == NULL) {
+        return;
+    }
+    portENTER_CRITICAL(&s_telemetry_lock);
+    *snapshot = s_telemetry;
+    portEXIT_CRITICAL(&s_telemetry_lock);
+}
+
 /* 推进一次采样和保护状态机；控制任务每 10 ms 调用，内部按 20 ms 采样。 */
 void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
                              od2_pressure_guard_action_t *action)
@@ -724,6 +820,8 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
         sample_updated = true;
     }
     prv_log_status(now_ms);
+    /* 每拍发布一次遥测快照；协议任务按 20 ms 读取，滞后一拍基准不影响波形。 */
+    prv_publish_telemetry();
 
     if (s_guard.phase == PRESSURE_FILM_PHASE_IDLE) {
         prv_rearm_stopped_axes(view);
@@ -787,7 +885,7 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
     }
 }
 
-/* 启动保护组件；仅清空静态状态，不创建任何资源。 */
+/* 启动保护组件；从 NVS 恢复触发偏差，仅初始化静态状态，不创建任何资源。 */
 esp_err_t od2_pressure_guard_start(void)
 {
     if (s_is_started) {
@@ -798,15 +896,25 @@ esp_err_t od2_pressure_guard_start(void)
         .filtered_b_q8 = -1,
         .raw_a = -1,
         .raw_b = -1,
-        .delta_raw = PRESSURE_FILM_DELTA_RAW,
+        .delta_raw = prv_load_delta_from_nvs(),
         .phase = PRESSURE_FILM_PHASE_IDLE,
     };
+    portENTER_CRITICAL(&s_telemetry_lock);
+    s_telemetry = (od2_pressure_guard_snapshot_t){
+        .filtered_a_raw = -1,
+        .filtered_b_raw = -1,
+        .baseline_a_raw = -1,
+        .baseline_b_raw = -1,
+        .delta_raw = s_guard.delta_raw,
+    };
+    portEXIT_CRITICAL(&s_telemetry_lock);
     s_is_started = true;
-    APP_LOGI(TAG, "Pressure guard started delta=%u", (unsigned)s_guard.delta_raw);
+    APP_LOGI(TAG, "Pressure guard started delta=%u level=%u", (unsigned)s_guard.delta_raw,
+             (unsigned)od2_pressure_level_from_delta_raw(s_guard.delta_raw));
     return ESP_OK;
 }
 
-/* 停止保护组件并丢弃基准、候选、滤波和事务状态。 */
+/* 停止保护组件并丢弃基准、候选、滤波和事务状态；NVS 中的档位保留。 */
 void od2_pressure_guard_stop(void)
 {
     s_guard = (pressure_film_guard_state_t){ 0 };

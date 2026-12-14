@@ -32,6 +32,15 @@ typedef struct od2_pressure_guard_action {
     bool retract_desk;    /**< 需要向升降控制盒发送原生遇阻回退指令（0x68）。 */
 } od2_pressure_guard_action_t;
 
+/** 压力膜遥测快照：滤波值、空载基准与触发偏差，供协议任务跨任务读取。 */
+typedef struct od2_pressure_guard_snapshot {
+    int16_t filtered_a_raw; /**< A 路滤波值，单位 ADC 计数；-1 表示尚未取得。 */
+    int16_t filtered_b_raw; /**< B 路滤波值，单位 ADC 计数；-1 表示尚未取得。 */
+    int16_t baseline_a_raw; /**< A 路空载基准，单位 ADC 计数；-1 表示尚未建立。 */
+    int16_t baseline_b_raw; /**< B 路空载基准，单位 ADC 计数；-1 表示尚未建立。 */
+    uint16_t delta_raw;     /**< 当前触发偏差；档位由 od2_pressure_level_from_delta_raw() 反查。 */
+} od2_pressure_guard_snapshot_t;
+
 /**
  * @brief 启动压力膜保护组件。
  *
@@ -74,6 +83,25 @@ bool od2_pressure_guard_blocks_command(const od2_command_t *command);
  */
 void od2_pressure_guard_note_motion(const od2_command_t *command,
                                     const od2_desk_snapshot_t *desk);
+
+/**
+ * @brief 按 1～3 档设置压力膜防撞触发偏差并写入 NVS。
+ *
+ * @param[in] level 防撞档位，有效范围 OD2_PRESSURE_LEVEL_MIN～OD2_PRESSURE_LEVEL_MAX。
+ * @return 档位非法返回 ESP_ERR_INVALID_ARG；NVS 写入失败返回对应错误；
+ *         成功返回 ESP_OK 并立即生效。
+ * @note 只能在控制任务上下文调用（与 od2_pressure_guard_tick 串行）；
+ *       NVS 保存失败时保持旧偏差不变并返回错误。
+ */
+esp_err_t od2_pressure_guard_set_level(uint8_t level);
+
+/**
+ * @brief 读取压力膜遥测快照，供串口协议状态帧跨任务使用。
+ *
+ * @param[out] snapshot 非空时写入当前滤波值、基准和触发偏差。
+ * @note 内部使用自旋锁拷贝，可在任意任务上下文调用。
+ */
+void od2_pressure_guard_snapshot(od2_pressure_guard_snapshot_t *snapshot);
 
 #ifdef __cplusplus
 }
