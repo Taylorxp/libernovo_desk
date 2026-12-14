@@ -101,6 +101,13 @@
       <input id="traySlider" type="range" min="0" max="225" value="100" style="width:100%">
       <div class="row"><label>速度 / rpm</label><input id="traySpeed" type="number" min="1" max="210" value="120"><button id="traySpeedSet">设置</button></div>
       <div class="row"><label>加速 / ms/rpm</label><input id="trayAccel" type="number" min="0" max="255" value="10"><button id="trayAccelSet">设置</button></div>
+      <div class="row"><label>遇阻档位</label>
+        <select id="trayStallLevel" title="一档最灵敏、三档最钝">
+          <option value="1">一档（最灵敏）</option>
+          <option value="2" selected>二档（默认）</option>
+          <option value="3">三档（最钝）</option>
+        </select>
+        <button id="trayStallLevelSet">设置</button></div>
       <div class="row"><label>Iq 绝对阈值</label><input id="trayCollisionLimit" type="number" min="1" max="32767" value="8192"><button id="trayCollisionLimitSet">设置</button></div>
       <div class="row"><label>Iq 突变阈值</label><input id="trayCollisionDelta" type="number" min="1" max="32767" value="2048"><button id="trayCollisionDeltaSet">设置</button></div>
       <div class="grid-buttons">
@@ -157,6 +164,7 @@
         <span>Iq 电流</span><span id="mIq">--</span>
         <span>Iq 突变</span><span id="mDelta">--</span>
         <span>Iq 绝对阈值</span><span id="mLimit">--</span>
+        <span>遇阻档位</span><span id="mStallLevel">--</span>
         <span>Iq 突变阈值</span><span id="mDeltaLimit">--</span>
         <span>温度</span><span id="mTemp">--</span>
         <span>故障码</span><span id="mFault">--</span>
@@ -192,12 +200,13 @@ const COMMAND_IDS = {
   KEYBOARD_SPEED: 0x08, KEYBOARD_ACCELERATION: 0x09, KEYBOARD_STOP: 0x0A,
   KEYBOARD_EMERGENCY_STOP: 0x0B, KEYBOARD_HOME: 0x0C, KEYBOARD_CLEAR_FAULT: 0x0D,
   STATE_GET: 0x0E, KEYBOARD_COLLISION_LIMIT: 0x10, KEYBOARD_COLLISION_DELTA: 0x11,
+  KEYBOARD_STALL_LEVEL: 0x12,
 };
 const COMMAND_NAMES = Object.fromEntries(Object.entries(COMMAND_IDS).map(([k, v]) => [v, k]));
 const INTEGER_COMMANDS = new Set([
   "DESK_HEIGHT", "DESK_GEAR_RUN", "DESK_GEAR_SAVE", "DESK_SPEED_LIMIT",
   "DESK_RUN_SPEED", "KEYBOARD_SPEED", "KEYBOARD_ACCELERATION",
-  "KEYBOARD_COLLISION_LIMIT", "KEYBOARD_COLLISION_DELTA",
+  "KEYBOARD_COLLISION_LIMIT", "KEYBOARD_COLLISION_DELTA", "KEYBOARD_STALL_LEVEL",
 ]);
 const MOTION_ACTIONS = { stop: 0, up: 1, down: 2, emergency_stop: 3 };
 
@@ -291,6 +300,7 @@ function decodeState(payload) {
     flags: view.getUint16(33, true),
     tof: view.getInt16(35, true),
     tofFlags: view.getUint8(37),
+    stallLevel: payload.length >= 43 ? view.getUint8(38) : 0,
   };
 }
 
@@ -338,6 +348,7 @@ function updateReadouts(state) {
   $("mIq").textContent = state.iqRaw;
   $("mDelta").textContent = state.iqDelta;
   $("mLimit").textContent = state.collisionLimit;
+  $("mStallLevel").textContent = state.stallLevel > 0 ? `${state.stallLevel} 档` : "自定义";
   $("mDeltaLimit").textContent = state.collisionDelta ?? "--";
   $("mTemp").textContent = state.temperature;
   const fault = $("mFault");
@@ -649,6 +660,7 @@ function bindControls() {
   $("traySlider").addEventListener("change", () => sendCommand("KEYBOARD_POSITION", Number($("trayPosition").value)));
   $("traySpeedSet").addEventListener("click", () => sendCommand("KEYBOARD_SPEED", Number($("traySpeed").value)));
   $("trayAccelSet").addEventListener("click", () => sendCommand("KEYBOARD_ACCELERATION", Number($("trayAccel").value)));
+  $("trayStallLevelSet").addEventListener("click", () => sendCommand("KEYBOARD_STALL_LEVEL", Number($("trayStallLevel").value)));
   $("trayCollisionLimitSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_LIMIT", Number($("trayCollisionLimit").value)));
   $("trayCollisionDeltaSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_DELTA", Number($("trayCollisionDelta").value)));
   $("trayStop").addEventListener("click", () => sendCommand("KEYBOARD_STOP"));
