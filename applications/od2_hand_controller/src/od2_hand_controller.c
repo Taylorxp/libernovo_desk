@@ -36,6 +36,8 @@ enum {
     HAND_FOLLOW_STATUS_DISPLAY_MS = 2000U,
     // 童锁 LOC 提示窗口时长，到期后自动回落桌高。
     HAND_CHILD_LOCK_DISPLAY_MS = 2000U,
+    // 最近一次错误帧后故障码的短提示时长，结束后回桌高显示，不锁存故障。
+    HAND_DESK_FAULT_DISPLAY_MS = 2000U,
     HAND_UNPAIR_HOLD_MS = 2000U,
     HAND_UNPAIR_FLASH_MS = 200U,
     HAND_UNPAIR_FLASH_PHASES = 6U,
@@ -83,6 +85,7 @@ static struct {
 } s_unpair_gesture;
 static char s_last_display_text[4] = { ' ', ' ', ' ', '\0' };
 static uint8_t s_last_decimal_point_mask;
+static uint8_t s_last_fault_display_code; /**< 最近一次已打印日志的故障码，0 表示无故障。 */
 
 /* 发布统一命令，所有输入源共用相同控制路径。 */
 static void publish_command(const od2_command_t *source_command)
@@ -211,7 +214,32 @@ static void begin_child_lock_display(uint32_t now_ms)
              (unsigned long)s_child_lock_display_until_ms);
 }
 
-/* 清配对提示优先显示，结束后继续原有桌高及短时状态显示。 */
+/* 把桌面错误码格式化为三位数码管字形：E01～E13、H01、LOC，其余非零码显示 Err。 */
+static void format_desk_fault(uint8_t error_code, char text[4])
+{
+    if (error_code >= OD2_DESK_ERROR_E01_M1_OVERCURRENT && error_code <= OD2_DESK_ERROR_E13_CTL_LINK) {
+        text[0] = 'E';
+        text[1] = (char)('0' + (error_code / 10U));
+        text[2] = (char)('0' + (error_code % 10U));
+    } else if (error_code == OD2_DESK_ERROR_H01_WORK_PROTECTION ||
+               error_code == OD2_DESK_ERROR_H01_OVERHEAT) {
+        text[0] = 'H';
+        text[1] = '0';
+        text[2] = '1';
+    } else if (error_code == OD2_DESK_ERROR_LOC_KEY_LOCK) {
+        text[0] = 'L';
+        text[1] = 'O';
+        text[2] = 'C';
+    } else {
+        // 字库没有小写 r，使用 'R' 段码显示 Err 的两个 r。
+        text[0] = 'E';
+        text[1] = 'R';
+        text[2] = 'R';
+    }
+    text[3] = '\0';
+}
+
+/* 显示优先级：清配对 bLE、童锁 LOC、RST、桌面故障短提示、档位保存反馈、随动状态，否则显示变精度桌高。 */
 static void update_display(uint32_t now_ms)
 {
     if (s_unpair_gesture.flashing) {
@@ -238,6 +266,24 @@ static void update_display(uint32_t now_ms)
     if (s_reset_display_active) {
         (void)od2_gn1650_display_text("RST", 0U);
         return;
+    }
+    // 只提示桌面控制器故障；小桌板电机故障仍由 BLE/串口上报，暂不上三数码管。
+    // 最近一次错误帧后固定窗口内短提示，窗口外回到桌高，不锁存故障。
+    if (desk.error_valid && desk.error_code != 0U &&
+        now_ms - desk.error_sampled_ms <= HAND_DESK_FAULT_DISPLAY_MS) {
+        char fault_text[4] = { ' ', ' ', ' ', '\0' };
+        format_desk_fault(desk.error_code, fault_text);
+        if (s_last_fault_display_code != desk.error_code) {
+            s_last_fault_display_code = desk.error_code;
+            APP_LOGI(TAG, "Desk fault display code=0x%02X text=%s", (unsigned)desk.error_code,
+                     fault_text);
+        }
+        (void)od2_gn1650_display_text(fault_text, 0U);
+        return;
+    }
+    if (!desk.error_valid || desk.error_code == 0U) {
+        // 故障已清除时复位日志去重状态，下次同一故障仍能打印一次。
+        s_last_fault_display_code = 0U;
     }
     if (update_gear_save_flash(now_ms)) {
         return;
@@ -606,6 +652,7 @@ esp_err_t od2_hand_controller_start(void)
     s_follow_toggle_armed = false;
     s_child_lock_display_active = false;
     s_child_lock_display_until_ms = 0U;
+    s_last_fault_display_code = 0U;
     // 童锁不持久化，启动和重新启动均恢复解锁并同步到控制快照。
     memset(&s_unpair_gesture, 0, sizeof(s_unpair_gesture));
     APP_LOGD(TAG, "SW5 gesture reset bytes=%u", (unsigned)sizeof(s_unpair_gesture));
@@ -645,6 +692,7 @@ void od2_hand_controller_stop(void)
     s_reset_reported_for_press = false;
     s_follow_display_valid = false;
     s_follow_toggle_armed = false;
+    s_last_fault_display_code = 0U;
     s_child_locked = false;
     // 停止时清除未到期的 LOC 提示窗口，重启后重新触发。
     s_child_lock_display_active = false;
