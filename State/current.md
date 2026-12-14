@@ -1,3 +1,20 @@
+# 压力膜防撞三档调节与三端波形（2026-12-15，已修改待用户编译验证）
+
+- 需求：压力膜防撞灵敏度支持按档位协议调节，固件与上位机两侧协议文档同步更新；od_studio 桌面版、od_studio 网页版（desk_html_studio）与固件仓 index.html 三端增加压力档位设置和 A/B 滤波波形。用户确认：三档 200/400/800（暂定值需实机标定）、NVS 持久化、状态帧扩展到 54 字节。
+- 契约 `applications/od2_contracts`：新增 `OD2_PRESSURE_LEVEL_MIN/MAX`（1/3）、`OD2_PRESSURE_DELTA_MIN/MAX_RAW`（1/2000）与三档偏差 `OD2_PRESSURE_LEVEL_1_DELTA_RAW=200`、`_2_=400`（与现网默认一致）、`_3_=800`；`od2_command_type_t` 末尾追加 `OD2_CMD_PRESSURE_LEVEL`；新增纯换算函数 `od2_pressure_level_delta_raw()`、`od2_pressure_level_from_delta_raw()`。
+- 压力保护 `applications/od2_pressure_guard`：新增 `od2_pressure_guard_set_level()`（校验档位→换算偏差→写 NVS `od2_press` 命名空间 `delta` 键→更新 `s_guard.delta_raw`，保存失败保持旧值并回错误）；新增 `od2_pressure_guard_snapshot()` 遥测快照访问器（portMUX 自旋锁，供协议任务跨任务读取 A/B 滤波值、基准、偏差）；`prv_publish_telemetry()` 在 tick 内每拍发布快照（基准滞后一拍不影响 50 Hz 波形）；`od2_pressure_guard_start()` 启动时经 `prv_load_delta_from_nvs()` 恢复偏差，无记录或越界（1..2000 之外）回退默认 400 并告警；CMake 增加 `nvs_flash` 依赖。
+- 控制层 `od2_control.c`：`dispatch_command()` 新增 `OD2_CMD_PRESSURE_LEVEL` 分支直通 `od2_pressure_guard_set_level()`；压力档位是配置命令，不进 `prv_command_is_motion`/`is_stop`，保护期间也不被 `od2_pressure_guard_blocks_command()` 拦截（非 IDLE 阶段改档位无害，偏差只在 IDLE 判定用）。
+- 控制台 `od2_control_console.c`：新增 `pressure level <1..3>` 文本命令（非法回用法提示）；`status` 新增 `pressure_protection` 行（filtered_a/b、base_a/b、delta、level，level 由偏差反查）。
+- 串口协议 `od2_serial_protocol.c`：新增命令 `0x13 PRESSURE_LEVEL`（i32 1..3，非法由 set_level 回 BAD_ARG）；`STATE_PAYLOAD_BYTES` 43→54，偏移 43..53 依次为 `pressure_filtered_a/b`（i16，-1 无效）、`pressure_baseline_a/b`（i16，-1 未建立）、`pressure_delta`（u16）、`pressure_level`（u8，由偏差反查）；帧 49→60 字节，50 Hz 约 3.0 KB/s。
+- 固件仓浏览器上位机 `index.html`：`decodeState` 兼容 39/43/54 字节帧（43 字节旧帧压力字段为 null 不画点）；新增"压力膜"卡片（防撞档位下拉+设置按钮下发 `0x13`）；新增"压力膜 A/B 滤波"波形（A/B 滤波实线+基准虚线）；遥测新增 6 项压力指标；charts 网格 3 行改 4 行（压力与电流各占整行 wide）。
+- od_studio 桌面版（`main` 分支工作区）：`domain/od2_protocol.py` 帧长 54、`StateSample` 新增 6 个压力字段（默认 None）、`COMMAND_IDS` 加 `PRESSURE_LEVEL=0x13`；`domain/od2_commands.py` 新增档位表/文案/校验与 6 项遥测字段；`services/od2_session.py` 投影压力读数；`ui/panels/controls.py` 新增 `PressureControls`（压力膜组，防撞档位下拉）；`ui/panels/trend_area.py` 新增第六张"压力膜滤波"双曲线图；`ui/panels/firmware_console.py` 新增 `pressure level` 参数行；测试更新为 54 字节帧并新增压力编解码/旧帧兼容/命令/UI 测试（pytest 全过、check_format/check_structure PASS）。
+- od_studio 网页版 `prototypes/desk_html_studio`：`src/domain/protocol.js` 帧长 54 与压力字段解码；`commands.js` 档位表与校验；`session.js` 读数投影与演示模式压力数据；新增 `src/ui/charts/pressure-chart.js`（A/B 滤波双曲线+基准虚线）；`index.html` 压力膜分组、第六张图、`pressure level` 调试行与手动命令示例；charts 网格 5 行改 6 行。
+- 协议文档两仓同步：固件仓与 od_studio 的 `docs/protocol/od2_binary_protocol_v2.zh.md` 均补状态帧 43..53 偏移表、`0x13` 小节、命令总表、上位机入口表与波形对应表；od_studio 版保留其 0x11 COLLISION_MARGIN 语义差异。`docs/压力膜/防撞逻辑说明.md` 新增"防撞档位"章节并修订"当前限制"（delta 档位配置与 NVS 持久化已提供）。
+- 资源：`od2_pressure_guard` 静态新增遥测快照 11 B + 自旋锁 4 B；协议任务 `publish_state` 栈上 payload +11 B（4096 B 栈可忽略）；无新增任务、队列或动态分配；NVS 写发生在控制任务（`nvs_commit` 毫秒级，与 od2_AppStored 直接保存模式一致）。
+- 行为不变项：默认二档 400 与现网完全一致；首次上电无 NVS 记录走默认；采样、滤波、空载基准学习、触发判定结构（仅 delta 来源变为可配置）、回退与失败恢复逻辑均不动；BLE 不动（维持"不提供 BLE 压力状态"边界）。
+- 验证情况（上位机部分已由助手完成）：od_studio `pytest` 全部通过、`check_format.py`/`check_structure.py` PASS；固件未编译、未烧录（按项目规则由用户执行）。
+- 待用户验证：`idf.py build flash monitor` 后 ①启动日志 `Pressure guard started delta=400 level=2` ②`pressure level 1/2/3` → delta 200/400/800 且 `status` 的 `pressure_protection` 行同步，非法 0/4 被拒 ③断电重启档位保持 ④串口 `0x13` 各档回 ACK，状态帧 60 字节、偏移 51/53 正确 ⑤三端波形 A/B 滤波曲线实时刷新，施压偏离基准触发保护 ⑥二档下施压保护行为与改前一致 ⑦至少两个资源统计周期。
+
 # 小桌板遇阻灵敏度三档协议可调（2026-12-14，已编译烧录并实机验证）
 
 - 需求：小桌板电机遇阻即停不稳定（表现为该停不停/停得晚），要求遇阻等级可通过协议按一档/二档/三档调节。用户确认三档方向为一档最灵敏、三档最钝，档位只联动 Iq 绝对阈值，并保留既有 raw 阈值命令用于精细标定。
