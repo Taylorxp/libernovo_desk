@@ -1,3 +1,41 @@
+# 小桌板遇阻灵敏度三档协议可调（2026-12-14，已编译烧录并实机验证）
+
+- 需求：小桌板电机遇阻即停不稳定（表现为该停不停/停得晚），要求遇阻等级可通过协议按一档/二档/三档调节。用户确认三档方向为一档最灵敏、三档最钝，档位只联动 Iq 绝对阈值，并保留既有 raw 阈值命令用于精细标定。
+- 契约 `applications/od2_contracts/include/od2_contracts.h`：新增 `OD2_KEYBOARD_STALL_LEVEL_MIN/MAX`（1/3）与三档阈值 `OD2_KEYBOARD_STALL_LEVEL_1_RAW=5120`、`_2_RAW=6144`（与驱动既有默认值一致）、`_3_RAW=6656`；`od2_command_type_t` 末尾追加 `OD2_CMD_KEYBOARD_STALL_LEVEL`（不位移既有枚举数值）；`od2_keyboard_snapshot_t` 新增 `speed_loop_stall_level`（0 表示阈值不属于任何档位）。
+- 契约新增 `applications/od2_contracts/src/od2_contracts.c` 与 `CMakeLists.txt` 的 `SRCS`：实现 `od2_keyboard_stall_level_raw()` 与 `od2_keyboard_stall_level_from_raw()` 两个纯换算函数。按 `docs/CODING_STANDARD.md` 第 13.1 节“头文件不得放置函数实现”，未使用 `static inline` 写法。
+- `applications/od2_keyboard/src/od2_keyboard.c`：`od2_keyboard_handle()` 新增 `OD2_CMD_KEYBOARD_STALL_LEVEL` 分支，校验 1..3 后查表并复用既有 `set_speed_loop_stall_current_raw` 驱动回调，打印 `Keyboard stall level applied` INFO 日志。
+- `applications/od2_control/src/od2_control.c`：`dispatch_command()` 把新命令加入键盘命令组；`prv_state_change_mask()` 复用 `OD2_STATE_CHANGE_KEYBOARD_STALL_CURRENT`，不新增状态位。
+- `applications/od2_control/src/od2_control_console.c`：`handle_keyboard_command()` 新增 `keyboard stall-level <1..3>`；`handle_status_command()` 的 `keyboard_protection` 行新增 `stall_level`；`keyboard` 命令帮助文本同步。
+- `applications/od2_ble/src/od2_ble_protocol.c` 与 `protocol/desk_ble/desk_ble_legacy.h`：新增字段 `keyboard_speed_loop_stall_level`，状态上报并接受下发；同帧同时出现 raw 阈值时保留 raw 优先生效，避免旧上位机回写状态字段误改灵敏度。
+- `applications/od2_serial_protocol/src/od2_serial_protocol.c`：新增命令 `0x12 KEYBOARD_STALL_LEVEL`（i32，1..3）；状态帧偏移 38 原保留字节改为上报档位 0..3，旧上位机忽略该字节即可。
+- `main/od2_m0603_driver_adapter.c`：`prv_get_snapshot()` 用当前阈值反查填充 `speed_loop_stall_level`。
+- 持久化：档位最终只写入既有 `speed_loop_stall_current_raw` 参数（NVS 参数表 v11 不做版本变更），断电后随参数表一起恢复。
+- 阈值依据（`State/current.md` 2026-12-11 实机数据）：自由匀速 Iq ≈ -3300 raw、正常加速峰值 ≈ -5000~-5200、带载峰值 6434~6973、真实阻挡 -6199~-11684 raw。因此二档 6144 保持现网行为，一档 5120 最早触发，三档 6656 覆盖带载下沿。
+- 未改变项：Iq 突变通道（仍与绝对阈值共用同一 raw 值）、速度伴随门槛 8 rpm / 5 rpm、确认样本数 3、位置无进展兜底 120/200/700 ms、外伸 230 mm 结构极限锁存语义全部保持原样。
+- 资源：快照新增 1 个 `uint8_t speed_loop_stall_level` 字段。它排在 `uint16_t speed_loop_stall_current_raw` 之后、`uint32_t iq_current_sampled_ms` 之前，使 `od2_keyboard_snapshot_t` 因 4 字节对齐由 68 字节变为 72 字节，常驻 RAM +4 字节（本机 `offsetof`/`sizeof` 实测确认）。无新增任务、队列、动态分配，任务栈不变。
+- 验证情况（2026-12-14 实机，COM5，ESP-IDF v6.0.3，`od2_new.bin` 0x9f360，APP 剩余 83%）：
+  1. 编译通过，本次改动的 7 个 C 文件全部重编且无任何 `warning:`/`error:`。
+  2. 烧录后启动日志 `Motor config ready: stall_raw=6144`，回零走 GPIO41 限位确认，`Current loop restored: elapsed_ms=77`。
+  3. `keyboard stall-level 1/2/3` → 日志 `Keyboard stall level applied: level=N current_raw=5120/6144/6656`，且 `motorcfg show` 的 `speed_loop_stall_current_raw` 同步；`status` 的 `stall_current_raw` 与 `stall_level` 一致。
+  4. 非法档位 0 与 4 被控制台拒绝（`range must be 1..3`），阈值不变。
+  5. `keyboard stall-current 7000` → `stall_level=0`（自定义），验证反查语义正确。
+  6. 持久化：设为一档后软复位，启动日志 `stall_raw=5120`，档位随 NVS 恢复。
+  7. 串口二进制 `0x12`：1/2/3 档均回 `ACK cmd=0x12`，状态帧偏移 38 依次为 1/2/3、偏移 27 依次为 5120/6144/6656；非法 4 无 ACK 且阈值保持 3 档值。验证脚本首版 LEN 少算 CMD 字节导致 `ERROR code=3`，修正后通过。
+  8. 正常运动无误停：`keyboard 150` 到位 149.057 mm，无任何堵转触发，切环 77 ms。
+  9. 遇阻验证（固定挡块方案）：初始用手顶边缘时一档 95.387 mm、二档 96.131 mm，因施力不可重复而差异不显著；改用固定硬挡块后三次位置一致。
+- 三档固定挡块实测（挡块约在托盘前方 60 mm 处、实际顶到约 84 mm）：
+
+| 档位 | 阈值 raw | 触发位置 mm | 触发 Iq raw | 速度变化 rpm | 切环 ms |
+| --- | --- | --- | --- | --- | --- |
+| 一档 | 5120 | 85.183 | -8368 | 30.1→20.1（-10.0） | 109 |
+| 二档 | 6144 | 84.668 | -9567 | 28.0→17.5（-10.5） | 109 |
+| 三档 | 6656 | 84.212 | -8936 | 27.5→18.7（-8.8） | 98 |
+
+- 实测结论：三档功能全部正确，档位与阈值映射、持久化、协议读写均验证通过。但**档位对触发位置的差异很小（约 1 mm，且不单调）**。直接原因（直接日志证据）：触发瞬间 Iq 已达 -8368～-9567 raw，远高于三档阈值，说明实际起决定作用的是“连续 3 样本 + 速度下降 ≥8 rpm”这道二次确认，而不是电流阈值本身；且挡块属于刚性硬阻挡，电流在同一采样窗口内就已远超所有档位阈值。
+- 效果定位：档位在“软阻挡/慢速顶住”场景（电流缓慢爬升、最终停在档位阈值附近）才有区分度；刚性硬物阻挡时三档几乎等效。若需要刚性阻挡也明显提前，必须修改速度下降门槛或确认样本数（`od2_m0603_link.c` 的 `IQ_STALL_SPEED_DROP_RPM`/`IQ_STALL_CONFIRM_SAMPLES`），属另一笔独立改动。
+- 实机验证后设备状态：已恢复默认二档（6144），托盘 0 mm 原点、`outer_limit=0`、`fault=0x00`、无故障锁存。
+- 遗留验证项：BLE 字段 `keyboard_speed_loop_stall_level` 的读写未实测（本轮走串口控制台与二进制协议验证，二者与 BLE 共用同一命令入口和快照）；至少两个 30 s 资源统计周期未专门观察。
+
 # 压力膜小桌板伸出阈值调整为 50 mm（2026-12-14，已实机验证通过）
 
 - 需求：双轴保护（桌面下降且小桌板伸出）的伸出判定阈值由 1 mm 调整为 50 mm，并要求用可集中调整的常量控制。
