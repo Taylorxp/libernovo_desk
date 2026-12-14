@@ -1,6 +1,6 @@
 /**
  * @file od2_pressure_guard.c
- * @brief 实现压力膜双路采样、空载基准、越限判定和急停回升保护。
+ * @brief 实现压力膜双路采样、空载基准、越限判定、急停与原生遇阻回退保护。
  */
 #include "od2_pressure_guard.h"
 
@@ -30,11 +30,10 @@ enum {
     PRESSURE_FILM_STOP_STABLE_MS = 300,               /**< 小桌板停稳确认时间。 */
     PRESSURE_FILM_STOP_TIMEOUT_MS = 3000,             /**< 小桌板停车超时。 */
     PRESSURE_FILM_STOP_RETRY_MS = 500,                /**< 急停输出重发周期。 */
-    PRESSURE_FILM_RAISE_TIMEOUT_MS = 5000,            /**< 桌面回升总时限。 */
-    PRESSURE_FILM_RAISE_RETRY_MS = 200,               /**< 回升目标续发周期。 */
-    PRESSURE_FILM_RAISE_START_GRACE_MS = 2000,        /**< 回升启动后等待首帧桌高的宽限，单位 ms。 */
-    PRESSURE_FILM_RAISE_MM = 80,                      /**< 触发后桌面回升高度。 */
-    PRESSURE_FILM_HEIGHT_TOLERANCE_MM = 3,            /**< 回升到位允许误差。 */
+    PRESSURE_FILM_RETRACT_TIMEOUT_MS = 6000,          /**< 原生遇阻回退总时限，单位 ms。 */
+    PRESSURE_FILM_RETRACT_START_WINDOW_MS = 2500,     /**< 回退生效观察窗口，超时判定指令未生效。 */
+    PRESSURE_FILM_RETRACT_STABLE_MS = 300,            /**< 回退后桌高稳定确认时间，单位 ms。 */
+    PRESSURE_FILM_RETRACT_STILL_MM = 1,               /**< 桌高变化不超过该值视为静止，单位 mm。 */
     PRESSURE_FILM_REARM_DESK_MASK = 1U << 0,          /**< 桌面重新准入屏蔽位。 */
     PRESSURE_FILM_REARM_TRAY_MASK = 1U << 1,          /**< 小桌板重新准入屏蔽位。 */
 };
@@ -47,11 +46,10 @@ static const char *TAG = "pressure_guard";
 
 /** 压力保护事务阶段。 */
 typedef enum pressure_film_phase {
-    PRESSURE_FILM_PHASE_IDLE = 0,      /**< 未触发保护。 */
-    PRESSURE_FILM_PHASE_STOPPING_BOTH, /**< 双轴急停，下一拍生成回升目标。 */
-    PRESSURE_FILM_PHASE_STOPPING_TRAY, /**< 仅急停小桌板并等待停稳。 */
-    PRESSURE_FILM_PHASE_RAISING,       /**< 执行固定目标回升。 */
-    PRESSURE_FILM_PHASE_FAILED,        /**< 保护无法完成，保持急停并锁存。 */
+    PRESSURE_FILM_PHASE_IDLE = 0,        /**< 未触发保护。 */
+    PRESSURE_FILM_PHASE_RETRACTING,      /**< 已下发原生遇阻回退，等待控制器回退并停稳。 */
+    PRESSURE_FILM_PHASE_STOPPING_TRAY,   /**< 仅急停小桌板并等待停稳。 */
+    PRESSURE_FILM_PHASE_FAILED,          /**< 保护无法完成，保持急停并锁存。 */
 } pressure_film_phase_t;
 
 /** 单路空载基准和稳定候选窗口，单位 ADC 原始计数。 */
@@ -80,14 +78,15 @@ typedef struct pressure_film_guard_state {
     uint32_t report_ms;                        /**< 最近诊断日志时刻。 */
     uint32_t trigger_ms;                       /**< 触发或结束边界时刻。 */
     uint32_t phase_started_ms;                 /**< 当前阶段起点时刻。 */
-    uint32_t last_emit_ms;                     /**< 最近回升目标输出时刻。 */
     uint32_t last_stop_emit_ms;                /**< 最近急停输出时刻。 */
     uint32_t last_recover_check_ms;            /**< 失败态最近一次恢复条件检查时刻。 */
     uint32_t trend_sampled_ms;                 /**< 最近参与趋势计算的桌高帧时刻。 */
     uint32_t tray_still_since_ms;              /**< 小桌板停稳窗口起点。 */
     uint32_t tray_still_sampled_ms;            /**< 小桌板停稳窗口最近帧时刻。 */
+    uint32_t desk_still_since_ms;              /**< 回退后桌高稳定窗口起点。 */
     int32_t trend_height_mm;                   /**< 趋势计算中的上一有效桌高。 */
-    int32_t raise_target_mm;                   /**< 固定回升目标，单位 mm。 */
+    int32_t retract_start_mm;                  /**< 触发瞬间桌高，用于判定回退是否生效。 */
+    int32_t desk_still_height_mm;              /**< 回退阶段稳定窗口参考桌高，单位 mm。 */
     float tray_still_pos_mm;                   /**< 停稳窗口起点位置，单位 mm。 */
     uint16_t delta_raw;                        /**< 本路触发绝对偏差。 */
     pressure_film_phase_t phase;               /**< 当前保护阶段。 */
@@ -96,6 +95,8 @@ typedef struct pressure_film_guard_state {
     bool trend_valid;                          /**< 已有可用于趋势比较的桌高。 */
     bool trend_descending;                     /**< 最近两帧真实桌高下降。 */
     bool tray_still_valid;                     /**< 已建立小桌板停稳窗口。 */
+    bool desk_still_valid;                     /**< 已建立回退后桌高稳定窗口。 */
+    bool retract_start_valid;                  /**< 触发瞬间桌高有效，可用作回退基准。 */
     bool stop_desk;                            /**< 本次事务同时停止桌面。 */
     bool force_stop_requested;                 /**< 停止命令请求取消回升。 */
 } pressure_film_guard_state_t;
@@ -370,12 +371,10 @@ static const char *prv_phase_name(pressure_film_phase_t phase)
     switch (phase) {
         case PRESSURE_FILM_PHASE_IDLE:
             return "idle";
-        case PRESSURE_FILM_PHASE_STOPPING_BOTH:
-            return "stopping_both";
+        case PRESSURE_FILM_PHASE_RETRACTING:
+            return "retracting";
         case PRESSURE_FILM_PHASE_STOPPING_TRAY:
             return "stopping_tray";
-        case PRESSURE_FILM_PHASE_RAISING:
-            return "raising";
         case PRESSURE_FILM_PHASE_FAILED:
             return "failed";
         default:
@@ -399,7 +398,7 @@ static void prv_log_status(uint32_t now_ms)
              prv_phase_name(s_guard.phase));
 }
 
-/* 触发保护并输出首个急停；下一拍才生成回升目标。 */
+/* 触发保护：双轴场景下发原生遇阻回退，桌板单独场景只急停小桌板。 */
 static void prv_start_transaction(const od2_pressure_guard_view_t *view,
                                   uint8_t trigger_mask,
                                   bool stop_both,
@@ -407,19 +406,24 @@ static void prv_start_transaction(const od2_pressure_guard_view_t *view,
 {
     prv_reset_calibration(&s_guard.calibration_a);
     prv_reset_calibration(&s_guard.calibration_b);
-    s_guard.phase = stop_both ? PRESSURE_FILM_PHASE_STOPPING_BOTH : PRESSURE_FILM_PHASE_STOPPING_TRAY;
+    s_guard.phase = stop_both ? PRESSURE_FILM_PHASE_RETRACTING : PRESSURE_FILM_PHASE_STOPPING_TRAY;
     s_guard.trigger_ms = view->now_ms;
     s_guard.phase_started_ms = view->now_ms;
-    s_guard.last_emit_ms = view->now_ms;
     s_guard.last_stop_emit_ms = view->now_ms;
     s_guard.stop_desk = stop_both;
-    s_guard.raise_target_mm = 0;
     s_guard.trigger_mask = trigger_mask;
     s_guard.tray_still_valid = false;
+    s_guard.desk_still_valid = false;
+    /* 记录触发瞬间桌高，后续用于确认控制器确实执行了反向回退。 */
+    s_guard.retract_start_valid = view->desk->height_valid;
+    s_guard.retract_start_mm = view->desk->height_mm;
+    s_guard.desk_still_height_mm = view->desk->height_mm;
     action->takeover = true;
     action->active = true;
-    action->stop_desk = stop_both;
+    /* 双轴场景不再先急停再抬升，改用控制盒原生遇阻回退。 */
+    action->stop_desk = false;
     action->stop_keyboard = true;
+    action->retract_desk = stop_both;
     APP_LOGW(TAG, "Pressure protection triggered mask=%u stop_both=%u", (unsigned)trigger_mask,
              (unsigned)stop_both);
 }
@@ -435,9 +439,9 @@ static void prv_finish_transaction(uint32_t now_ms)
     s_guard.phase = PRESSURE_FILM_PHASE_IDLE;
     s_guard.trigger_ms = now_ms;
     s_guard.stop_desk = false;
-    s_guard.raise_target_mm = 0;
     s_guard.trigger_mask = 0U;
     s_guard.tray_still_valid = false;
+    s_guard.desk_still_valid = false;
     s_guard.trend_valid = false;
     s_guard.trend_descending = false;
 }
@@ -458,77 +462,61 @@ static void prv_fail_transaction(uint32_t now_ms,
     APP_LOGE(TAG, "Pressure protection failed: %s", reason);
 }
 
-/* 双轴急停后立即生成一次固定回升目标，不等待初始停车确认。 */
-static void prv_handle_stopping_both(const od2_pressure_guard_view_t *view,
-                                     od2_pressure_guard_action_t *action)
+/* 双轴保护改为原生遇阻回退：确认回退生效后等待桌高稳定，再结束事务。 */
+static void prv_handle_retracting(const od2_pressure_guard_view_t *view,
+                                  od2_pressure_guard_action_t *action)
 {
     const od2_desk_snapshot_t *desk = view->desk;
-
-    if (!prv_desk_feedback_is_fresh(desk, view->now_ms, PRESSURE_FILM_FEEDBACK_TIMEOUT_MS)) {
-        prv_fail_transaction(view->now_ms, action, "desk feedback unavailable before raise");
-        return;
-    }
-    if (desk->error_valid && desk->error_code != 0U) {
-        prv_fail_transaction(view->now_ms, action, "desk fault before raise");
-        return;
-    }
-    int32_t target_mm = desk->height_mm + PRESSURE_FILM_RAISE_MM;
-
-    if (target_mm > OD2_DESK_HEIGHT_MAX_MM) {
-        target_mm = OD2_DESK_HEIGHT_MAX_MM;
-    }
-    if (target_mm < OD2_DESK_HEIGHT_MIN_MM) {
-        target_mm = OD2_DESK_HEIGHT_MIN_MM;
-    }
-    s_guard.raise_target_mm = target_mm;
-    s_guard.phase = PRESSURE_FILM_PHASE_RAISING;
-    s_guard.phase_started_ms = view->now_ms;
-    s_guard.last_emit_ms = view->now_ms;
-    action->raise_valid = true;
-    action->raise_target_mm = target_mm;
-    APP_LOGI(TAG, "Pressure protection raising desk current=%ld target=%ld", (long)desk->height_mm,
-             (long)target_mm);
-}
-
-/* 每 200 ms 续发同一目标；到位、五秒到期或反馈异常时停止并结束。 */
-static void prv_handle_raising(const od2_pressure_guard_view_t *view, od2_pressure_guard_action_t *action)
-{
-    const od2_desk_snapshot_t *desk = view->desk;
+    const uint32_t elapsed_ms = view->now_ms - s_guard.phase_started_ms;
 
     if (!prv_pressure_sample_is_fresh(view->now_ms)) {
-        prv_fail_transaction(view->now_ms, action, "pressure sample unavailable during raise");
+        prv_fail_transaction(view->now_ms, action, "pressure sample unavailable during retract");
+        return;
+    }
+    if (desk->error_valid && desk->error_code != 0U) {
+        prv_fail_transaction(view->now_ms, action, "desk fault during retract");
+        return;
+    }
+    if (elapsed_ms >= PRESSURE_FILM_RETRACT_TIMEOUT_MS) {
+        prv_fail_transaction(view->now_ms, action, "retract timeout");
         return;
     }
     if (!prv_desk_feedback_is_fresh(desk, view->now_ms, PRESSURE_FILM_FEEDBACK_TIMEOUT_MS)) {
-        /* 回升刚启动时桌面首帧尚未返回，宽限期内继续续发目标而不判失败。 */
-        if (view->now_ms - s_guard.phase_started_ms >= PRESSURE_FILM_RAISE_START_GRACE_MS) {
-            prv_fail_transaction(view->now_ms, action, "desk feedback unavailable during raise");
-            return;
+        /* 回退刚下发时桌面首帧尚未返回；观察窗口内继续等待，超时才判失败。 */
+        if (elapsed_ms >= PRESSURE_FILM_RETRACT_START_WINDOW_MS) {
+            prv_fail_transaction(view->now_ms, action, "desk feedback unavailable during retract");
         }
-        APP_LOGD(TAG, "Pressure raise waiting first desk frame");
-    }
-    if (desk->error_valid && desk->error_code != 0U) {
-        prv_fail_transaction(view->now_ms, action, "desk fault during raise");
         return;
     }
-    const bool target_reached = desk->height_mm >= s_guard.raise_target_mm - PRESSURE_FILM_HEIGHT_TOLERANCE_MM;
-    const bool timed_out = view->now_ms - s_guard.phase_started_ms >= PRESSURE_FILM_RAISE_TIMEOUT_MS;
+    /* 回退生效表现为桌高相对触发点回升，或控制器已停止下降；无有效起点的只能靠停稳判定。 */
+    const bool retract_seen =
+        (s_guard.retract_start_valid && desk->height_mm > s_guard.retract_start_mm) || !desk->moving;
 
-    if (target_reached || timed_out) {
-        APP_LOGI(TAG, "Pressure protection raise finished reason=%s height=%ld target=%ld",
-                 target_reached ? "target_reached" : "raise_timeout", (long)desk->height_mm,
-                 (long)s_guard.raise_target_mm);
-        action->stop_desk = true;
-        action->stop_keyboard = true;
-        prv_finish_transaction(view->now_ms);
-        action->active = false;
+    if (!retract_seen) {
+        if (elapsed_ms >= PRESSURE_FILM_RETRACT_START_WINDOW_MS) {
+            prv_fail_transaction(view->now_ms, action, "retract command not effective");
+        }
         return;
     }
-    if (view->now_ms - s_guard.last_emit_ms >= PRESSURE_FILM_RAISE_RETRY_MS) {
-        s_guard.last_emit_ms = view->now_ms;
-        action->raise_valid = true;
-        action->raise_target_mm = s_guard.raise_target_mm;
+    if (desk->moving) {
+        s_guard.desk_still_valid = false;
+        return;
     }
+    const int32_t moved_mm = desk->height_mm - s_guard.desk_still_height_mm;
+    if (!s_guard.desk_still_valid || moved_mm > PRESSURE_FILM_RETRACT_STILL_MM ||
+        moved_mm < -PRESSURE_FILM_RETRACT_STILL_MM) {
+        s_guard.desk_still_since_ms = view->now_ms;
+        s_guard.desk_still_height_mm = desk->height_mm;
+        s_guard.desk_still_valid = true;
+        return;
+    }
+    if (view->now_ms - s_guard.desk_still_since_ms < PRESSURE_FILM_RETRACT_STABLE_MS) {
+        return;
+    }
+    APP_LOGI(TAG, "Pressure protection retract finished height=%ld", (long)desk->height_mm);
+    action->stop_keyboard = true;
+    prv_finish_transaction(view->now_ms);
+    action->active = false;
 }
 
 /* 仅桌板保护：周期急停并等待真实位置稳定 300 ms，三秒超时进入失败锁存。 */
@@ -771,24 +759,23 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
             APP_LOGI(TAG, "Pressure protection failed state cleared by stop command");
             return;
         }
-        if (s_guard.stop_desk) {
+        if (s_guard.stop_desk || s_guard.phase == PRESSURE_FILM_PHASE_RETRACTING) {
+            /* 原生回退同样由停止命令取消，并补发急停确保两轴停止。 */
             action->stop_desk = true;
             action->stop_keyboard = true;
             prv_finish_transaction(now_ms);
+            action->active = false;
             APP_LOGI(TAG, "Pressure protection canceled by stop command");
             return;
         }
     }
     action->active = true;
     switch (s_guard.phase) {
-        case PRESSURE_FILM_PHASE_STOPPING_BOTH:
-            prv_handle_stopping_both(view, action);
+        case PRESSURE_FILM_PHASE_RETRACTING:
+            prv_handle_retracting(view, action);
             break;
         case PRESSURE_FILM_PHASE_STOPPING_TRAY:
             prv_handle_stopping_tray(view, action);
-            break;
-        case PRESSURE_FILM_PHASE_RAISING:
-            prv_handle_raising(view, action);
             break;
         case PRESSURE_FILM_PHASE_FAILED:
             prv_handle_failed(view, action);

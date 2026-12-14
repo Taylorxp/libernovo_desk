@@ -116,6 +116,16 @@ bool drv_jcb35n_desk_set_spd_limit(uint8_t type);
 bool drv_jcb35n_desk_set_run_spd(uint8_t type);
 
 /**
+ * @brief 发送执行遇阻回退命令。
+ *
+ * 仅在立柱运行过程中生效（慢停止阶段除外），由控制器自动完成回退。
+ *
+ * @retval true 驱动已就绪且命令帧发送成功。
+ * @retval false 驱动未就绪或发送失败。
+ */
+bool drv_jcb35n_desk_obstacle_retract(void);
+
+/**
  * @brief 发送查询状态命令。
  *
  * @retval true 驱动已就绪且命令帧发送成功。

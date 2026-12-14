@@ -72,6 +72,7 @@ typedef enum od2_command_type {
     OD2_CMD_DESK_MEMORY_SAVE,
     OD2_CMD_DESK_SPEED_LIMIT,
     OD2_CMD_DESK_RUN_SPEED,
+    OD2_CMD_DESK_OBSTACLE_RETRACT, /**< 触发升降控制盒执行遇阻回退（无参数）。 */
     OD2_CMD_DESK_GEAR_RUN,
     OD2_CMD_DESK_GEAR_SAVE,
     OD2_CMD_DESK_GEAR_CANCEL,

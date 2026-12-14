@@ -124,6 +124,12 @@ static void handle_desk_command(char *line)
         print_command_result("desk stop", publish_console_command(&command));
         return;
     }
+    /* 调试入口：立柱运行中触发控制器执行遇阻回退。 */
+    if (operation != NULL && strcasecmp(operation, "retreat") == 0) {
+        command.type = OD2_CMD_DESK_OBSTACLE_RETRACT;
+        print_command_result("desk retreat", publish_console_command(&command));
+        return;
+    }
     const char *action = operation != NULL && strcasecmp(operation, "gear") == 0
                              ? next_token(&cursor)
                              : NULL;
@@ -132,7 +138,7 @@ static void handle_desk_command(char *line)
     if (action == NULL || gear_text == NULL || !parse_integer(gear_text, &gear) ||
         gear < 1 || gear > (long)OD2_GEAR_COUNT ||
         (strcasecmp(action, "run") != 0 && strcasecmp(action, "save") != 0)) {
-        puts("usage: desk stop | desk gear run|save <1..4>");
+        puts("usage: desk stop | desk retreat | desk gear run|save <1..4>");
         return;
     }
     command.type = strcasecmp(action, "run") == 0 ? OD2_CMD_DESK_GEAR_RUN : OD2_CMD_DESK_GEAR_SAVE;
@@ -259,7 +265,7 @@ static void handle_status_command(char *line)
 
 static const od2_console_command_t s_console_commands[] = {
     { "height", "move desk to height in mm", handle_height_command },
-    { "desk", "desk stop or gear run|save", handle_desk_command },
+    { "desk", "desk stop, retreat or gear run|save", handle_desk_command },
     { "keyboard", "position, stop, follow, follow-delta", handle_keyboard_command },
     { "status", "show desk, keyboard, follow and resources", handle_status_command },
 };
