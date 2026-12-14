@@ -1,3 +1,15 @@
+# BLE 清配对改为发送队列排空后断线（2026-12-14，已修改待实机验证）
+
+- 需求：删除配对事件不再等待 adapter 应用层 ACK；有连接时发送一次 `BLE_UNPAIR_REQUEST`，确认协议栈已无待发送数据后主动断线并清理本地记录；无连接时直接清理本地记录并视为成功。
+- `applications/od2_ble/src/od2_ble_protocol.c`：`WAITING_ACK` 改为 `DRAINING`；删除 Response ACK 匹配处理。清配对期间通过 `send_message_control()` 阻止周期状态、控制回执和其他通知继续入队，仅放行本轮解绑通知。`tick_unpair()` 每 20 ms 检查发送队列，成功清空后进入 `CLEARING`。
+- `applications/od2_ble/src/od2_ble.c`：新增 `od2_ble_unpair_tx_idle()`，在 Host 锁内检查 NimBLE 的 `bhc_outstanding_pkts`、`bhc_tx_q`、`att_tx_q`、`client_att_busy` 和 `BLE_HS_CONN_F_TX_FRAG`；新增 `od2_ble_unpair_tx_drained()` 连接排空与断线阶段。无连接本地删除逻辑保留。
+- `applications/od2_ble/CMakeLists.txt`：增加当前 ESP-IDF 6.0.1 NimBLE Host 私有头文件路径，用于读取协议栈发送状态。
+- 异常处理：解绑通知发送失败或 2 s 内发送队列仍未排空时，取消本轮清配对、恢复广播并保留本地配对记录；排空后断线，断线回调完成再删除本地密钥并显示 `bLE`。
+- 资源影响：复用现有 Host 事件、协议任务和 `clear_computer_bonds()`，未新增任务、队列、缓冲区或动态分配；增加少量静态状态字段。
+- 验证情况：尚未编译、烧录或实机运行；需验证正常连接的发送队列排空、断线、本地删除和 `bLE`，以及无连接、MTU 未就绪、发送失败和排空超时场景。
+- 静态检查：`git diff --check` 无空白错误，仅有仓库既有的 CRLF 转换提示；修改后的 C 代码无超过 120 列的行，旧 ACK 阶段和 ACK 接口引用已清零，NimBLE 私有队列字段与当前 IDF 6.0.1 头文件一致。
+- 遗留风险：发送队列检查依赖 ESP-IDF v6.0.1 NimBLE 私有连接结构，升级 IDF 时必须重新验证；无 ACK 模式无法确认 adapter 是否实际完成电脑系统侧解绑。
+
 # 压力膜双轴保护改用原生遇阻回退（2026-12-14，已实机验证通过）
 
 - 需求：压力膜触发双轴保护时，不再“先急停再抬升 80 mm”，改用升降控制盒原生 `0x68` 遇阻回退指令。

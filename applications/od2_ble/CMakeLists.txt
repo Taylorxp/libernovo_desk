@@ -9,3 +9,7 @@ idf_component_register(
 # 将 Mesh 并发开关限制在 BLE 组件内，默认构建只启动 adapter 直连。
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     CONFIG_APP_ENABLE_BLE_MESH=$<BOOL:${CONFIG_APP_ENABLE_BLE_MESH}>)
+
+# 清配对需要读取 NimBLE 连接发送队列，私有头文件路径固定对应当前 ESP-IDF 6.0.1。
+target_include_directories(${COMPONENT_LIB} PRIVATE
+    "${IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/src")
