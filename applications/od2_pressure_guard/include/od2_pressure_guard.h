@@ -1,6 +1,6 @@
 /**
  * @file od2_pressure_guard.h
- * @brief 声明压力膜防撞保护组件：空载基准、越限判定、急停与桌面回升。
+ * @brief 声明压力膜防撞保护组件：空载基准、越限判定、急停与原生遇阻回退。
  */
 #ifndef OD2_PRESSURE_GUARD_H
 #define OD2_PRESSURE_GUARD_H
@@ -29,8 +29,7 @@ typedef struct od2_pressure_guard_action {
     bool active;          /**< 保护事务仍在进行，运动命令应被拒绝。 */
     bool stop_desk;       /**< 需要输出桌面急停。 */
     bool stop_keyboard;   /**< 需要输出小桌板急停。 */
-    bool raise_valid;     /**< raise_target_mm 有效，需要提交回升目标。 */
-    int32_t raise_target_mm; /**< 桌面回升固定目标，单位 mm。 */
+    bool retract_desk;    /**< 需要向升降控制盒发送原生遇阻回退指令（0x68）。 */
 } od2_pressure_guard_action_t;
 
 /**

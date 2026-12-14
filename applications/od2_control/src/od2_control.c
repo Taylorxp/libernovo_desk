@@ -975,8 +975,8 @@ static bool pressure_controls_are_idle(void)
 /* 压力膜保护接管时取消旧运动、档位和随动，停止命令仍可继续进入控制层。 */
 static void takeover_by_pressure_protection(const od2_pressure_guard_action_t *action, uint32_t now_ms)
 {
-    /* 仅双轴保护需要结束桌面动作记录；桌板单独保护不改变桌面运动。 */
-    if (action->stop_desk) {
+    /* 急停桌面或原生回退都会终止当前桌面动作，需结束其操作记录。 */
+    if (action->stop_desk || action->retract_desk) {
         finish_operation(&s_desk_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
     }
     finish_operation(&s_keyboard_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
@@ -984,8 +984,8 @@ static void takeover_by_pressure_protection(const od2_pressure_guard_action_t *a
     /* 随动已改为服务内调度：取消当前周期并结束未完成请求。 */
     cancel_follow_cycle();
     (void)set_follow_flags(false);
-    APP_LOGW(TAG, "Pressure protection takeover stop_desk=%u at %lu ms", (unsigned)action->stop_desk,
-             (unsigned long)now_ms);
+    APP_LOGW(TAG, "Pressure protection takeover stop_desk=%u retract_desk=%u at %lu ms",
+             (unsigned)action->stop_desk, (unsigned)action->retract_desk, (unsigned long)now_ms);
 }
 
 /* 将压力膜保护组件本拍动作转换为桌面和小桌板服务的直接调用。 */
@@ -1002,14 +1002,13 @@ static void apply_pressure_action(const od2_pressure_guard_action_t *action)
     if (action->stop_keyboard) {
         (void)od2_keyboard_emergency_stop();
     }
-    if (action->raise_valid) {
-        const od2_command_t raise = {
-            .type = OD2_CMD_DESK_HEIGHT,
+    if (action->retract_desk) {
+        const od2_command_t retract = {
+            .type = OD2_CMD_DESK_OBSTACLE_RETRACT,
             .source = OD2_SOURCE_UNKNOWN,
-            .int_value = action->raise_target_mm,
         };
 
-        (void)od2_desk_service_handle(&raise);
+        (void)od2_desk_service_handle(&retract);
     }
 }
 
