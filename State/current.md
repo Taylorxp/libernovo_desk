@@ -1,4 +1,14 @@
-# 压力膜分支合并 main 的接口适配与编译修复（2026-12-11，已构建通过待实机验证）
+# 数码管童锁 LOC 提示显示（2026-12-14，已修改待用户编译验证）
+
+- 分支 `child-lock-display`。需求：上锁成功显示 `LOC` 2 秒后回落桌高；锁定期间任意按键触发同样显示 `LOC` 2 秒后回落；解锁不显示提示。显示字符由最初的 `LCK` 改为用户确认的 `LOC`，`L/O/C` 段码驱动层均已支持，`drivers/od2_gn1650` 无改动。
+- 实现位置均在 `applications/od2_hand_controller/src/od2_hand_controller.c`：新增常量 `HAND_CHILD_LOCK_DISPLAY_MS=2000` 和静态量 `s_child_lock_display_active/s_child_lock_display_until_ms`；新增 `begin_child_lock_display()` 启动 2 秒窗口；`toggle_child_lock()` 增加 `now_ms` 入参，仅上锁分支调用窗口启动；`handle_press()` 在童锁拦截分支触发窗口（仅 `s_child_locked` 为真，纯释放门控不触发）；`update_display()` 在 `bLE` 闪烁之后、`RST` 之前独占显示 `LOC`，到期回落下层显示；start/stop 复位窗口状态。
+- 行为细节：锁定期间重复按键刷新 2 秒窗口（从最后一次按键起算）；窗口到期时若 RST 模式仍活跃则回落 RST（RST 是持续模式显示）；`bLE` 清配对闪烁优先级仍高于 `LOC`。显示优先级链更新为 `bLE`、`LOC`、`RST`、档位保存闪烁、随动状态、桌高。
+- 文档：`applications/od2_hand_controller/README.md` 童锁段落与显示优先级描述已同步；`docs/OD2新板功能实现总结.md` 第 95 行为按键组合硬件确认的遗留描述，与本功能无冲突未改动。
+- 资源：新增 2 个静态变量约 8 B，无新增任务、队列、缓冲或动态分配，任务栈不变。
+- 验证情况：未编译、未烧录、未实机验证（按项目规则由用户执行）。
+- 待验证：`idf.py build flash monitor` 后确认 ①长按升+降 3 秒上锁显示 `LOC` 2 秒回桌高 ②锁定状态分别按升/降/档位/随动键均显示 `LOC` 2 秒回桌高 ③长按升+降解锁直接回桌高无 `LOC` ④日志出现 `Child lock display started/finished`。
+
+
 
 - 合并 `origin/main` 到 `feat/pressure-film`，解决 `README.md`、`State/current.md`、`State/pitfalls.md`、`od2_control.c`、`od2_desk_service.c` 共 5 个文件的冲突，两侧状态记录全部保留。
 - 语义适配：压力膜接管改用 main 的 `cancel_follow_cycle()`、单参数 `set_follow_flags(false)` 和 `prv_service_follow_outcome()`；删除已移除的 `s_start_guard_until_ms`、`s_last_dispatch_deferred`、待执行桌面命令队列和旧随动终态接口引用。
