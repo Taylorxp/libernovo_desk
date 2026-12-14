@@ -9,6 +9,8 @@
 - `applications/od2_ble/src/od2_ble_protocol.c` 与 `protocol/desk_ble/desk_ble_legacy.h`：新增字段 `keyboard_speed_loop_stall_level`，状态上报并接受下发；同帧同时出现 raw 阈值时保留 raw 优先生效，避免旧上位机回写状态字段误改灵敏度。
 - `applications/od2_serial_protocol/src/od2_serial_protocol.c`：新增命令 `0x12 KEYBOARD_STALL_LEVEL`（i32，1..3）；状态帧偏移 38 原保留字节改为上报档位 0..3，旧上位机忽略该字节即可。
 - `main/od2_m0603_driver_adapter.c`：`prv_get_snapshot()` 用当前阈值反查填充 `speed_loop_stall_level`。
+- 浏览器上位机 `index.html`：小桌板卡片新增“遇阻档位”下拉（一档最灵敏 / 二档默认 / 三档最钝），点击“设置”下发 `0x12`；遥测指标新增 `遇阻档位` 读数，`decodeState` 按 43 字节帧读取偏移 38，旧 39 字节帧按自定义档位显示。
+- 协议文档 `docs/protocol/od2_binary_protocol_v2.zh.md`：偏移 38、命令总表、`0x12` 小节、上位机入口表、波形对应表与浏览器上位机说明同步补齐；`0x12` 小节移到 `0x11` 之后，保持命令编号顺序。
 - 持久化：档位最终只写入既有 `speed_loop_stall_current_raw` 参数（NVS 参数表 v11 不做版本变更），断电后随参数表一起恢复。
 - 阈值依据（`State/current.md` 2026-12-11 实机数据）：自由匀速 Iq ≈ -3300 raw、正常加速峰值 ≈ -5000~-5200、带载峰值 6434~6973、真实阻挡 -6199~-11684 raw。因此二档 6144 保持现网行为，一档 5120 最早触发，三档 6656 覆盖带载下沿。
 - 未改变项：Iq 突变通道（仍与绝对阈值共用同一 raw 值）、速度伴随门槛 8 rpm / 5 rpm、确认样本数 3、位置无进展兜底 120/200/700 ms、外伸 230 mm 结构极限锁存语义全部保持原样。
