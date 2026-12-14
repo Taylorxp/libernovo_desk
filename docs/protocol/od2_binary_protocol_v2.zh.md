@@ -5,6 +5,8 @@
 本文是 `od2` 固件与上位机之间的二进制调试接口，取代 D1 文本行协议。
 当前移植分支未合入 Iq 突变防撞改动：状态帧偏移 25、31、39 和 `kb_flags` bit8 恒为 0，
 命令 `0x11` 回 `ERROR` 码 `1`，其余字段和命令不变。
+状态帧偏移 38 上报小桌板遇阻档位（1～3 档，0 表示现场自定义阈值）；命令 `0x12` 按档位设置
+遇阻灵敏度，命令 `0x10` 仍可写入任意原始阈值用于精细标定。
 普通文本日志与二进制帧共用 USB Serial/JTAG，`od2_console` 的文本命令继续可用。
 
 ## 启用方式
@@ -251,18 +253,6 @@ AA 55 02 10 0D 22 70
 8192            AA 55 06 10 10 00 20 00 00 ...
 ```
 
-#### `0x12` KEYBOARD_STALL_LEVEL
-
-- 用一档/二档/三档语义设置遇阻灵敏度，避免上位机记忆原始电流值。
-- 档位与阈值映射：一档 `5120` raw（最灵敏）、二档 `6144` raw、三档 `6656` raw（最钝）。
-- 档位只写入 `0x10` 所用的同一个 Iq 绝对阈值参数，因此断电后随参数表一起恢复；状态帧偏移 38 回读当前档位。
-- 与 BLE `keyboard_speed_loop_stall_level`、USB `keyboard stall-level` 共用同一参数。
-- 固件映射：`OD2_CMD_KEYBOARD_STALL_LEVEL`。
-
-```text
-1               AA 55 06 10 12 01 00 00 00 ...
-```
-
 #### `0x11` KEYBOARD_COLLISION_DELTA
 
 - 当前分支未接入该命令，固件直接回 `ERROR` 码 `1`（UNSUPPORTED），不修改电机侧契约；
@@ -274,6 +264,24 @@ AA 55 02 10 0D 22 70
 
 ```text
 2048            AA 55 06 10 11 00 08 00 00 ...
+```
+
+#### `0x12` KEYBOARD_STALL_LEVEL
+
+- 用一档/二档/三档语义设置遇阻灵敏度，避免上位机记忆原始电流值。
+- 档位与阈值映射：一档 `5120` raw（最灵敏）、二档 `6144` raw（出厂默认）、三档 `6656` raw（最钝）。
+- 档位只写入 `0x10` 所用的同一个 Iq 绝对阈值参数，因此断电后随参数表一起恢复；状态帧偏移 38 回读当前档位。
+- 档位取值 `1..3` 之外（含 `0`、`4`）回 `ERROR` 码 `0`（BAD_ARG），阈值保持不变。
+- 现场用 `0x10` 或 USB `keyboard stall-current` 改成档位表以外的值后，偏移 38 上报 `0`（自定义），
+  再用 `0x12` 可随时回到任一档位。
+- 与 BLE `keyboard_speed_loop_stall_level`、USB `keyboard stall-level` 共用同一参数；
+  档位只改变 Iq 绝对阈值，速度伴随门槛、确认样本数与外伸 230 mm 结构极限语义均不变。
+- 固件映射：`OD2_CMD_KEYBOARD_STALL_LEVEL`。
+
+```text
+一档            AA 55 06 10 12 01 00 00 00 ...
+二档            AA 55 06 10 12 02 00 00 00 ...
+三档            AA 55 06 10 12 03 00 00 00 ...
 ```
 
 ### 4.4 通用命令
@@ -312,6 +320,8 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | `DESK_SPEED_LIMIT/RUN_SPEED` | 速度上限/运行速度设置 | 速度上限设置 |
 | `KEYBOARD_POSITION` | 目标距离 + 滑块 | 目标距离 + 滑块 + 0/50/100/150/200/225 快捷按钮 |
 | `KEYBOARD_SPEED/ACCELERATION` | 速度、加速度设置 | 同左 |
+| `KEYBOARD_COLLISION_LIMIT` | 防撞阈值输入（原始值） | Iq 绝对阈值输入 |
+| `KEYBOARD_STALL_LEVEL` | 防撞档位 1～3 下拉 | 防撞档位 1～3 下拉 |
 | `KEYBOARD_STOP/EMERGENCY_STOP` | 停止/急停 | 同左 |
 | `KEYBOARD_HOME` | 回零 | 回零 / 快捷 0 mm |
 | `KEYBOARD_CLEAR_FAULT` | 清障 | 清障 |
@@ -334,12 +344,14 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | TOF 距离 | `tof_mm` |
 | 小桌板速度 | `kb_speed_raw / 10` rpm |
 | 电流与阈值 | `kb_iq_raw`、`kb_iq_delta_raw`、`kb_collision_limit`、`kb_collision_delta` |
+| 遇阻档位 | `kb_stall_level`（1～3，0 表示自定义阈值） |
 | 碰撞触发 | `kb_flags` bit7 或 `kb_fault == 0x80` |
 
 ## 7. 浏览器上位机
 
 浏览器版位于固件工程根目录 `od2_ble/index.html`，使用 Web Serial 连接同一 COM 口，
-解析 D2 帧、绘制五张波形并提供快捷控制。需要通过 `localhost` 打开：
+解析 D2 帧、绘制五张波形并提供快捷控制，其中小桌板卡片提供“遇阻档位”下拉（1～3 档）
+与原始 Iq 绝对阈值输入。需要通过 `localhost` 打开：
 
 ```bash
 cd od2_ble
