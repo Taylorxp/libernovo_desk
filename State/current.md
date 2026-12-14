@@ -1,3 +1,15 @@
+# 压力膜双轴保护改用原生遇阻回退（2026-12-14，已实机验证通过）
+
+- 需求：压力膜触发双轴保护时，不再“先急停再抬升 80 mm”，改用升降控制盒原生 `0x68` 遇阻回退指令。
+- `applications/od2_pressure_guard/include/od2_pressure_guard.h`：`od2_pressure_guard_action_t` 移除 `raise_valid`/`raise_target_mm`，新增 `retract_desk`（请求下发原生回退）。
+- `applications/od2_pressure_guard/src/od2_pressure_guard.c`：阶段 `stopping_both` + `raising` 合并为 `retracting`；`prv_start_transaction()` 双轴场景置 `retract_desk` 且不再 `stop_desk`；新增 `prv_handle_retracting()`（回退生效判定 + 300 ms 桌高稳定确认，2.5 s 观察窗口、6 s 总时限，异常进入 `failed`）；移除 `last_emit_ms`/`raise_target_mm`/80 mm/200 ms 续发/5 s 超时等回升参数，新增 `retract_start_mm`、`retract_start_valid`、`desk_still_since_ms`、`desk_still_height_mm`、`desk_still_valid`；停止命令取消分支同时覆盖回退阶段。
+- `applications/od2_control/src/od2_control.c`：`apply_pressure_action()` 改为在 `retract_desk` 时下发 `OD2_CMD_DESK_OBSTACLE_RETRACT`；`takeover_by_pressure_protection()` 在 `stop_desk || retract_desk` 时结束桌面操作记录，日志增加 `retract_desk` 字段。
+- 不变项：压力膜采样、空载基准、触发条件（桌面下降且托盘伸出 > 1 mm）、小桌板单独保护流程、失败态恢复与命令屏蔽语义均保持原样。
+- 资源：删除回升目标与续发定时字段，新增 4 个回退判定字段，常驻 RAM 基本持平；无新增任务、队列或动态分配。
+- 实机验证（COM5，ESP-IDF v6.0.3，`od2_new.bin` 0x9f100）：按下压力膜后日志依次为 `Pressure protection triggered mask=2 stop_both=1` → `takeover stop_desk=0 retract_desk=1` → `Desk obstacle retract command accepted` → `Pressure protection retract finished height=761`，桌面由 819 mm 反向回退，未出现急停后 80 mm 抬升；第二次触发（mask=1，下降途中）同样以回退结束。
+- 验证后设备已恢复：桌面 734 mm、托盘原点 0 mm、`err=0x00`、无故障锁存。
+- 遗留事项：回退生效判定依赖控制器回退后的桌高反馈，若控制器回退幅度小于 1 mm 会走 2.5 s 观察窗口；停止命令可取消回退并补发急停；本次未新增 BLE/二进制协议的触发入口。
+
 # JCB35N 遇阻回退指令接入（2026-12-14，已实机验证通过）
 
 - 协议依据：`docs/升降控制盒/清闲定制协议-V1.0.pdf` 第 3～4 页，功能码 `0x68` 执行遇阻回退；命令帧 `F1 F1 68 00 68 7E`（长度 0，无参数），响应帧 `F2 F2 68 00 68 7E`；仅在立柱运行过程中生效（慢停止阶段除外）。

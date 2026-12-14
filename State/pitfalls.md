@@ -1,3 +1,13 @@
+## 压力膜双轴保护由“急停 + 抬升 80 mm”改为原生遇阻回退（2026-12-14，已实机验证）
+
+- 背景：原实现触发后先对桌面急停，再按最新桌高 +80 mm 下发定高并在应用层每 200 ms 续发；用户要求改为升降控制盒原生 `0x68` 遇阻回退，由控制器自身完成反向回退。
+- 关键约束：`0x68` 仅在立柱运行过程中生效（慢停止阶段除外），因此必须在桌面仍处于下降运动时下发，而不能先急停再回退——否则指令会落在静止或慢停止阶段而无效。
+- 实现：压力膜双轴触发拍直接下发 `OD2_CMD_DESK_OBSTACLE_RETRACT`（不置 `stop_desk`），同时急停小桌板；`od2_desk_service` 受理后退出桌面手动续发状态并开启快速反馈窗口，保证回退过程不被 200 ms 续发打断，且桌高反馈足够及时。
+- 完成判定：回退生效表现为桌高相对触发点回升或控制器停止下降；桌高连续 300 ms 变化不超过 1 mm 判定回退停稳。2.5 s 内未见生效、6 s 未停稳、采样失效或控制器报故障进入 `failed` 并急停两轴。
+- 证据：实机 `Pressure protection triggered mask=2 stop_both=1` 后紧跟 `takeover stop_desk=0 retract_desk=1` 与 `Desk obstacle retract command accepted`，1.4 s 后 `retract finished height=761`，桌面由 819 mm 反向回退，无 80 mm 抬升。
+- 状态：已实机验证通过，设备恢复至桌面 734 mm、托盘原点、无故障。
+- 遗留风险：若控制器回退幅度极小（< 1 mm）或回退后高度帧间隔较长，会退化为按观察窗口计时判定；触发瞬间桌高无效时不做回升比对，仅依赖停稳判定。
+
 ## 新增桌面命令枚举插入位置导致控制层路由拒绝（2026-12-14，已修复并实机验证）
 
 - 现象：新增 `OD2_CMD_DESK_OBSTACLE_RETRACT` 后，COM5 执行 `desk retreat` 控制台返回 `accepted`，但控制任务异步打印 `W od2_control: Command rejected type=10 error=ESP_ERR_NOT_SUPPORTED`。
