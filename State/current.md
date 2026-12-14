@@ -1,3 +1,14 @@
+# 三数码管桌面故障码短提示移植（2026-12-14，已修改待用户编译验证）
+
+- 来源：`stash@{2}`（`WIP: 三数码管桌面故障码短提示`）全部改动 + `stash@{0}` 中 `od2_contracts.h` 的桌面部分（错误码枚举与 `error_sampled_ms`）；只读取 stash 内容后手工落盘，未执行 `git stash apply`，未删除任何 stash。
+- 契约 `od2_contracts.h`：新增 `od2_desk_error_code_t`（E01～E13、两个 H01、LOC，数值与 JCB35N 错误码表一致）和 `od2_desk_snapshot_t.error_sampled_ms`（最近一次错误帧时刻）；stash@{0} 中防撞/D2 相关的键盘扩展字段本次未移植，等防撞（stash@{4}）移植时再取。
+- 桌面服务 `consume_feedback()`：`error_valid` 语义从"收到过错误帧即置位"改为"当前存在非零故障"；清错帧（错误码 0）刷新时刻、清除标记并让 `DESK_APP_FAULT` 退出到 `DESK_APP_IDLE`；故障出现与清除各打印一次日志。当前分支压力膜新增的 `moving_down` 清理保留在故障分支内。
+- 手控器 `od2_hand_controller.c`：新增 `format_desk_fault()`（E01～E13/H01/LOC/Err 字形）与 `HAND_DESK_FAULT_DISPLAY_MS`（2 秒）短提示，插入优先级为 `bLE` 闪烁、`RST`、故障短提示、档位保存闪烁、随动状态、桌高；同一故障码只打印一次显示日志，故障清除后复位去重；start/stop 均复位 `s_last_fault_display_code`。
+- 影响范围：BLE `desk_error`/`desk_error_code`、串口状态帧 `error_valid` 位（`od2_serial_protocol.c` 仅用 `error_valid`）、控制层与压力膜防撞的故障判断（均为 `error_valid && error_code != 0`）在清错后归零，属修复语义（原实现清错后位仍置位），无破坏。
+- RAM：桌面快照 +4 字节（`error_sampled_ms`），手控器 +1 字节静态变量；无任务、队列、栈或动态内存变化。
+- 验证情况：未编译、未烧录、未运行（按项目规则由用户执行）。建议 `idf.py build` 通过后烧录，制造桌面故障（如断开 AB 控制器通讯线触发 E13）观察数码管。
+- 待验证：各故障码字形（E01～E13/H01/LOC/Err）、2 秒后回桌高、控制器持续上报错误帧时按查询周期重复提示、清错帧立即回桌高且 BLE/串口故障位归零、小桌板电机故障不改变面板显示、至少两个 DEBUG 资源统计周期。
+
 # 压力膜分支合并 main 的接口适配与编译修复（2026-12-11，已构建通过待实机验证）
 
 - 合并 `origin/main` 到 `feat/pressure-film`，解决 `README.md`、`State/current.md`、`State/pitfalls.md`、`od2_control.c`、`od2_desk_service.c` 共 5 个文件的冲突，两侧状态记录全部保留。
