@@ -20,6 +20,7 @@
 #define JCB35N_PROTO_FUNCTION_MOVE_TO_HEIGHT 0x1BU /**< 移动到指定高度功能码。 */
 #define JCB35N_PROTO_FUNCTION_SET_SPD_LIMIT  0x13U /**< 设置速度上限功能码。 */
 #define JCB35N_PROTO_FUNCTION_SET_RUN_SPD    0x67U /**< 设置运行速度功能码。 */
+#define JCB35N_PROTO_FUNCTION_OBSTACLE_RETRACT 0x68U /**< 执行遇阻回退功能码。 */
 
 /** 保存记忆位功能码表，下标为槽位 1-4。 */
 static const uint8_t JCB35N_PROTO_SAVE_MEMORY_FUNCTIONS[] = {
@@ -80,6 +81,8 @@ static uint8_t cmd_function(jcb35n_proto_cmd_t cmd, uint16_t param)
         return JCB35N_PROTO_FUNCTION_SET_SPD_LIMIT;
     case JCB35N_PROTO_CMD_SET_RUN_SPD:
         return JCB35N_PROTO_FUNCTION_SET_RUN_SPD;
+    case JCB35N_PROTO_CMD_OBSTACLE_RETRACT:
+        return JCB35N_PROTO_FUNCTION_OBSTACLE_RETRACT;
     }
     return 0U;
 }

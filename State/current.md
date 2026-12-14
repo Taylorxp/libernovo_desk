@@ -1,3 +1,18 @@
+# JCB35N 遇阻回退指令接入（2026-12-14，已实机验证通过）
+
+- 协议依据：`docs/升降控制盒/清闲定制协议-V1.0.pdf` 第 3～4 页，功能码 `0x68` 执行遇阻回退；命令帧 `F1 F1 68 00 68 7E`（长度 0，无参数），响应帧 `F2 F2 68 00 68 7E`；仅在立柱运行过程中生效（慢停止阶段除外）。
+- 协议层：`protocol/jcb35n_protocol/include/jcb35n_proto.h` 新增 `JCB35N_PROTO_CMD_OBSTACLE_RETRACT`；`src/jcb35n_proto_frm.c` 新增 `JCB35N_PROTO_FUNCTION_OBSTACLE_RETRACT (0x68)` 并在 `cmd_function()` 中映射，复用既有 0 载荷帧构造；响应解析既有逻辑已兼容 0x68 帧，无需改动。
+- 驱动层：`drivers/od2_jcb35n/include/drv_jcb35n_desk.h` 与 `drv_jcb35n_cmd.c` 新增 `drv_jcb35n_desk_obstacle_retract(void)`，调用 `send_cmd(..., 0U)` 发送单帧。
+- 应用契约与路由：`applications/od2_contracts/include/od2_contracts.h` 在 `OD2_CMD_DESK_RUN_SPEED` 后新增 `OD2_CMD_DESK_OBSTACLE_RETRACT`；`applications/od2_control/src/od2_control.c` 的 `is_desk_command()` 上界同步改为 `OD2_CMD_DESK_OBSTACLE_RETRACT`（实机验证时发现原上界 `OD2_CMD_DESK_RUN_SPEED` 拦截了新命令）。
+- 桌面服务：`applications/od2_desk_service/src/od2_desk_service.c` 的 `od2_desk_service_handle()` 受理该命令后退出 `DESK_APP_MANUAL_UP/DOWN` 手动续发状态，清除 `moving`/`moving_down` 并开启停止后快速反馈窗口，避免 200 ms 方向续发打断控制器自动回退；新增日志 `Desk obstacle retract command accepted`。
+- 调试入口：`applications/od2_control/src/od2_control_console.c` 的 `handle_desk_command()` 新增 `desk retreat` 子命令，帮助文本同步更新。
+- 资源：无新增任务、队列、缓冲区或动态分配，常驻 RAM 增量为 0，任务栈不变；实测 `heap=8551739 min_heap=8519616`，控制台栈余量 `2124 B`。
+- 验证情况：已由助手在 COM5 执行 `idf.py build flash`（ESP-IDF v6.0.3，`od2_new.bin` 0x9f1d0）并通过 pyserial 验证：
+  - 静止发送 `desk retreat`：返回 accepted，日志打印 `Desk obstacle retract command accepted`，无拒绝告警。
+  - 735 mm → 800 mm 上升途中（约 650 ms）发送 `desk retreat`：控制器执行反向回退，高度回落至 681 mm，证明运行中触发和退出续发逻辑有效。
+  - 测试结束后已恢复桌面至 735 mm，`err=0x00`，全部组件 `ready=0x05ff`。
+- 遗留事项：手动升/降（BLE 或手控器持续按住）期间的遇阻回退与控制器慢停止阶段的边界行为可后续按需复测；BLE JSON 与 USB 二进制协议命令字本次未开放，后续如需外部触发再单独扩展。
+
 # 三数码管桌面故障码短提示移植（2026-12-14，已合并 main 待用户编译验证）
 
 - 来源：`stash@{2}`（`WIP: 三数码管桌面故障码短提示`）全部改动 + `stash@{0}` 中 `od2_contracts.h` 的桌面部分（错误码枚举与 `error_sampled_ms`）；只读取 stash 内容后手工落盘，未执行 `git stash apply`，未删除任何 stash。

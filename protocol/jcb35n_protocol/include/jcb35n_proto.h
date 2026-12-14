@@ -31,6 +31,7 @@ typedef enum jcb35n_proto_cmd {
     JCB35N_PROTO_CMD_RUN_MEMORY,     /**< 运行到记忆位（参数为槽位）。 */
     JCB35N_PROTO_CMD_SET_SPD_LIMIT,  /**< 设置速度上限（参数为 Type 字节 0-255）。 */
     JCB35N_PROTO_CMD_SET_RUN_SPD,    /**< 设置运行速度（参数为 Type 字节 0-255）。 */
+    JCB35N_PROTO_CMD_OBSTACLE_RETRACT, /**< 执行遇阻回退（无参数，仅立柱运行时生效）。 */
 } jcb35n_proto_cmd_t;
 
 /**

@@ -1,3 +1,12 @@
+## 新增桌面命令枚举插入位置导致控制层路由拒绝（2026-12-14，已修复并实机验证）
+
+- 现象：新增 `OD2_CMD_DESK_OBSTACLE_RETRACT` 后，COM5 执行 `desk retreat` 控制台返回 `accepted`，但控制任务异步打印 `W od2_control: Command rejected type=10 error=ESP_ERR_NOT_SUPPORTED`。
+- 原因：`od2_contracts.h` 将新枚举插在 `OD2_CMD_DESK_RUN_SPEED`（值为 9）之后，新命令值为 10；而 `od2_control.c` 的 `is_desk_command()` 范围为 `type >= OD2_CMD_DESK_UP && type <= OD2_CMD_DESK_RUN_SPEED`，上界未包含新枚举，导致 `dispatch_command()` 落入默认不支持分支。
+- 解决：将 `is_desk_command()` 上界改为 `OD2_CMD_DESK_OBSTACLE_RETRACT`。
+- 证据：修复前日志出现 `type=10 error=ESP_ERR_NOT_SUPPORTED`；重新编译烧录后静止与运行中发送均打印 `I desk_app: Desk obstacle retract command accepted`，运行中触发后桌面从上升途中反向回退至 681 mm。
+- 状态：已修复并在 COM5 实机验证通过。
+- 遗留风险：控制台 `publish_console_command()` 为异步入队，终端 `accepted` 仅表示入队成功，验证新命令时必须同时检查控制任务日志确认实际受理结果。
+
 ## 压力膜分支合并后引用已删除的升降联动命令导致编译失败（2026-12-11，已修复并构建通过）
 
 - 现象：`idf.py build` 在 `od2_pressure_guard.c:625` 和 `:704` 报 `'OD2_CMD_LIFT_COORDINATION_SET' undeclared`，构建停在压力膜组件。

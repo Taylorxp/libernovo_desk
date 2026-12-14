@@ -720,7 +720,7 @@ static bool is_desk_motion(od2_command_type_t type)
 /* 判断命令是否属于桌面模块处理范围。 */
 static bool is_desk_command(od2_command_type_t type)
 {
-    return type >= OD2_CMD_DESK_UP && type <= OD2_CMD_DESK_RUN_SPEED;
+    return type >= OD2_CMD_DESK_UP && type <= OD2_CMD_DESK_OBSTACLE_RETRACT;
 }
 
 /* 判断命令是否会抢占档位流程或待执行桌面动作。 */

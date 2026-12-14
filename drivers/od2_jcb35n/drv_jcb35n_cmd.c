@@ -118,6 +118,12 @@ bool drv_jcb35n_desk_set_run_spd(uint8_t type)
     return send_cmd(JCB35N_PROTO_CMD_SET_RUN_SPD, type);
 }
 
+/* 遇阻回退为无参数命令，发送后由控制器内部完成反向回退。 */
+bool drv_jcb35n_desk_obstacle_retract(void)
+{
+    return send_cmd(JCB35N_PROTO_CMD_OBSTACLE_RETRACT, 0U);
+}
+
 bool drv_jcb35n_desk_query_sts(void)
 {
     return send_cmd(JCB35N_PROTO_CMD_QUERY_STS, 0U);

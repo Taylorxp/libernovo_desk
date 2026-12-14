@@ -313,6 +313,19 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
                        drv_jcb35n_desk_set_run_spd((uint8_t)command->int_value)
                    ? ESP_OK
                    : ESP_ERR_INVALID_ARG;
+    case OD2_CMD_DESK_OBSTACLE_RETRACT:
+        if (!drv_jcb35n_desk_obstacle_retract()) {
+            return ESP_FAIL;
+        }
+        /* 退出手动续发状态，避免 200 ms 方向续发打断控制器自动回退。 */
+        s_state = DESK_APP_IDLE;
+        s_manual_refresh_ms = 0U;
+        next.moving = false;
+        next.moving_down = false;
+        snapshot_store(&next);
+        begin_fast_feedback_window(now_ms);
+        APP_LOGI(TAG, "Desk obstacle retract command accepted");
+        return ESP_OK;
     default:
         return ESP_ERR_NOT_SUPPORTED;
     }
