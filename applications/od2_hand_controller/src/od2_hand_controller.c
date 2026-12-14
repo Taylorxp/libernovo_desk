@@ -347,7 +347,7 @@ static void handle_follow_press(uint32_t now_ms)
     s_follow_display_until_ms = now_ms + HAND_FOLLOW_STATUS_DISPLAY_MS;
 }
 
-/* 单次长按只提交一次解绑请求；失败或等待 ACK 时不显示成功提示。 */
+/* 单次长按只提交一次解绑请求；发送失败或队列排空失败时不显示成功提示。 */
 static void trigger_unpair(uint32_t now_ms)
 {
     s_unpair_gesture.handled = true;

@@ -48,7 +48,7 @@ enum {
     BLE_STATE_PERIOD_MS = 500U,
     /* Host 维护和删除失败按一秒节流重试。 */
     BLE_UNPAIR_RETRY_MS = 1000U,
-    BLE_UNPAIR_ACK_TIMEOUT_MS = 2000U,
+    BLE_UNPAIR_DRAIN_TIMEOUT_MS = 2000U,
 };
 
 typedef struct direct_frame_item {
@@ -113,7 +113,7 @@ static StaticSemaphore_t s_send_lock_storage;
 static SemaphoreHandle_t s_send_lock;
 static char s_device_id[65];
 static char s_boot_id[17];
-/* 通知和 ACK 状态只由协议任务使用，不扩充已有任务栈。 */
+/* 通知和发送队列排空状态只由协议任务使用，不扩充已有任务栈。 */
 static uint32_t s_unpair_due_ms;
 static uint32_t s_unpair_generation;
 static char s_unpair_request_id[48];
@@ -305,8 +305,10 @@ static bool take_request(uint32_t hash, char request_id[65])
 
 /* 解绑通知复用统一编码与分片发送路径。 */
 static esp_err_t send_message(const desk_ble_message_t *message);
+/* 解绑通知允许在维护阶段发送，其他通知由该入口统一阻断。 */
+static esp_err_t send_message_control(const desk_ble_message_t *message, bool allow_during_unpair);
 
-/* 单次发送解绑通知并等待 adapter 匹配 ACK。 */
+/* 单次发送解绑通知并等待协议栈发送队列完全排空。 */
 static void tick_unpair(uint32_t now_ms)
 {
     uint32_t generation = 0U;
@@ -349,36 +351,39 @@ static void tick_unpair(uint32_t now_ms)
             .event_code = { (const uint8_t *)"BLE_UNPAIR_REQUEST", sizeof("BLE_UNPAIR_REQUEST") - 1U },
             .event_request_id = { (const uint8_t *)s_unpair_request_id, strlen(s_unpair_request_id) },
         };
-        if (send_message(&message) != ESP_OK) {
+        if (send_message_control(&message, true) != ESP_OK) {
             od2_ble_unpair_cancel(generation);
         } else {
             od2_ble_unpair_notification_sent(generation);
-            s_unpair_due_ms = now_ms + BLE_UNPAIR_ACK_TIMEOUT_MS;
+            s_unpair_due_ms = now_ms + BLE_UNPAIR_DRAIN_TIMEOUT_MS;
         }
         return;
     }
-    if (phase == OD2_BLE_UNPAIR_WAITING_ACK && (int32_t)(now_ms - s_unpair_due_ms) >= 0) {
-        od2_ble_unpair_cancel(generation);
+    if (phase == OD2_BLE_UNPAIR_DRAINING) {
+        if (od2_ble_unpair_tx_idle()) {
+            od2_ble_unpair_tx_drained(generation);
+        } else if ((int32_t)(now_ms - s_unpair_due_ms) >= 0) {
+            od2_ble_unpair_cancel(generation);
+        }
     }
 }
 
-/* 只接受相同未过期的成功 Response ACK。 */
-static void process_unpair_ack(const desk_ble_message_t *message)
-{
-    uint32_t generation = 0U;
-    if (message == NULL || od2_ble_unpair_phase(&generation) != OD2_BLE_UNPAIR_WAITING_ACK ||
-        s_unpair_request_id[0] == '\0' || message->result != 1U ||
-        message->request_id.size != strlen(s_unpair_request_id) ||
-        memcmp(message->request_id.data, s_unpair_request_id, message->request_id.size) != 0) {
-        return;
-    }
-    od2_ble_unpair_acknowledge(generation);
-}
 /* 编码并发送一条 DeskMessage。 */
 static esp_err_t send_message(const desk_ble_message_t *message)
 {
-    if (message == NULL || s_send_lock == NULL ||
-        xSemaphoreTake(s_send_lock, pdMS_TO_TICKS(100U)) != pdTRUE) {
+    return send_message_control(message, false);
+}
+
+/* 统一控制维护期间的新发送，仅允许本轮解绑通知进入发送队列。 */
+static esp_err_t send_message_control(const desk_ble_message_t *message, bool allow_during_unpair)
+{
+    if (message == NULL || s_send_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!allow_during_unpair && od2_ble_unpair_phase(NULL) != OD2_BLE_UNPAIR_IDLE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_send_lock, pdMS_TO_TICKS(100U)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
     desk_ble_message_output_t output = {
@@ -1094,8 +1099,8 @@ static void process_frame(const direct_frame_item_t *item)
         return;
     }
     const od2_ble_unpair_phase_t unpair_phase = od2_ble_unpair_phase(NULL);
+    // 维护阶段只消费并丢弃完整入站帧，不再等待或应用旧 ACK。
     if (unpair_phase != OD2_BLE_UNPAIR_IDLE) {
-        if (message.kind == DESK_BLE_MESSAGE_RESPONSE) process_unpair_ack(&message);
         desk_ble_reassembly_reset(&s_reassembly);
         return;
     }
@@ -1346,9 +1351,9 @@ esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
     if (!s_started || frame == NULL || length == 0U || length > BLE_FRAME_LIMIT) {
         return ESP_ERR_INVALID_ARG;
     }
-    /* 维护期间只放行 WAITING_ACK，ACK 由协议任务匹配，旧控制仍丢弃。 */
+    /* 排空阶段接收但不处理旧 ACK，兼容仍回复旧协议的 adapter；其他维护阶段直接拒绝。 */
     const od2_ble_unpair_phase_t phase = od2_ble_unpair_phase(NULL);
-    if (phase != OD2_BLE_UNPAIR_IDLE && phase != OD2_BLE_UNPAIR_WAITING_ACK) {
+    if (phase != OD2_BLE_UNPAIR_IDLE && phase != OD2_BLE_UNPAIR_DRAINING) {
         return ESP_ERR_INVALID_STATE;
     }
     /* NimBLE Host 串行调用 GATT 回调，固定暂存不会跨请求并发。 */

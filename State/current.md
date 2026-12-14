@@ -1,3 +1,9 @@
+# 远程推送前同步规则（2026-12-14，已修改）
+
+- 更新 `D:\Code\od2_ble\AGENTS.md` 和 `D:\Code\novos-adapter-desk-c\AGENTS.md`：推送远程前必须先拉取目标远程基线并完成合并或变基，确认无冲突后再推送；冲突语义不明确时必须向用户澄清。
+- 本次 `od2_ble` MR 流程同步执行该规则，将 `origin/main` 新增的压力膜 50 mm 阈值修改合入清配对功能提交，并保留双方 `State/current.md` 记录。
+- 验证情况：冲突记录已合并，静态检查和冲突标记检查通过；本次未编译、烧录或运行设备。
+
 # 压力膜小桌板伸出阈值调整为 50 mm（2026-12-14，已实机验证通过）
 
 - 需求：双轴保护（桌面下降且小桌板伸出）的伸出判定阈值由 1 mm 调整为 50 mm，并要求用可集中调整的常量控制。
@@ -6,6 +12,18 @@
 - 文档：`docs/压力膜/防撞逻辑说明.md` 参数表新增“小桌板伸出阈值 50 mm”，触发条件更新为 `> 50 mm` 并注明枚举常量名。
 - 验证情况：编译通过（`od2_new.bin` 0x9f110，APP 剩余 83%）并烧录至 COM5。托盘 59 mm（> 50）时桌面下降途中施压，日志为 `Pressure protection triggered mask=2 stop_both=1` → `takeover stop_desk=0 retract_desk=1` → `Desk obstacle retract command accepted` → `retract finished height=836`，双轴回退路径正常；阈值改动本身未引入编译告警或资源变化。
 - 遗留事项：托盘 ≤ 50 mm 的单托盘保护分支由用户确认已实测通过；如需再次调整阈值，只改 `PRESSURE_FILM_TRAY_EXTENDED_MM` 一处。
+
+# BLE 清配对改为发送队列排空后断线（2026-12-14，已修改待实机验证）
+
+- 需求：删除配对事件不再等待 adapter 应用层 ACK；有连接时发送一次 `BLE_UNPAIR_REQUEST`，确认协议栈已无待发送数据后主动断线并清理本地记录；无连接时直接清理本地记录并视为成功。
+- `applications/od2_ble/src/od2_ble_protocol.c`：`WAITING_ACK` 改为 `DRAINING`；删除 Response ACK 匹配处理。清配对期间通过 `send_message_control()` 阻止周期状态、控制回执和其他通知继续入队，仅放行本轮解绑通知。`tick_unpair()` 每 20 ms 检查发送队列，成功清空后进入 `CLEARING`。
+- `applications/od2_ble/src/od2_ble.c`：新增 `od2_ble_unpair_tx_idle()`，在 Host 锁内检查 NimBLE 的 `bhc_outstanding_pkts`、`bhc_tx_q`、`att_tx_q`、`client_att_busy` 和 `BLE_HS_CONN_F_TX_FRAG`；新增 `od2_ble_unpair_tx_drained()` 连接排空与断线阶段。无连接本地删除逻辑保留。
+- `applications/od2_ble/CMakeLists.txt`：增加当前 ESP-IDF 6.0.1 NimBLE Host 私有头文件路径，用于读取协议栈发送状态。
+- 异常处理：解绑通知发送失败或 2 s 内发送队列仍未排空时，取消本轮清配对、恢复广播并保留本地配对记录；排空后断线，断线回调完成再删除本地密钥并显示 `bLE`。
+- 资源影响：复用现有 Host 事件、协议任务和 `clear_computer_bonds()`，未新增任务、队列、缓冲区或动态分配；增加少量静态状态字段。
+- 验证情况：尚未编译、烧录或实机运行；需验证正常连接的发送队列排空、断线、本地删除和 `bLE`，以及无连接、MTU 未就绪、发送失败和排空超时场景。
+- 静态检查：`git diff --check` 无空白错误，仅有仓库既有的 CRLF 转换提示；修改后的 C 代码无超过 120 列的行，旧 ACK 阶段和 ACK 接口引用已清零，NimBLE 私有队列字段与当前 IDF 6.0.1 头文件一致。
+- 遗留风险：发送队列检查依赖 ESP-IDF v6.0.1 NimBLE 私有连接结构，升级 IDF 时必须重新验证；无 ACK 模式无法确认 adapter 是否实际完成电脑系统侧解绑。
 
 # 压力膜双轴保护改用原生遇阻回退（2026-12-14，已实机验证通过）
 
