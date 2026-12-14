@@ -101,6 +101,27 @@ typedef struct od2_command {
     char request_text[OD2_REQUEST_ID_BYTES];
 } od2_command_t;
 
+/** JCB35N 桌面控制器错误码，数值与控制器错误码表一致；0 表示无故障。 */
+typedef enum od2_desk_error_code {
+    OD2_DESK_ERROR_NONE = 0x00,                     /**< 无错误。 */
+    OD2_DESK_ERROR_E01_M1_OVERCURRENT = 0x01,       /**< M1 过流。 */
+    OD2_DESK_ERROR_E02_M2_OVERCURRENT = 0x02,       /**< M2 过流。 */
+    OD2_DESK_ERROR_E03_M3_OVERCURRENT = 0x03,       /**< M3 过流。 */
+    OD2_DESK_ERROR_E04_M4_OVERCURRENT = 0x04,       /**< M4 过流。 */
+    OD2_DESK_ERROR_E05_M5_OVERCURRENT = 0x05,       /**< M5 过流。 */
+    OD2_DESK_ERROR_E06_M6_OVERCURRENT = 0x06,       /**< M6 过流。 */
+    OD2_DESK_ERROR_E07_M1_HALL_DISCONNECTED = 0x07, /**< M1 霍尔信号断。 */
+    OD2_DESK_ERROR_E08_M2_HALL_DISCONNECTED = 0x08, /**< M2 霍尔信号断。 */
+    OD2_DESK_ERROR_E09_M3_HALL_DISCONNECTED = 0x09, /**< M3 霍尔信号断。 */
+    OD2_DESK_ERROR_E10_M4_HALL_DISCONNECTED = 0x0A, /**< M4 霍尔信号断。 */
+    OD2_DESK_ERROR_E11_M5_HALL_DISCONNECTED = 0x0B, /**< M5 霍尔信号断。 */
+    OD2_DESK_ERROR_E12_M6_HALL_DISCONNECTED = 0x0C, /**< M6 霍尔信号断。 */
+    OD2_DESK_ERROR_E13_CTL_LINK = 0x0D,             /**< AB 控制器通讯中断。 */
+    OD2_DESK_ERROR_H01_WORK_PROTECTION = 0x0E,      /**< 工作制保护。 */
+    OD2_DESK_ERROR_H01_OVERHEAT = 0x0F,             /**< 过热保护。 */
+    OD2_DESK_ERROR_LOC_KEY_LOCK = 0x10,             /**< 手控器按键锁定。 */
+} od2_desk_error_code_t;
+
 /** 桌面状态。 */
 typedef struct od2_desk_snapshot {
     bool online;
@@ -110,9 +131,10 @@ typedef struct od2_desk_snapshot {
     bool target_valid; /**< target_mm 是否已由显式定高命令建立。 */
     bool error_valid;
     int32_t height_mm;
-    int32_t target_mm; /**< 最近一次显式定高目标，仅 target_valid 为真时有效。 */
-    uint8_t error_code;
-    uint32_t sampled_ms;
+    int32_t target_mm;         /**< 最近一次显式定高目标，仅 target_valid 为真时有效。 */
+    uint8_t error_code;        /**< 当前锁存的桌面错误码，0 表示无故障。 */
+    uint32_t sampled_ms;       /**< 最近一次高度帧采集时刻，单位 ms。 */
+    uint32_t error_sampled_ms; /**< 最近一次错误帧采集时刻，单位 ms，仅供数码管短提示使用。 */
 } od2_desk_snapshot_t;
 
 /** 档位动作执行状态。 */

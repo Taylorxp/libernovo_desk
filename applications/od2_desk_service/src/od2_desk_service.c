@@ -110,18 +110,32 @@ static bool refresh_manual_motion(uint32_t now_ms)
     return false;
 }
 
-/* 处理一帧桌面反馈并按错误码锁存故障。 */
+/* 处理一帧桌面反馈并按错误码锁存故障；清错帧（错误码 0）同时清除故障标记。 */
 static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
 {
     od2_desk_snapshot_t next = snapshot_copy();
     if (status->err_valid) {
-        next.error_valid = true;
-        next.error_code = status->raw_err;
-        if (status->raw_err != 0U) {
+        const bool    previous_valid = next.error_valid;
+        const uint8_t previous_code  = next.error_code;
+        // 清错帧也要刷新时刻，但只有非零错误码才算当前存在故障。
+        next.error_valid      = status->raw_err != 0U;
+        next.error_code       = status->raw_err;
+        next.error_sampled_ms = now_ms;
+        if (next.error_valid != previous_valid || next.error_code != previous_code) {
+            if (next.error_valid) {
+                APP_LOGW(TAG, "Desk fault code=0x%02X", (unsigned)next.error_code);
+            } else {
+                APP_LOGI(TAG, "Desk fault cleared");
+            }
+        }
+        if (next.error_valid) {
             s_state = DESK_APP_FAULT;
             /* 故障急停后不再认为桌面仍在下降。 */
             next.moving_down = false;
             (void)drv_jcb35n_desk_emergency_stop();
+        } else if (s_state == DESK_APP_FAULT) {
+            // 清错帧确认控制器已无故障，退出故障态并恢复速度限制等命令入口。
+            s_state = DESK_APP_IDLE;
         }
     }
     if (status->height_valid) {
