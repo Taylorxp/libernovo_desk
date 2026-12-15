@@ -7,7 +7,8 @@
 命令 `0x11` 回 `ERROR` 码 `1`，其余字段和命令不变。
 状态帧偏移 38 上报小桌板遇阻档位（1～3 档，0 表示现场自定义阈值）；命令 `0x12` 按档位设置
 遇阻灵敏度，命令 `0x10` 仍可写入任意原始阈值用于精细标定。
-状态帧扩展到 54 字节：偏移 43～53 上报压力膜 A/B 滤波值、空载基准、触发偏差与防撞档位；
+状态帧扩展到 58 字节：偏移 43～53 上报压力膜 A/B 滤波值、空载基准、触发偏差与防撞档位，
+偏移 54～57 追加 A/B 原始 ADC 计数（`-1` 无效）；触发上下限由上位机按「空载基准 ± 触发偏差」计算；
 命令 `0x13` 按一档/二档/三档设置压力膜防撞灵敏度，写入 NVS 断电保持。
 普通文本日志与二进制帧共用 USB Serial/JTAG，`od2_console` 的文本命令继续可用。
 
@@ -57,7 +58,7 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 
 错误码：`0` BAD_ARG、`1` UNSUPPORTED、`2` REJECTED、`3` BAD_FRAME。
 
-## 3. 状态 payload（54 字节）
+## 3. 状态 payload（58 字节）
 
 | 偏移 | 类型 | 字段 | 说明 |
 |---|---|---|---|
@@ -85,8 +86,12 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 | 49 | i16 | `pressure_baseline_b` | 压力膜 B 路空载基准，ADC 计数，`-1` 尚未建立 |
 | 51 | u16 | `pressure_delta` | 压力膜触发偏差，ADC 计数 |
 | 53 | u8 | `pressure_level` | 压力膜防撞档位，1 一档最灵敏、2 二档、3 三档最钝；0 表示偏差不属于任何档位 |
+| 54 | i16 | `pressure_raw_a` | 压力膜 A 路原始 ADC 计数（未滤波），`-1` 尚未取得或无效 |
+| 56 | i16 | `pressure_raw_b` | 压力膜 B 路原始 ADC 计数（未滤波），`-1` 尚未取得或无效 |
 
-帧总长 60 字节；50 Hz 约 3.0 KB/s。旧版 39/43 字节状态帧仍可解析，此时压力膜字段视为无效。
+帧总长 64 字节（恰好用满 D2 帧长上限，`LEN = 59`）；50 Hz 约 3.2 KB/s。
+旧版 39/43 字节状态帧仍可解析，此时压力膜字段视为无效；旧版 54 字节帧缺少原始段，
+偏移 54～57 归一为无效，仍可绘制滤波曲线与基准/触发上下限。
 
 当前分支（`binary-protocol`）未合入 Iq 突变防撞改动，因此偏移 25、31、39 与 `kb_flags` bit8
 恒为 0；`kb_pos_um`、`kb_target_um`、`kb_speed_raw` 由当前契约的浮点毫米和 rpm 换算。
@@ -371,15 +376,16 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | 小桌板速度 | `kb_speed_raw / 10` rpm |
 | 电流与阈值 | `kb_iq_raw`、`kb_iq_delta_raw`、`kb_collision_limit`、`kb_collision_delta` |
 | 遇阻档位 | `kb_stall_level`（1～3，0 表示自定义阈值） |
-| 压力膜 | `pressure_filtered_a`、`pressure_filtered_b` 滤波曲线；`pressure_baseline_a/b` 基准线；`pressure_delta` 阈值带 |
+| 压力膜 A/B 路计数 | 各自独立单轴图：原始值 `pressure_raw_a/b` 细线、滤波值 `pressure_filtered_a/b` 实线、基准 `pressure_baseline_a/b` 虚线、触发上下限 `pressure_baseline_a/b ± pressure_delta` 点划线 |
+| 压力膜 A/B 路电压 | 各自独立单轴图（mV）：原始值与滤波值按 `raw × 3300 / 4095` 换算（12 bit ADC、12 dB 衰减），阈值参考线同比例换算，避免与计数混用双 Y 轴 |
 | 压力膜档位 | `pressure_level`（1～3，0 表示自定义偏差） |
 | 碰撞触发 | `kb_flags` bit7 或 `kb_fault == 0x80` |
 
 ## 7. 浏览器上位机
 
 浏览器版位于固件工程根目录 `od2_ble/index.html`，使用 Web Serial 连接同一 COM 口，
-解析 D2 帧、绘制六张波形并提供快捷控制，其中小桌板卡片提供“遇阻档位”下拉（1～3 档）
-与原始 Iq 绝对阈值输入，压力卡片提供“压力档位”下拉（1～3 档）与 A/B 滤波波形。需要通过 `localhost` 打开：
+解析 D2 帧、绘制九张波形并提供快捷控制，其中小桌板卡片提供“遇阻档位”下拉（1～3 档）
+与原始 Iq 绝对阈值输入，压力膜提供“压力档位”下拉（1～3 档）与 A/B 计数、A/B 电压四张独立波形。需要通过 `localhost` 打开：
 
 ```bash
 cd od2_ble
