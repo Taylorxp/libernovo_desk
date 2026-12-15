@@ -1,3 +1,13 @@
+# 小行程外伸遇阻防撞与近目标看门狗调整（2026-12-15，已修改待用户编译验证）
+
+- 需求：用户确认大行程和小行程遇阻都需要触发小桌板电流防撞，解决近目标区域绝对电流判据关闭导致小行程遇阻不触发、持续往外顶的问题。
+- 修改文件：仅 `drivers/od2_m0603/od2_m0603_link.c`。
+  - `detect_iq_absolute_stall()`：普通定位近目标（目标前 `IQ_STALL_DECEL_MARGIN_MM=20mm`）不再整体跳过绝对电流判据；随动减速窗口（`s_motion_deceleration_um > 0` 且处于减速距离内）仍保留原豁免。近目标时使用 `IQ_STALL_NEAR_TARGET_CONFIRM_SAMPLES=10`（约 200ms 新鲜样本）确认，并新增 `s_iq_stall_position_reference_mm` 记录窗口起点位置，要求窗口内位置推进不超过 `s_config_snapshot.outward_stall_position_um`（默认 500um/0.5mm），超过则按正常减速/负载波动重置窗口。日志增加 `near_target` 与 `position_delta_mm`。
+  - `update_speed_loop_progress_stall()`：普通定位近目标确认窗口从 700ms 缩短为 `NEAR_TARGET_PROGRESS_STALL_CONFIRM_MS=300ms`（启动宽限仍 200ms）；位置推进阈值在已见到推进的近目标阶段改为 `s_near_target_progress_threshold_mm=0.5mm`，避免 0.05mm 微小爬行反复重置计时；随动减速窗口仍保持 700ms/0.05mm。日志增加 `near_target`。
+  - `reset_iq_absolute_tracking()` 同步清零新增位置参考值；静态内存新增 1 个 float，无新任务、队列或动态分配。
+- 预期效果：小行程或大行程在目标前 20mm 内遇到阻挡且电流超阈值时约 200ms 内停车并锁存 `outer_limit`；电流未达阈值时位置看门狗最迟约 300ms 兜底停车；正常定位低速到位和随动减速仍不误触发。
+- 验证情况：源码与状态文档已修改，未编译、未烧录（按项目规则由用户执行）。待验证：①外伸 +5mm/+10mm 小行程阻挡触发 ②大行程阻挡触发 ③近目标正常到位无误停 ④带载和随动末段未误触发 ⑤至少两个资源统计周期正常。
+
 # D2 二进制帧改走独立原始字节接口（2026-12-15，已修改待用户编译验证）
 
 - 问题：手压小桌板时压力膜 A 路数值进入 `0x0A00~0x0AFF`，D2 状态帧内出现 `0x0A` 字节，经 `stdout` 的 `LF → CRLF` 行尾转换插入 `0x0D`，帧长由 64 变 65/66、CRC 失败，上位机丢弃整帧，压力波形断档并出现每 20 ms 一条短乱码日志。
