@@ -113,6 +113,8 @@ static bool s_is_started;
 /* 遥测快照：控制任务写入、协议任务读取，用自旋锁保证跨任务一致性；
  * 静态初值按“尚未取得/未建立”初始化，避免组件未启动时上报出 0 计数。 */
 static od2_pressure_guard_snapshot_t s_telemetry = {
+    .raw_a = -1,
+    .raw_b = -1,
     .filtered_a_raw = -1,
     .filtered_b_raw = -1,
     .baseline_a_raw = -1,
@@ -725,6 +727,8 @@ static void prv_publish_telemetry(void)
     const int32_t filtered_a = prv_filtered_raw(0U);
     const int32_t filtered_b = prv_filtered_raw(1U);
     od2_pressure_guard_snapshot_t telemetry = {
+        .raw_a = prv_raw_is_present(s_guard.raw_a) ? (int16_t)s_guard.raw_a : -1,
+        .raw_b = prv_raw_is_present(s_guard.raw_b) ? (int16_t)s_guard.raw_b : -1,
         .filtered_a_raw = filtered_a >= 0 ? (int16_t)filtered_a : -1,
         .filtered_b_raw = filtered_b >= 0 ? (int16_t)filtered_b : -1,
         .baseline_a_raw = s_guard.calibration_a.ready ? (int16_t)s_guard.calibration_a.baseline_raw : -1,
@@ -901,6 +905,8 @@ esp_err_t od2_pressure_guard_start(void)
     };
     portENTER_CRITICAL(&s_telemetry_lock);
     s_telemetry = (od2_pressure_guard_snapshot_t){
+        .raw_a = -1,
+        .raw_b = -1,
         .filtered_a_raw = -1,
         .filtered_b_raw = -1,
         .baseline_a_raw = -1,

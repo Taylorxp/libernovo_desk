@@ -32,8 +32,8 @@ enum {
     PROTOCOL_TASK_PRIORITY = 3U,
     PROTOCOL_PERIOD_MS = 20U,
     FRAME_MAX_BYTES = 64U,
-    /* 43 字节基础状态 + 11 字节压力膜遥测（43..53），总长 54。 */
-    STATE_PAYLOAD_BYTES = 54U,
+    /* 43 字节基础状态 + 15 字节压力膜遥测（43..57），总长 58。 */
+    STATE_PAYLOAD_BYTES = 58U,
     FRAME_HEADER_BYTES = 2U,
     FRAME_CRC_BYTES = 2U,
 };
@@ -215,6 +215,9 @@ static void publish_state(void)
     put_u16(payload, 49U, (uint16_t)pressure.baseline_b_raw);
     put_u16(payload, 51U, pressure.delta_raw);
     payload[53] = od2_pressure_level_from_delta_raw(pressure.delta_raw);
+    /* 偏移 54..57 追加压力膜 A/B 原始 ADC 计数；-1 表示尚未取得或无效。 */
+    put_u16(payload, 54U, (uint16_t)pressure.raw_a);
+    put_u16(payload, 56U, (uint16_t)pressure.raw_b);
     send_frame(FRAME_CMD_STATE, payload, sizeof(payload));
 }
 

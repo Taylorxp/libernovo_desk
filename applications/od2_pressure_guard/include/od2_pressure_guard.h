@@ -32,8 +32,10 @@ typedef struct od2_pressure_guard_action {
     bool retract_desk;    /**< 需要向升降控制盒发送原生遇阻回退指令（0x68）。 */
 } od2_pressure_guard_action_t;
 
-/** 压力膜遥测快照：滤波值、空载基准与触发偏差，供协议任务跨任务读取。 */
+/** 压力膜遥测快照：原始值、滤波值、空载基准与触发偏差，供协议任务跨任务读取。 */
 typedef struct od2_pressure_guard_snapshot {
+    int16_t raw_a;          /**< A 路原始 ADC 计数，0..4095；-1 表示尚未取得或无效。 */
+    int16_t raw_b;          /**< B 路原始 ADC 计数，0..4095；-1 表示尚未取得或无效。 */
     int16_t filtered_a_raw; /**< A 路滤波值，单位 ADC 计数；-1 表示尚未取得。 */
     int16_t filtered_b_raw; /**< B 路滤波值，单位 ADC 计数；-1 表示尚未取得。 */
     int16_t baseline_a_raw; /**< A 路空载基准，单位 ADC 计数；-1 表示尚未建立。 */

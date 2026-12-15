@@ -283,13 +283,13 @@ static void handle_status_command(char *line)
            keyboard.iq_current_raw, keyboard.iq_current_valid,
            keyboard.speed_loop_stall_current_raw, (unsigned)keyboard.speed_loop_stall_level,
            keyboard.fault_latched, keyboard.mode_failed);
-    /* 压力膜遥测：滤波值、基准与档位来源于保护组件快照。 */
+    /* 压力膜遥测：原始值、滤波值、基准与档位来源于保护组件快照。 */
     od2_pressure_guard_snapshot_t pressure = { 0 };
     od2_pressure_guard_snapshot(&pressure);
-    printf("pressure_protection: filtered_a=%d filtered_b=%d base_a=%d base_b=%d "
+    printf("pressure_protection: raw_a=%d raw_b=%d filtered_a=%d filtered_b=%d base_a=%d base_b=%d "
            "delta=%u level=%u\r\n",
-           pressure.filtered_a_raw, pressure.filtered_b_raw, pressure.baseline_a_raw,
-           pressure.baseline_b_raw, (unsigned)pressure.delta_raw,
+           pressure.raw_a, pressure.raw_b, pressure.filtered_a_raw, pressure.filtered_b_raw,
+           pressure.baseline_a_raw, pressure.baseline_b_raw, (unsigned)pressure.delta_raw,
            (unsigned)od2_pressure_level_from_delta_raw(pressure.delta_raw));
     printf("follow: state=%u enabled=%u delta=%umm cycle=%u\r\n",
            (unsigned)follow.state, follow.follow_enabled,
