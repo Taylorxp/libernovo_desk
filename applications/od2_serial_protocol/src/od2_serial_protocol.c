@@ -3,14 +3,13 @@
  * @brief 在 USB Serial/JTAG 上收发 D2 二进制帧，并复用 console 的字节读取通道。
  *
  * 帧格式：`AA 55 | LEN | CMD | PAYLOAD | CRC16(小端)`，CRC 覆盖 LEN 到 PAYLOAD。
- * 文本日志与二进制帧共用 stdout，写入使用 stdio 锁串行化。
+ * 文本日志走 stdout，二进制帧走 od2_serial_port 原始字节接口，避免行尾转换改写帧内容。
  */
 #include "od2_serial_protocol.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "app_log.h"
@@ -23,6 +22,7 @@
 #include "od2_events.h"
 #include "od2_keyboard.h"
 #include "od2_pressure_guard.h"
+#include "od2_serial_port.h"
 #include "od2_sys_notify_bridge.h"
 #include "od2_tof_service.h"
 #include "sys_notify.h"
@@ -36,6 +36,9 @@ enum {
     STATE_PAYLOAD_BYTES = 58U,
     FRAME_HEADER_BYTES = 2U,
     FRAME_CRC_BYTES = 2U,
+    FRAME_PREFIX_BYTES = 2U,
+    FRAME_WRITE_TIMEOUT_MS = 10U,
+    WRITE_ERROR_LOG_INTERVAL_US = 1000000,
 };
 
 #define FRAME_HEAD_0        0xAAU
@@ -60,6 +63,7 @@ static volatile TaskHandle_t s_task;
 static volatile bool s_running;
 static uint32_t s_sequence;
 static portMUX_TYPE s_sequence_lock = portMUX_INITIALIZER_UNLOCKED;
+static int64_t s_last_write_error_log_us;
 
 typedef enum receive_state {
     RECEIVE_HEAD_0 = 0,
@@ -110,28 +114,43 @@ static int32_t millimeters_to_micrometers(float millimeters)
     return (int32_t)(millimeters * 1000.0F + (millimeters >= 0.0F ? 0.5F : -0.5F));
 }
 
-/* 发送一帧；payload 最大 58 字节，帧总长不超过 64 字节。 */
+/* 写入失败限频告警，避免主机不读串口时每个周期都打印日志。 */
+static void log_write_failure(esp_err_t error)
+{
+    const int64_t now_us = esp_timer_get_time();
+    if (s_last_write_error_log_us != 0 &&
+        now_us - s_last_write_error_log_us < (int64_t)WRITE_ERROR_LOG_INTERVAL_US) {
+        return;
+    }
+    s_last_write_error_log_us = now_us;
+    APP_LOGW(TAG, "Binary frame write failed: error=%d", (int)error);
+}
+
+/* 发送一帧；帧前补 CRLF 以保持行首同步，整帧通过二进制接口一次写出。 */
 static void send_frame(uint8_t command, const uint8_t *payload, size_t payload_length)
 {
     const size_t length = 1U + payload_length;
     if (length > FRAME_MAX_BYTES - FRAME_HEADER_BYTES - 1U - FRAME_CRC_BYTES) {
         return;
     }
-    uint8_t frame[FRAME_MAX_BYTES];
-    frame[0] = FRAME_HEAD_0;
-    frame[1] = FRAME_HEAD_1;
-    frame[2] = (uint8_t)length;
-    frame[3] = command;
+    uint8_t line[FRAME_MAX_BYTES + FRAME_PREFIX_BYTES];
+    line[0] = '\r';
+    line[1] = '\n';
+    line[FRAME_PREFIX_BYTES] = FRAME_HEAD_0;
+    line[FRAME_PREFIX_BYTES + 1U] = FRAME_HEAD_1;
+    line[FRAME_PREFIX_BYTES + 2U] = (uint8_t)length;
+    line[FRAME_PREFIX_BYTES + 3U] = command;
     if (payload_length > 0U && payload != NULL) {
-        memcpy(&frame[4], payload, payload_length);
+        memcpy(&line[FRAME_PREFIX_BYTES + 4U], payload, payload_length);
     }
-    const uint16_t crc = crc16_ccitt_false(&frame[2], 1U + length);
-    frame[4U + payload_length] = (uint8_t)(crc & 0xFFU);
-    frame[5U + payload_length] = (uint8_t)(crc >> 8);
-    /* 帧前补 CRLF，让接收端在行首识别帧头，避免日志中的 0xAA 被误判。 */
-    (void)fwrite("\r\n", 1U, 2U, stdout);
-    (void)fwrite(frame, 1U, 6U + payload_length, stdout);
-    fflush(stdout);
+    const uint16_t crc = crc16_ccitt_false(&line[FRAME_PREFIX_BYTES + 2U], 1U + length);
+    line[FRAME_PREFIX_BYTES + 4U + payload_length] = (uint8_t)(crc & 0xFFU);
+    line[FRAME_PREFIX_BYTES + 5U + payload_length] = (uint8_t)(crc >> 8);
+    const esp_err_t result = od2_serial_port_write_binary(
+        line, FRAME_PREFIX_BYTES + 6U + payload_length, pdMS_TO_TICKS(FRAME_WRITE_TIMEOUT_MS));
+    if (result != ESP_OK) {
+        log_write_failure(result);
+    }
 }
 
 /* 回复命令已受理。 */
