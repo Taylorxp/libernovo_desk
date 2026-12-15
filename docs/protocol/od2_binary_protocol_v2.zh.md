@@ -9,7 +9,8 @@
 遇阻灵敏度，命令 `0x10` 仍可写入任意原始阈值用于精细标定。
 状态帧扩展到 58 字节：偏移 43～53 上报压力膜 A/B 滤波值、空载基准、触发偏差与防撞档位，
 偏移 54～57 追加 A/B 原始 ADC 计数（`-1` 无效）；触发上下限由上位机按「空载基准 ± 触发偏差」计算；
-命令 `0x13` 按一档/二档/三档设置压力膜防撞灵敏度，写入 NVS 断电保持。
+命令 `0x13` 按一档/二档/三档设置压力膜防撞灵敏度，写入 NVS 断电保持；
+命令 `0x14` / `0x15` 分别重新采集压力膜 A/B 路空载基准（仅内存生效，不写 NVS）。
 普通文本日志与二进制帧共用 USB Serial/JTAG，文本日志走 `stdout`，二进制帧走 `od2_serial_port`
 原始字节接口，`od2_console` 的文本命令继续可用。
 
@@ -83,8 +84,8 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 | 39 | i32 | `kb_collision_delta` | Iq 突变碰撞阈值原始值，当前分支无数据源，恒为 0 |
 | 43 | i16 | `pressure_filtered_a` | 压力膜 A 路滤波值，ADC 计数，`-1` 尚未取得 |
 | 45 | i16 | `pressure_filtered_b` | 压力膜 B 路滤波值，ADC 计数，`-1` 尚未取得 |
-| 47 | i16 | `pressure_baseline_a` | 压力膜 A 路空载基准，ADC 计数，`-1` 尚未建立 |
-| 49 | i16 | `pressure_baseline_b` | 压力膜 B 路空载基准，ADC 计数，`-1` 尚未建立 |
+| 47 | i16 | `pressure_baseline_a` | 压力膜 A 路空载基准，ADC 计数，`-1` 尚未建立或 A 路校准中 |
+| 49 | i16 | `pressure_baseline_b` | 压力膜 B 路空载基准，ADC 计数，`-1` 尚未建立或 B 路校准中 |
 | 51 | u16 | `pressure_delta` | 压力膜触发偏差，ADC 计数 |
 | 53 | u8 | `pressure_level` | 压力膜防撞档位，1 一档最灵敏、2 二档、3 三档最钝；0 表示偏差不属于任何档位 |
 | 54 | i16 | `pressure_raw_a` | 压力膜 A 路原始 ADC 计数（未滤波），`-1` 尚未取得或无效 |
@@ -127,6 +128,8 @@ ACK 只表示已受理，动作结果以状态帧为准。
 | `0x11` | `KEYBOARD_COLLISION_DELTA` | i32 Iq 突变阈值 | 当前分支不支持，回 `ERROR` 码 `1` |
 | `0x12` | `KEYBOARD_STALL_LEVEL` | i32 遇阻档位 | 1..3；一档 5120、二档 6144、三档 6656 raw |
 | `0x13` | `PRESSURE_LEVEL` | i32 压力膜防撞档位 | 1..3；一档 200、二档 400、三档 800 delta |
+| `0x14` | `PRESSURE_CALIBRATE_A` | 无 | 重新采集压力膜 A 路空载基准，不写 NVS |
+| `0x15` | `PRESSURE_CALIBRATE_B` | 无 | 重新采集压力膜 B 路空载基准，不写 NVS |
 
 ### 4.2 桌子命令
 
@@ -315,6 +318,31 @@ AA 55 02 10 0D 22 70
 三档            AA 55 06 10 13 03 00 00 00 ...
 ```
 
+#### `0x14` PRESSURE_CALIBRATE_A
+
+- 重新采集压力膜 A 路空载基准（无参数），成功后替换旧基准，新基准可高于或低于旧值；B 路不受影响。
+- 仅压力保护处于空闲时受理；校准窗口要求空载、桌面与小桌板静止、控制空闲、反馈有效且样本不饱和，
+  约 200 ms 完成，2 s 超时或中途运动失败并保留旧基准。
+- ACK 只表示命令已受理；校准期间状态帧偏移 47 `pressure_baseline_a` 上报 `-1`，
+  成功后上报新基准，失败或超时恢复旧基准。
+- 基准只在内存中生效，不写入 NVS；断电后按现有自动学习重新建立。
+- 该命令不是运动命令，保护事务进行中由保护组件拒绝并记录日志。
+- 与 USB `pressure calibrate a` 共用同一逻辑；固件映射：`OD2_CMD_PRESSURE_CALIBRATE_A`。
+
+```text
+校准 A          AA 55 02 10 14 ...
+```
+
+#### `0x15` PRESSURE_CALIBRATE_B
+
+- 重新采集压力膜 B 路空载基准（无参数），行为与 `0x14` 对称，只影响状态帧偏移 49 `pressure_baseline_b`。
+- 基准只在内存中生效，不写入 NVS；与 USB `pressure calibrate b` 共用同一逻辑。
+- 固件映射：`OD2_CMD_PRESSURE_CALIBRATE_B`。
+
+```text
+校准 B          AA 55 02 10 15 ...
+```
+
 ### 4.4 通用命令
 
 #### `0x0E` STATE_GET
@@ -354,6 +382,7 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | `KEYBOARD_COLLISION_LIMIT` | 防撞阈值输入（原始值） | Iq 绝对阈值输入 |
 | `KEYBOARD_STALL_LEVEL` | 防撞档位 1～3 下拉 | 防撞档位 1～3 下拉 |
 | `PRESSURE_LEVEL` | 压力膜防撞档位 1～3 下拉 | 压力膜防撞档位 1～3 下拉 |
+| `PRESSURE_CALIBRATE_A/B` | 压力膜分组“校准 A 路”“校准 B 路”按钮；固件调试“压力校准 A/B”文本入口 | 压力膜分组“校准 A 路”“校准 B 路”按钮；固件调试同名文本入口 |
 | `KEYBOARD_STOP/EMERGENCY_STOP` | 停止/急停 | 同左 |
 | `KEYBOARD_HOME` | 回零 | 回零 / 快捷 0 mm |
 | `KEYBOARD_CLEAR_FAULT` | 清障 | 清障 |
@@ -387,7 +416,8 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 
 浏览器版位于固件工程根目录 `od2_ble/index.html`，使用 Web Serial 连接同一 COM 口，
 解析 D2 帧、绘制九张波形并提供快捷控制，其中小桌板卡片提供“遇阻档位”下拉（1～3 档）
-与原始 Iq 绝对阈值输入，压力膜提供“压力档位”下拉（1～3 档）与 A/B 计数、A/B 电压四张独立波形。需要通过 `localhost` 打开：
+与原始 Iq 绝对阈值输入，压力膜提供“压力档位”下拉（1～3 档）、“校准 A 路/校准 B 路”按钮
+与 A/B 计数、A/B 电压四张独立波形。需要通过 `localhost` 打开：
 
 ```bash
 cd od2_ble

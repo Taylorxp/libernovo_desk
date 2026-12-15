@@ -127,7 +127,11 @@
           <option value="3">三档（最钝）</option>
         </select>
         <button id="pressureLevelSet">设置</button></div>
-      <p class="hint">一档 200、二档 400、三档 800 触发偏差，写入固件断电保持。</p>
+      <div class="row">
+        <button id="pressureCalibrateA">校准 A 路</button>
+        <button id="pressureCalibrateB">校准 B 路</button>
+      </div>
+      <p class="hint">一档 200、二档 400、三档 800 触发偏差，写入固件断电保持。校准需空载且静止，校准期间对应基准显示 --，基准不写 NVS。</p>
     </section>
 
     <section class="card">
@@ -227,6 +231,7 @@ const COMMAND_IDS = {
   KEYBOARD_EMERGENCY_STOP: 0x0B, KEYBOARD_HOME: 0x0C, KEYBOARD_CLEAR_FAULT: 0x0D,
   STATE_GET: 0x0E, KEYBOARD_COLLISION_LIMIT: 0x10, KEYBOARD_COLLISION_DELTA: 0x11,
   KEYBOARD_STALL_LEVEL: 0x12, PRESSURE_LEVEL: 0x13,
+  PRESSURE_CALIBRATE_A: 0x14, PRESSURE_CALIBRATE_B: 0x15,
 };
 const COMMAND_NAMES = Object.fromEntries(Object.entries(COMMAND_IDS).map(([k, v]) => [v, k]));
 const INTEGER_COMMANDS = new Set([
@@ -809,6 +814,8 @@ function bindControls() {
   $("trayAccelSet").addEventListener("click", () => sendCommand("KEYBOARD_ACCELERATION", Number($("trayAccel").value)));
   $("trayStallLevelSet").addEventListener("click", () => sendCommand("KEYBOARD_STALL_LEVEL", Number($("trayStallLevel").value)));
   $("pressureLevelSet").addEventListener("click", () => sendCommand("PRESSURE_LEVEL", Number($("pressureLevel").value)));
+  $("pressureCalibrateA").addEventListener("click", () => sendCommand("PRESSURE_CALIBRATE_A"));
+  $("pressureCalibrateB").addEventListener("click", () => sendCommand("PRESSURE_CALIBRATE_B"));
   $("trayCollisionLimitSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_LIMIT", Number($("trayCollisionLimit").value)));
   $("trayCollisionDeltaSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_DELTA", Number($("trayCollisionDelta").value)));
   $("trayStop").addEventListener("click", () => sendCommand("KEYBOARD_STOP"));
