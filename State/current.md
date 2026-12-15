@@ -1,3 +1,14 @@
+# 压力膜上顶遇阻回退（2026-12-15，已修改待用户编译验证）
+
+- 需求：压力膜保护原先只实现桌面下降时的双轴遇阻回退，桌面上升（上顶）途中施压不会触发桌面回退；用户确认期望上升与下降采用完全一致的保护逻辑，并确认四项边界：小桌板伸出 > 50 mm 门槛同样适用于上顶、回退生效判定按触发方向反向确认高度、`note_motion` 纳入 `DESK_UP` 与定高、一并修复 `refresh_manual_motion()` 未清方向标记的遗漏。
+- 契约 `applications/od2_contracts/include/od2_contracts.h`：`od2_desk_snapshot_t` 新增 `bool moving_up`（最近受理的桌面运动方向为上升）。
+- 桌面服务 `applications/od2_desk_service/src/od2_desk_service.c`：`OD2_CMD_DESK_UP` 受理时置 `moving_up = command->bool_value`、`moving_down = false` 并打印 `Desk direction up=%u`；`DESK_DOWN`、`DESK_STOP`、`DESK_EMERGENCY_STOP`、`DESK_HEIGHT`、`DESK_MEMORY_RUN`、`OBSTACLE_RETRACT`、`od2_desk_service_stop()`、目标到位/故障/超时分支统一清零 `moving_up`；`refresh_manual_motion()` 失败路径补清 `moving_down/moving_up`，修复既有方向标记残留。
+- 压力保护 `applications/od2_pressure_guard/src/od2_pressure_guard.c`：状态新增 `trend_ascending`、`retract_expected_down`；`prv_update_height_trend()` 同步计算上升趋势；IDLE 门控新增 `ascending`（`moving_up || (!moving_down && trend_ascending)`），`stop_both = (descending || ascending) && 小桌板位置 > 50 mm`；`prv_start_transaction()` 记录上升触发方向并打印 `ascending=%u`；`prv_handle_retracting()` 生效判定改为按触发方向反向确认桌高（下降触发期待回升、上升触发期待下降，无有效起点才退回 `!moving`），`retract finished` 日志追加 `descending=%u`；`prv_finish_transaction()` 复位新增状态；`od2_pressure_guard_note_motion()` 新增 `OD2_CMD_DESK_UP` 并在 `DESK_HEIGHT` 受理时直接解除桌面屏蔽。
+- 文档 `docs/压力膜/防撞逻辑说明.md`：触发条件、`retracting` 回退生效判定、重新准入说明同步为下降/上升对称，验证要点新增第 10 条上升途中施压验证。
+- 资源与影响：保护状态静态增加约 2 字节，无新任务、队列或动态分配；协议帧格式、上位机与驱动 `0x68` 指令均不变。回退生效判定收紧为依赖真实高度反向变化（原先下降路径主要靠 0x68 受理后 `moving` 立即清零通过），需实机确认快速反馈窗口内桌高帧及时刷新。
+- 验证情况：源码与文档已修改，未编译、未烧录（按项目规则由用户执行）。
+- 待用户验证：①小桌板伸出 > 50 mm 时手动上升与向上定高途中施压，日志 `stop_both=1 ascending=1`，控制器反向下降回退并出现 `retract finished height=... descending=1` ②上升时小桌板未伸出只停小桌板 ③下降双轴回退仍按原行为完成，不再出现 2.5 s 内 `retract command not effective` 误判 ④停止命令可取消回退 ⑤保护结束后手动上升/下降与定高可重新准入。
+
 # 压力膜原始数据上报与三端九图波形（2026-12-15，已修改待用户编译验证）
 
 - 需求：在 54 字节压力膜状态帧基础上，追加 A/B 路原始 ADC 计数上报；od_studio 桌面版、od_studio Web 原型（`desk_html_studio`）与固件仓 `index.html` 增加两路独立波形，并补充「打压电压波形」（用户确认为电压波形，按 3300 mV 满量程换算，A/B 各一张独立单轴图）。触发最大/最小值经用户确认为「触发上下限阈值」（空载基准 ± delta），不占用协议字节，由上位机计算绘制。

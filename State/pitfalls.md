@@ -1,3 +1,11 @@
+## 压力膜保护只按下压方向实现导致上顶不触发回退（2026-12-15，已修复待用户验证）
+
+- 现象：用户反馈压力膜只实现下降遇阻回退，没有上顶遇阻回退。
+- 原因（代码直接证据）：越限判定 `prv_obstacle_channel_mask()` 本身不分方向，但保护链 5 处只按下降实现：`od2_desk_snapshot_t` 只有 `moving_down`；`prv_update_height_trend()` 只有 `trend_descending`；IDLE 门控 `descending` 与 `stop_both = descending && extended` 不识别上升；`prv_handle_retracting()` 只认高度回升；`od2_pressure_guard_note_motion()` 无 `DESK_UP`。上升途中施压时或完全不触发（小桌板静止），或只停小桌板（小桌板运动中），桌面不停也不回退。控制器 `0x68` 与驱动层已支持按当前方向反向回退（`State/current.md` 记录上升途中 `desk retreat` 反向回退至 681 mm）。
+- 解决：桌面快照新增 `moving_up` 并在各受理/停止/故障路径设置或清零；保护状态新增 `trend_ascending`、`retract_expected_down`；上升门控与下降对称，`stop_both` 使用 `(descending || ascending) && extended`；回退生效按触发方向反向确认高度；`note_motion` 支持 `DESK_UP` 与定高；同时补齐 `refresh_manual_motion()` 失败路径未清方向的既有遗漏。
+- 状态：源码与文档已修改，未编译、未烧录，未实机验证。
+- 遗留风险：回退生效判定收紧为必须看到桌高反向变化（无有效起点才退回 `!moving`），若快速反馈窗口内桌高帧刷新不及时，2.5 s 观察窗口可能判 `retract command not effective`，需实机确认。
+
 ## pyqtgraph InfiniteLine 不参与自动缩放导致压力阈值线被裁出画面（2026-12-15，已修复待用户验证）
 
 - 现象：压力膜波形中基准线与「基准±delta」触发上下限不明显，用户反馈应有一条不同颜色的清晰曲线。
