@@ -1,3 +1,12 @@
+## D2 二进制帧经 stdout 行尾转换被插入 0x0D 导致 CRC 失败和压力波形断档（2026-12-15，已修改待用户编译验证）
+
+- 现象：小桌板手动伸出、未升降，手压小桌板时压力膜波形断档、每 20 ms 出现一条 1~2 字符乱码日志；串口抓包中 `pressure_guard` 文本日志仍按 1 Hz 正常输出。
+- 原因（直接证据）：`applications/od2_serial_protocol/src/od2_serial_protocol.c` 的 `send_frame()` 通过 `fwrite(..., stdout)` 发送帧和 `"\r\n"`；`sdkconfig` 配置 `CONFIG_LIBC_STDOUT_LINE_ENDING_CRLF=y`，ESP-IDF v6 `usb_serial_jtag_vfs.c` 的 `usb_serial_jtag_write()` 对每个 `'\n'` 前插入 `'\r'`。帧内任意 `0x0A` 变成 `0D 0A` 导致帧长 64→65/66 且 CRC 失败，帧前缀变成 `0D 0D 0A`。真实留档 4861 帧中 715 帧因此失败，去掉插入的 `0D` 后 4861 帧全部通过；坏帧中 629 帧是压力 A 路 `raw_a`/`filtered_a` 处于 `0x0A00~0x0AFF`（如 2769=0x0AD1、2772=0x0AD4），高字节 `0x0A` 触发转换。
+- 解决：新增 `applications/od2_serial_port` 原始字节通道组件，启动驱动后调用 `usb_serial_jtag_vfs_use_driver()` 统一文本与二进制 TX 路径；`send_frame()` 把 `\r\n` + 帧组装为 66 字节缓冲，通过 `od2_serial_port_write_binary()` 一次 `usb_serial_jtag_write_bytes()` 原样写入，不经 VFS 行尾转换。未改 `sdkconfig`、帧格式与上位机。
+- 证据：`State/current.md` 及 od_studio `log.log` 分析；串口原始留档前缀 `0D 0D 0A` 与帧内插入 `0D` 分布。
+- 状态：源码、文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：文本日志在驱动模式下逐字符写入，极端情况下一条文本日志可能被二进制帧从中间拆成两段，帧本身完整；需实机确认日志显示可接受，若要求文本整行原子需再统一文本输出接口。
+
 ## 压力膜保护只按下压方向实现导致上顶不触发回退（2026-12-15，已修复待用户验证）
 
 - 现象：用户反馈压力膜只实现下降遇阻回退，没有上顶遇阻回退。

@@ -1,3 +1,15 @@
+# D2 二进制帧改走独立原始字节接口（2026-12-15，已修改待用户编译验证）
+
+- 问题：手压小桌板时压力膜 A 路数值进入 `0x0A00~0x0AFF`，D2 状态帧内出现 `0x0A` 字节，经 `stdout` 的 `LF → CRLF` 行尾转换插入 `0x0D`，帧长由 64 变 65/66、CRC 失败，上位机丢弃整帧，压力波形断档并出现每 20 ms 一条短乱码日志。
+- 新增 `applications/od2_serial_port` 组件：`od2_serial_port_start()` 安装 USB Serial/JTAG 驱动（TX 512/RX 256）并调用 `usb_serial_jtag_vfs_use_driver()` 让文本 `stdout` 走驱动 TX 环形缓冲；`od2_serial_port_stop()` 恢复 VFS 非驱动模式并按需卸载驱动；`od2_serial_port_read_bytes()` 供 console 读取原始接收字节；`od2_serial_port_write_binary()` 校验参数后一次调用 `usb_serial_jtag_write_bytes()` 原样写入完整数据，不做行尾转换，超时返回 `ESP_ERR_TIMEOUT` 且不写入半块。
+- `applications/od2_serial_protocol/src/od2_serial_protocol.c`：`send_frame()` 删除 `fwrite(..., stdout)` / `fflush(stdout)`，把 `\r\n` 前缀与 64 字节帧组装到 66 字节 `line` 缓冲后一次调用 `od2_serial_port_write_binary()`（超时 10 ms），失败通过 `log_write_failure()` 以 1 s 间隔限频告警；状态帧、ACK、ERROR 全部走该二进制接口。移除未使用的 `<stdio.h>` 依赖。
+- `applications/od2_console/src/od2_console.c`：驱动安装/卸载与字节读取迁移到 `od2_serial_port`；`od2_console_start()` 调用 `od2_serial_port_start()`，任务创建失败回滚 `od2_serial_port_stop()`；`od2_console_stop()` 调用 `od2_serial_port_stop()`。
+- 构建依赖：`applications/od2_serial_protocol/CMakeLists.txt` 新增 `od2_serial_port`，`applications/od2_console/CMakeLists.txt` 以 `od2_serial_port` 替换直接 USB 驱动依赖；未修改 `sdkconfig` / `sdkconfig.defaults`。
+- 文档同步：`docs/protocol/od2_binary_protocol_v2.zh.md` 与 `applications/README.md` 更新输出通道说明。
+- 资源与影响：无新增任务、队列或动态分配；协议任务发送时栈上 `line[66]` 相比原先 `frame[64]` 增加 2 字节；新增组件静态状态为 2 个 `bool`，协议模块新增 1 个 `int64_t` 限频时间戳；USB 驱动 TX 环形缓冲 512 字节原已分配，改由文本与二进制共用。D2 帧格式、CRC、字段偏移及上位机不变；文本日志仍保留 VFS 的 CRLF 转换。
+- 验证情况：源码与文档已修改，未编译、未烧录（按项目规则由用户执行）。
+- 待用户验证：①`idf.py build flash monitor` 后启动日志出现 `USB serial port started: tx_buffer=512 rx_buffer=256`，控制台文本与命令正常；②抓原始串口流确认帧前为 `0D 0A AA 55 3B 01`、帧内不再插入 `0D`、帧长恒 64 且逐帧 CRC 通过；③手压使 `pressure_raw_a` / `pressure_filtered_a` 进入 `0x0A00~0x0AFF` 时上位机 `parser.errors` 不增长、压力波形连续、无每 20 ms 短乱码日志；④`proto on/off`、ACK/ERROR 与至少两个资源统计周期正常。
+
 # 压力膜上顶遇阻回退（2026-12-15，已修改待用户编译验证）
 
 - 需求：压力膜保护原先只实现桌面下降时的双轴遇阻回退，桌面上升（上顶）途中施压不会触发桌面回退；用户确认期望上升与下降采用完全一致的保护逻辑，并确认四项边界：小桌板伸出 > 50 mm 门槛同样适用于上顶、回退生效判定按触发方向反向确认高度、`note_motion` 纳入 `DESK_UP` 与定高、一并修复 `refresh_manual_motion()` 未清方向标记的遗漏。
