@@ -48,7 +48,7 @@
   .row > button { flex: 1; }
   .grid-buttons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
   .grid-buttons.three { grid-template-columns: repeat(3, 1fr); }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(4, minmax(0, 1fr)); gap: 8px; min-height: 0; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(5, minmax(0, 1fr)); gap: 8px; min-height: 0; }
   .chart { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; min-height: 0; }
   .chart h3 { font-size: 12px; color: var(--muted); font-weight: 500; margin: 0 0 4px; display: flex; justify-content: space-between; gap: 8px; }
   .chart canvas { flex: 1; width: 100%; min-height: 90px; }
@@ -161,7 +161,10 @@
     <div class="chart"><h3>小桌板位置 / mm <span id="trayValue">--</span></h3><canvas id="trayChart"></canvas></div>
     <div class="chart"><h3>TOF 距离 / mm <span id="tofValue">--</span></h3><canvas id="tofChart"></canvas></div>
     <div class="chart"><h3>小桌板速度 / rpm <span id="speedValue">--</span></h3><canvas id="speedChart"></canvas></div>
-    <div class="chart wide"><h3>压力膜 A/B 滤波 <span id="pressureValue">--</span></h3><canvas id="pressureChart"></canvas></div>
+    <div class="chart"><h3>压力膜 A 路 / raw <span id="pressureAValue">--</span></h3><canvas id="pressureAChart"></canvas></div>
+    <div class="chart"><h3>压力膜 B 路 / raw <span id="pressureBValue">--</span></h3><canvas id="pressureBChart"></canvas></div>
+    <div class="chart"><h3>压力膜 A 路电压 / mV <span id="pressureVoltAValue">--</span></h3><canvas id="pressureVoltAChart"></canvas></div>
+    <div class="chart"><h3>压力膜 B 路电压 / mV <span id="pressureVoltBValue">--</span></h3><canvas id="pressureVoltBChart"></canvas></div>
     <div class="chart wide"><h3>电机电流 <span id="currentValue">--</span></h3><canvas id="currentChart"></canvas></div>
   </section>
 
@@ -182,10 +185,14 @@
         <span>温度</span><span id="mTemp">--</span>
         <span>故障码</span><span id="mFault">--</span>
         <span>电流防撞</span><span id="mCollision">--</span>
+        <span>压力A 原始</span><span id="mPressureRawA">--</span>
+        <span>压力B 原始</span><span id="mPressureRawB">--</span>
         <span>压力A 滤波</span><span id="mPressureA">--</span>
         <span>压力B 滤波</span><span id="mPressureB">--</span>
         <span>压力A 基准</span><span id="mPressureBaseA">--</span>
         <span>压力B 基准</span><span id="mPressureBaseB">--</span>
+        <span>压力A 电压</span><span id="mPressureVoltA">--</span>
+        <span>压力B 电压</span><span id="mPressureVoltB">--</span>
         <span>压力偏差</span><span id="mPressureDelta">--</span>
         <span>压力档位</span><span id="mPressureLevel">--</span>
         <span>TOF</span><span id="mTof">--</span>
@@ -232,8 +239,12 @@ const MOTION_ACTIONS = { stop: 0, up: 1, down: 2, emergency_stop: 3 };
 
 const windowSeconds = 60;
 const maxPoints = 3600;
+/* ADC 为 12 bit、12 dB 衰减，上位机按 3300 mV 满量程换算打压电压波形。 */
+const ADC_RAW_MAX = 4095;
+const ADC_FULL_SCALE_MV = 3300;
 const series = {
-  desk: [], tray: [], tof: [], speed: [], current: [], pressure: [],
+  desk: [], tray: [], tof: [], speed: [], current: [],
+  pressureA: [], pressureB: [], pressureVoltA: [], pressureVoltB: [],
 };
 let latest = null;
 let originSeconds = null;
@@ -321,14 +332,24 @@ function decodeState(payload) {
     tof: view.getInt16(35, true),
     tofFlags: view.getUint8(37),
     stallLevel: payload.length >= 43 ? view.getUint8(38) : 0,
-    /* 54 字节帧追加压力膜遥测；43 字节旧帧压力字段按无效处理。 */
+    /* 54 字节帧追加压力膜遥测；58 字节帧再追加 A/B 原始值；43 字节旧帧压力字段按无效处理。 */
     pressureFilteredA: payload.length >= 54 ? view.getInt16(43, true) : null,
     pressureFilteredB: payload.length >= 54 ? view.getInt16(45, true) : null,
     pressureBaselineA: payload.length >= 54 ? view.getInt16(47, true) : null,
     pressureBaselineB: payload.length >= 54 ? view.getInt16(49, true) : null,
     pressureDelta: payload.length >= 54 ? view.getUint16(51, true) : null,
     pressureLevel: payload.length >= 54 ? view.getUint8(53) : null,
+    pressureRawA: payload.length >= 58 ? view.getInt16(54, true) : null,
+    pressureRawB: payload.length >= 58 ? view.getInt16(56, true) : null,
   };
+}
+
+function rawToMv(value) {
+  return value === null || value === undefined || value < 0 ? null : (value * ADC_FULL_SCALE_MV) / ADC_RAW_MAX;
+}
+
+function fmtMv(value) {
+  return value === null || value === undefined ? "--" : value.toFixed(1);
 }
 
 function applyState(state) {
@@ -341,7 +362,13 @@ function applyState(state) {
   pushPoint(series.tof, x, state.tof >= 0 ? state.tof : null);
   pushPoint(series.speed, x, state.speedRaw / 10);
   pushPoint(series.current, x, state.iqRaw, state.collisionLimit);
-  pushPoint(series.pressure, x, state.pressureFilteredA, state.pressureFilteredB);
+  // 原始值在 54 字节旧帧中可能为 null，滤波值有效时仍保留该采样点。
+  if (state.pressureFilteredA !== null) pushPressurePoint(series.pressureA, x, state.pressureFilteredA, state.pressureRawA);
+  if (state.pressureFilteredB !== null) pushPressurePoint(series.pressureB, x, state.pressureFilteredB, state.pressureRawB);
+  const voltA = rawToMv(state.pressureFilteredA);
+  const voltB = rawToMv(state.pressureFilteredB);
+  if (voltA !== null) pushPressurePoint(series.pressureVoltA, x, voltA, rawToMv(state.pressureRawA));
+  if (voltB !== null) pushPressurePoint(series.pressureVoltB, x, voltB, rawToMv(state.pressureRawB));
   const collision = (state.flags & 0x80) !== 0 || state.fault === 0x80;
   if (collision && !collisionLatched) {
     series.current.push({ x, marker: true });
@@ -353,6 +380,15 @@ function applyState(state) {
 function pushPoint(list, x, ...values) {
   if (values.some((value) => value === null || value === undefined)) return;
   list.push({ x, values });
+  trimSeries(list, x);
+}
+
+function pushPressurePoint(list, x, filtered, raw) {
+  list.push({ x, filtered, raw });
+  trimSeries(list, x);
+}
+
+function trimSeries(list, x) {
   const cutoff = x - windowSeconds;
   while (list.length && list[0].x < cutoff) list.shift();
   while (list.length > maxPoints) list.shift();
@@ -387,12 +423,24 @@ function updateReadouts(state) {
   collision.textContent = isCollision ? "触发" : "正常";
   collision.classList.toggle("fault", isCollision);
   const optionalPressure = (value) => (value === null || value < 0) ? "--" : String(value);
-  $("pressureValue").textContent = state.pressureFilteredA === null ? "--"
-    : `A ${optional(state.pressureFilteredA)} / B ${optional(state.pressureFilteredB)} / 偏差 ${state.pressureDelta ?? "--"}`;
+  const pressureHeader = (filtered, raw, baseline) => filtered === null ? "--"
+    : `原 ${optionalPressure(raw)} / 滤 ${filtered} / 基 ${optionalPressure(baseline)} / Δ ${state.pressureDelta ?? "--"}`;
+  $("pressureAValue").textContent = pressureHeader(state.pressureFilteredA, state.pressureRawA, state.pressureBaselineA);
+  $("pressureBValue").textContent = pressureHeader(state.pressureFilteredB, state.pressureRawB, state.pressureBaselineB);
+  const voltA = rawToMv(state.pressureFilteredA);
+  const voltB = rawToMv(state.pressureFilteredB);
+  $("pressureVoltAValue").textContent = voltA === null ? "--"
+    : `原 ${fmtMv(rawToMv(state.pressureRawA))} / 滤 ${fmtMv(voltA)} / 基 ${fmtMv(rawToMv(state.pressureBaselineA))} mV`;
+  $("pressureVoltBValue").textContent = voltB === null ? "--"
+    : `原 ${fmtMv(rawToMv(state.pressureRawB))} / 滤 ${fmtMv(voltB)} / 基 ${fmtMv(rawToMv(state.pressureBaselineB))} mV`;
+  $("mPressureRawA").textContent = optionalPressure(state.pressureRawA);
+  $("mPressureRawB").textContent = optionalPressure(state.pressureRawB);
   $("mPressureA").textContent = optionalPressure(state.pressureFilteredA);
   $("mPressureB").textContent = optionalPressure(state.pressureFilteredB);
   $("mPressureBaseA").textContent = optionalPressure(state.pressureBaselineA);
   $("mPressureBaseB").textContent = optionalPressure(state.pressureBaselineB);
+  $("mPressureVoltA").textContent = fmtMv(voltA);
+  $("mPressureVoltB").textContent = fmtMv(voltB);
   $("mPressureDelta").textContent = state.pressureDelta ?? "--";
   $("mPressureLevel").textContent = state.pressureLevel === null ? "--"
     : state.pressureLevel > 0 ? `${state.pressureLevel} 档` : "自定义";
@@ -452,7 +500,7 @@ function handleFrame(body) {
   const command = body[0];
   const payload = body.slice(1);
   if (command === CMD_STATE) {
-    if (payload.length === 39 || payload.length === 43 || payload.length === 54) applyState(decodeState(payload));
+    if (payload.length === 39 || payload.length === 43 || payload.length === 54 || payload.length === 58) applyState(decodeState(payload));
     return;
   }
   if (command === CMD_ACK || command === CMD_ERROR) {
@@ -636,41 +684,61 @@ function drawCurrent(list) {
   });
 }
 
-function drawPressure(list) {
-  const { context, width, height } = resize($("pressureChart"));
+/* 单路压力膜波形：原始细线、滤波实线、空载基准绿色虚线与基准±delta 触发上下限橙红点线。 */
+function drawPressureChannel(canvasId, list, baselineRaw, color, isVoltage) {
+  const { context, width, height } = resize($(canvasId));
   context.clearRect(0, 0, width, height);
   drawGrid(context, width, height);
   if (list.length < 2) return;
-  const valuesA = list.map((point) => point.values[0]);
-  const valuesB = list.map((point) => point.values[1]);
-  const baseA = latest && latest.pressureBaselineA !== null && latest.pressureBaselineA >= 0 ? latest.pressureBaselineA : null;
-  const baseB = latest && latest.pressureBaselineB !== null && latest.pressureBaselineB >= 0 ? latest.pressureBaselineB : null;
-  const scale = [...valuesA, ...valuesB, ...(baseA !== null ? [baseA] : []), ...(baseB !== null ? [baseB] : [])];
+  const filteredValues = list.map((point) => point.filtered);
+  const rawValues = list.map((point) => point.raw).filter((value) => value !== null && value !== undefined);
+  const delta = latest ? latest.pressureDelta : null;
+  const convert = isVoltage ? rawToMv : (value) => value;
+  const baseline = baselineRaw !== null && baselineRaw >= 0 ? convert(baselineRaw) : null;
+  const upper = baseline !== null && delta !== null ? convert(baselineRaw + delta) : null;
+  const lower = baseline !== null && delta !== null ? convert(baselineRaw - delta) : null;
+  const scale = [...filteredValues, ...rawValues, ...[baseline, upper, lower].filter((value) => value !== null)];
   const [min, max] = range(scale);
   const endX = list[list.length - 1].x;
   const startX = Math.max(0, endX - windowSeconds);
-  const plotLine = (values, color, lineWidth) => {
-    context.strokeStyle = color;
+  const toY = (value) => height - ((value - min) / (max - min)) * height;
+  const plotLine = (values, stroke, lineWidth, dash = []) => {
+    context.strokeStyle = stroke;
     context.lineWidth = lineWidth;
+    context.setLineDash(dash);
     context.beginPath();
+    let started = false;
     values.forEach((value, index) => {
+      if (value === null || value === undefined) { started = false; return; }
       const x = ((list[index].x - startX) / windowSeconds) * width;
-      const y = height - ((value - min) / (max - min)) * height;
-      if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+      if (!started) { context.moveTo(x, toY(value)); started = true; } else context.lineTo(x, toY(value));
     });
     context.stroke();
+    context.setLineDash([]);
   };
-  // A/B 滤波值实线，空载基准虚线；施压时曲线偏离基准超过偏差即触发保护。
-  plotLine(valuesA, "#38bdf8", 1.6);
-  plotLine(valuesB, "#a78bfa", 1.6);
-  context.setLineDash([4, 4]);
-  if (baseA !== null) plotLine(valuesA.map(() => baseA), "#38bdf8", 1);
-  if (baseB !== null) plotLine(valuesB.map(() => baseB), "#a78bfa", 1);
-  context.setLineDash([]);
+  plotLine(rawValues, "#8fa3c4", 1);
+  plotLine(filteredValues, color, 1.8);
+  if (baseline !== null) plotLine(filteredValues.map(() => baseline), "#22c55e", 1.2, [4, 4]);
+  if (upper !== null) plotLine(filteredValues.map(() => upper), "#ef4444", 1.2, [2, 3]);
+  if (lower !== null) plotLine(filteredValues.map(() => lower), "#ef4444", 1.2, [2, 3]);
   context.fillStyle = "#8fa3c4";
   context.font = "10px Consolas";
-  context.fillText(`${Math.round(max)} raw`, 4, 12);
-  context.fillText(`${Math.round(min)} raw`, 4, height - 4);
+  const unit = isVoltage ? "mV" : " raw";
+  context.fillText(`${max.toFixed(1)}${unit}`, 4, 12);
+  context.fillText(`${min.toFixed(1)}${unit}`, 4, height - 4);
+  context.font = "10px Consolas";
+  if (baseline !== null) {
+    context.fillStyle = "#22c55e";
+    context.fillText(`基准 ${baseline.toFixed(1)}`, width - 96, Math.min(height - 3, toY(baseline) + 11));
+  }
+  if (upper !== null) {
+    context.fillStyle = "#ef4444";
+    context.fillText(`上限 ${upper.toFixed(1)}`, width - 96, Math.max(12, toY(upper) - 3));
+  }
+  if (lower !== null) {
+    context.fillStyle = "#ef4444";
+    context.fillText(`下限 ${lower.toFixed(1)}`, width - 96, Math.min(height - 3, toY(lower) + 11));
+  }
 }
 
 function range(values) {
@@ -695,7 +763,10 @@ function drawAll() {
   drawSingle("trayChart", series.tray, "#a78bfa", "mm");
   drawSingle("tofChart", series.tof, "#f472b6", "mm");
   drawSingle("speedChart", series.speed, "#fbbf24", "rpm");
-  drawPressure(series.pressure);
+  drawPressureChannel("pressureAChart", series.pressureA, latest ? latest.pressureBaselineA : null, "#38bdf8", false);
+  drawPressureChannel("pressureBChart", series.pressureB, latest ? latest.pressureBaselineB : null, "#a78bfa", false);
+  drawPressureChannel("pressureVoltAChart", series.pressureVoltA, latest ? latest.pressureBaselineA : null, "#38bdf8", true);
+  drawPressureChannel("pressureVoltBChart", series.pressureVoltB, latest ? latest.pressureBaselineB : null, "#a78bfa", true);
   drawCurrent(series.current);
 }
 
