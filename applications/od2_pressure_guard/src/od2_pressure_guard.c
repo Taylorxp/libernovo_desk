@@ -100,6 +100,8 @@ typedef struct pressure_film_guard_state {
     uint8_t rearm_mask;                        /**< 结束后等待新运动的轴屏蔽位。 */
     bool trend_valid;                          /**< 已有可用于趋势比较的桌高。 */
     bool trend_descending;                     /**< 最近两帧真实桌高下降。 */
+    bool trend_ascending;                      /**< 最近两帧真实桌高上升，用于上顶判定。 */
+    bool retract_expected_down;                /**< 本次回退由上升触发，期待桌高反向下降。 */
     bool tray_still_valid;                     /**< 已建立小桌板停稳窗口。 */
     bool desk_still_valid;                     /**< 已建立回退后桌高稳定窗口。 */
     bool retract_start_valid;                  /**< 触发瞬间桌高有效，可用作回退基准。 */
@@ -295,7 +297,7 @@ static void prv_commit_automatic_calibration(pressure_film_calibration_t *calibr
              (unsigned)calibration->stable_raw);
 }
 
-/* 从新桌高帧更新真实高度方向，供下降判定使用。 */
+/* 从新桌高帧更新真实高度方向，同时供下降与上升判定使用。 */
 static void prv_update_height_trend(const od2_pressure_guard_view_t *view)
 {
     const od2_desk_snapshot_t *desk = view->desk;
@@ -307,6 +309,7 @@ static void prv_update_height_trend(const od2_pressure_guard_view_t *view)
         return;
     }
     s_guard.trend_descending = s_guard.trend_valid && desk->height_mm < s_guard.trend_height_mm;
+    s_guard.trend_ascending = s_guard.trend_valid && desk->height_mm > s_guard.trend_height_mm;
     s_guard.trend_sampled_ms = desk->sampled_ms;
     s_guard.trend_height_mm = desk->height_mm;
     s_guard.trend_valid = true;
@@ -416,12 +419,16 @@ static void prv_log_status(uint32_t now_ms)
              prv_phase_name(s_guard.phase));
 }
 
-/* 触发保护：双轴场景下发原生遇阻回退，桌板单独场景只急停小桌板。 */
+/* 触发保护：双轴场景下发原生遇阻回退，桌板单独场景只急停小桌板；回落记录触发方向供回退生效判定。 */
 static void prv_start_transaction(const od2_pressure_guard_view_t *view,
                                   uint8_t trigger_mask,
                                   bool stop_both,
                                   od2_pressure_guard_action_t *action)
 {
+    /* 触发拍桌面方向决定控制器回退方向：上升触发期待高度下降，其余按下降触发处理。 */
+    const bool triggered_up = (s_guard.rearm_mask & PRESSURE_FILM_REARM_DESK_MASK) == 0U &&
+                              view->desk->moving &&
+                              (view->desk->moving_up || (!view->desk->moving_down && s_guard.trend_ascending));
     prv_reset_calibration(&s_guard.calibration_a);
     prv_reset_calibration(&s_guard.calibration_b);
     s_guard.phase = stop_both ? PRESSURE_FILM_PHASE_RETRACTING : PRESSURE_FILM_PHASE_STOPPING_TRAY;
@@ -429,6 +436,7 @@ static void prv_start_transaction(const od2_pressure_guard_view_t *view,
     s_guard.phase_started_ms = view->now_ms;
     s_guard.last_stop_emit_ms = view->now_ms;
     s_guard.stop_desk = stop_both;
+    s_guard.retract_expected_down = triggered_up;
     s_guard.trigger_mask = trigger_mask;
     s_guard.tray_still_valid = false;
     s_guard.desk_still_valid = false;
@@ -442,8 +450,8 @@ static void prv_start_transaction(const od2_pressure_guard_view_t *view,
     action->stop_desk = false;
     action->stop_keyboard = true;
     action->retract_desk = stop_both;
-    APP_LOGW(TAG, "Pressure protection triggered mask=%u stop_both=%u", (unsigned)trigger_mask,
-             (unsigned)stop_both);
+    APP_LOGW(TAG, "Pressure protection triggered mask=%u stop_both=%u ascending=%u", (unsigned)trigger_mask,
+             (unsigned)stop_both, (unsigned)triggered_up);
 }
 
 /* 结束保护事务，记录停止边界并按实际停止轴设置重新准入屏蔽。 */
@@ -462,6 +470,8 @@ static void prv_finish_transaction(uint32_t now_ms)
     s_guard.desk_still_valid = false;
     s_guard.trend_valid = false;
     s_guard.trend_descending = false;
+    s_guard.trend_ascending = false;
+    s_guard.retract_expected_down = false;
 }
 
 /* 保护无法完成时保持急停，进入可恢复失败态并记录恢复检查起点。 */
@@ -506,9 +516,12 @@ static void prv_handle_retracting(const od2_pressure_guard_view_t *view,
         }
         return;
     }
-    /* 回退生效表现为桌高相对触发点回升，或控制器已停止下降；无有效起点的只能靠停稳判定。 */
-    const bool retract_seen =
-        (s_guard.retract_start_valid && desk->height_mm > s_guard.retract_start_mm) || !desk->moving;
+    /* 回退生效按触发方向反向确认：上升触发期待桌高下降，下降触发期待桌高回升；无有效起点时退回停稳判定。 */
+    const bool retract_height_ok =
+        s_guard.retract_start_valid &&
+        (s_guard.retract_expected_down ? desk->height_mm < s_guard.retract_start_mm
+                                       : desk->height_mm > s_guard.retract_start_mm);
+    const bool retract_seen = retract_height_ok || (!s_guard.retract_start_valid && !desk->moving);
 
     if (!retract_seen) {
         if (elapsed_ms >= PRESSURE_FILM_RETRACT_START_WINDOW_MS) {
@@ -531,7 +544,8 @@ static void prv_handle_retracting(const od2_pressure_guard_view_t *view,
     if (view->now_ms - s_guard.desk_still_since_ms < PRESSURE_FILM_RETRACT_STABLE_MS) {
         return;
     }
-    APP_LOGI(TAG, "Pressure protection retract finished height=%ld", (long)desk->height_mm);
+    APP_LOGI(TAG, "Pressure protection retract finished height=%ld descending=%u", (long)desk->height_mm,
+             (unsigned)s_guard.retract_expected_down);
     action->stop_keyboard = true;
     prv_finish_transaction(view->now_ms);
     action->active = false;
@@ -688,16 +702,18 @@ void od2_pressure_guard_note_motion(const od2_command_t *command, const od2_desk
     }
     const uint8_t previous_mask = s_guard.rearm_mask;
 
+    /* 定高方向改由真实高度趋势判定，桌面高度快照不再参与解除屏蔽。 */
+    (void)desk;
     switch (command->type) {
+        case OD2_CMD_DESK_UP:
         case OD2_CMD_DESK_DOWN:
             if (command->bool_value) {
                 s_guard.rearm_mask &= (uint8_t)~PRESSURE_FILM_REARM_DESK_MASK;
             }
             break;
+        /* 定高方向由真实高度趋势判定，受理即视为新的桌面运动，与手动升降对称。 */
         case OD2_CMD_DESK_HEIGHT:
-            if (desk == NULL || !desk->height_valid || command->int_value < desk->height_mm) {
-                s_guard.rearm_mask &= (uint8_t)~PRESSURE_FILM_REARM_DESK_MASK;
-            }
+            s_guard.rearm_mask &= (uint8_t)~PRESSURE_FILM_REARM_DESK_MASK;
             break;
         case OD2_CMD_DESK_MEMORY_RUN:
             s_guard.rearm_mask &= (uint8_t)~PRESSURE_FILM_REARM_DESK_MASK;
@@ -831,13 +847,20 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
         prv_rearm_stopped_axes(view);
         prv_update_height_trend(view);
         const uint8_t trigger_mask = prv_obstacle_channel_mask();
-        const bool descending = (s_guard.rearm_mask & PRESSURE_FILM_REARM_DESK_MASK) == 0U &&
-                                view->desk->moving &&
-                                (view->desk->moving_down || s_guard.trend_descending);
+        const bool desk_moving_allowed = (s_guard.rearm_mask & PRESSURE_FILM_REARM_DESK_MASK) == 0U &&
+                                         view->desk->moving;
+        /* 手动升降用受理方向立即判定，定高与记忆位由真实高度趋势补足方向。 */
+        const bool descending = desk_moving_allowed &&
+                                (view->desk->moving_down ||
+                                 (!view->desk->moving_up && s_guard.trend_descending));
+        const bool ascending = desk_moving_allowed &&
+                               (view->desk->moving_up ||
+                                (!view->desk->moving_down && s_guard.trend_ascending));
         /* 伸出阈值改为枚举常量，超过 50 mm 才判定为小桌板伸出。 */
         const bool extended = isfinite(view->keyboard->position_mm) &&
                               view->keyboard->position_mm > (float)PRESSURE_FILM_TRAY_EXTENDED_MM;
-        const bool stop_both = descending && extended;
+        /* 下降与上顶采用完全一致的规则：桌面在运动且小桌板伸出即双轴回退。 */
+        const bool stop_both = (descending || ascending) && extended;
         const bool tray_moving = (s_guard.rearm_mask & PRESSURE_FILM_REARM_TRAY_MASK) == 0U &&
                                  view->keyboard->moving && view->keyboard->origin_valid;
 

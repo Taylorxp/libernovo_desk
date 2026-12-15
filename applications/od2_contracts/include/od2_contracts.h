@@ -172,6 +172,7 @@ typedef struct od2_desk_snapshot {
     bool online;
     bool moving;
     bool moving_down; /**< 最近受理的桌面运动方向为下降；用于压力膜防撞判定。 */
+    bool moving_up;   /**< 最近受理的桌面运动方向为上升；用于压力膜上顶防撞判定。 */
     bool height_valid;
     bool target_valid; /**< target_mm 是否已由显式定高命令建立。 */
     bool error_valid;
