@@ -1,3 +1,26 @@
+# 压力膜原始数据上报与三端九图波形（2026-12-15，已修改待用户编译验证）
+
+- 需求：在 54 字节压力膜状态帧基础上，追加 A/B 路原始 ADC 计数上报；od_studio 桌面版、od_studio Web 原型（`desk_html_studio`）与固件仓 `index.html` 增加两路独立波形，并补充「打压电压波形」（用户确认为电压波形，按 3300 mV 满量程换算，A/B 各一张独立单轴图）。触发最大/最小值经用户确认为「触发上下限阈值」（空载基准 ± delta），不占用协议字节，由上位机计算绘制。
+- 固件改动：
+  - `applications/od2_pressure_guard/include/od2_pressure_guard.h`：`od2_pressure_guard_snapshot_t` 新增 `raw_a`/`raw_b`（i16，`-1` 无效）。
+  - `applications/od2_pressure_guard/src/od2_pressure_guard.c`：`s_telemetry` 初值与 `od2_pressure_guard_start()` 初始化 `raw_a/raw_b = -1`；`prv_publish_telemetry()` 填充 `s_guard.raw_a/raw_b`。
+  - `applications/od2_serial_protocol/src/od2_serial_protocol.c`：`STATE_PAYLOAD_BYTES` 54→58（恰好用满 64 字节帧上限，`LEN=59`）；`publish_state()` 在偏移 54/56 追加 `put_u16(payload, 54U, (uint16_t)pressure.raw_a)` 与 `56U`。
+  - `applications/od2_control/src/od2_control_console.c`：`status` 的 `pressure_protection` 行增加 `raw_a=%d raw_b=%d`。
+- 固件仓 `index.html`：状态帧兼容 39/43/54/58 字节（54 字节旧帧缺原始段仍画滤波曲线）；压力区拆为 A/B 计数 + A/B 电压共 4 张独立单轴图（`drawPressureChannel`），绘制原始细线、滤波实线、基准虚线、`基准±delta` 上下限点划线及文字标注；遥测新增原始值与 mV 读数（`raw × 3300 / 4095`）。
+- od_studio 桌面版：`domain/od2_protocol.py` 帧长 58（兼容 39/43/54/58）、`StateSample` 增加 `pressure_raw_a/b`，新增 `adc_raw_to_mv()` 与 `pressure_trigger_limits()`；`domain/od2_commands.py` 与 `services/od2_session.py` 增加原始值与滤波电压 mV 投影；`ui/panels/trend.py` 新增 `PressureTrendChart`（原始/滤波双曲线 + 基准/上下限三条水平参考线）；`ui/panels/trend_area.py` 拆为 9 张可停靠趋势图。
+- od_studio Web 原型 `prototypes/desk_html_studio`：`protocol.js`、`commands.js`（`adcRawToMv`、`pressureTriggerLimits`）、`session.js`、`demo-device.js` 同步支持 58 字节帧与原始/电压数据；`pressure-chart.js` 改为单路计数/电压双用图；`index.html` 与 `styles/layout.css` 更新为 9 行网格。
+- 文档同步：两仓 `docs/protocol/od2_binary_protocol_v2.zh.md` 与 `docs/压力膜/防撞逻辑说明.md` 已更新偏移 54/56、64 字节帧长（50 Hz 约 3.2 KB/s）、波形对应表与验证要点。
+- 资源与内存：快照结构体 10→14 B（静态 RAM +4 B）；协议任务 `publish_state()` 栈上 payload +4 B、快照 +4 B（共 +8 B，4096 B 栈充足）；无新增任务、队列或动态分配，旧版 39/43/54 字节帧向后兼容。
+- 验证情况：od_studio 全部 7 项门禁通过（`pytest` 247 项、`ruff check .`、`check_format.py`、`check_structure.py`、`check_ui.py --strict`、`check_version.py`）；固件未编译、未烧录（按项目规则由用户执行）。
+- 待用户验证：`idf.py build flash monitor` 后 ①`proto on` 状态下帧长 64 字节、`LEN=59`，偏移 54/56 原始 ADC 随按压变化，空载时接近基准、饱和或无效时为 `-1` ②`status` 输出 `raw_a/raw_b` ③桌面版与两网页端 A/B 计数、A/B 电压四张图实时刷新，基准与上下限参考线随档位切换（200/400/800）正确移动 ④50 Hz 下无丢帧或 CRC 错误，至少观察两个资源统计周期确认栈与堆稳定。
+
+## 压力膜波形参考线颜色与纵轴范围修正（2026-12-15，已修改待用户验证）
+
+- 现象：用户反馈上位机与网页压力膜波形中基准值、触发上下限没有呈现为颜色区分的清晰曲线。
+- 根因（直接代码证据）：桌面版 `PressureTrendChart` 用 `pg.InfiniteLine` 画三条阈值参考线，但 pyqtgraph 的 Y 轴自动缩放只统计数据曲线、不把 `InfiniteLine` 计入范围，基准 500 / delta 400 时上限 900、下限 100 被裁出画面外；同时基准线复用原始曲线灰色 `palette.muted`，上下限用 accent 蓝，区分度不足。网页端 `index.html` 基准线直接复用滤波曲线颜色，两个网页端上下限共用同一种细点线。
+- 修正：桌面版 `src/embedded_studio/ui/panels/trend.py` 将基准线改为 `palette.success` 绿色虚线（1.2px）、上下限改为 `palette.danger` 橙红点线（1.2px），标题读数按参考线颜色染色；新增 `_update_y_range()` 把基准与上下限纳入纵轴范围（`clear()` 时恢复自动缩放）。固件仓 `index.html` 的 `drawPressureChannel()` 改为基准 `#22c55e` 4,4 虚线、上下限 `#ef4444` 2,3 点线并补齐基准值右端标注。od_studio 网页原型 `src/ui/charts/pressure-chart.js` 改为基准 `--curve-d`、上下限 `--danger`，线宽 1.2px，基准标注移到线下避免与上下限重叠。
+- 验证情况：od_studio `pytest`（含新增纵轴范围断言）、`ruff`、`check_format.py`、`check_structure.py`、`check_ui.py --strict`、`check_version.py` 全部通过；两网页端 JS 语法检查通过。固件 C 代码与协议未改动。
+
 # 压力膜防撞三档调节与三端波形（2026-12-15，已修改待用户编译验证）
 
 - 需求：压力膜防撞灵敏度支持按档位协议调节，固件与上位机两侧协议文档同步更新；od_studio 桌面版、od_studio 网页版（desk_html_studio）与固件仓 index.html 三端增加压力档位设置和 A/B 滤波波形。用户确认：三档 200/400/800（暂定值需实机标定）、NVS 持久化、状态帧扩展到 54 字节。

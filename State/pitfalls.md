@@ -1,3 +1,11 @@
+## pyqtgraph InfiniteLine 不参与自动缩放导致压力阈值线被裁出画面（2026-12-15，已修复待用户验证）
+
+- 现象：压力膜波形中基准线与「基准±delta」触发上下限不明显，用户反馈应有一条不同颜色的清晰曲线。
+- 原因（代码直接证据）：桌面版 `PressureTrendChart` 用 `pg.InfiniteLine` 添加三条水平参考线，pyqtgraph 的 Y 轴自动缩放只统计 `PlotCurveItem` 数据范围，不包含 `InfiniteLine`。基准 500、二档 delta 400 时上下限为 100/900，而原始/滤波曲线只在 500 附近波动，纵轴缩放到 460~540，上下限被裁出画面；基准线颜色还与原始细线同为 `palette.muted`。网页端 `index.html` 基准线复用了滤波曲线颜色，两个网页端上下限共用 `--curve-e` 细点线。
+- 解决：桌面版在 `append_pressure()` 后调用 `_update_y_range()`，把全部样本与基准/上下限合并计算 `setYRange` 并 `disableAutoRange(axis="y")`，`clear()` 时 `enableAutoRange(axis="y")`；基准线改 `palette.success` 绿色虚线、上下限改 `palette.danger` 橙红点线。网页端分别改为 `#22c55e` / `#ef4444` 与 `--curve-d` / `--danger`，并补齐基准数值标注。
+- 状态：od_studio 全部门禁与两网页端 JS 语法检查通过；未实机连接设备验证显示效果。
+- 遗留风险：桌面版手动缩放后会在下一次 `append_pressure()` 被 `_update_y_range()` 覆盖回自动适应范围；若后续需要支持用户拖拽缩放，需改为只在参考线变化时重算。
+
 ## 遇阻档位在刚性硬阻挡下几乎无区分度（2026-12-14，实机验证后确认）
 
 - 现象：三档（5120/6144/6656 raw）在同一固定硬挡块位置实测，触发位置分别为 85.183/84.668/84.212 mm，极差约 1 mm 且不单调，档位几乎没有体感差异。
