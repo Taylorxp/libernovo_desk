@@ -17,7 +17,8 @@
 - `od2_hand_controller`：六键手势（含本地童锁）和三数码管桌高显示。
 - `od2_ble`：BLE 直连、Mesh、OTA 和统一通知生命周期。
 - `od2_console`：USB Serial/JTAG 通用行编辑、命令注册和基础命令终端。
-- `od2_serial_protocol`：USB 二进制调试协议，默认关闭；终端执行 `proto on` 后复用 console 字节通道输出 50 Hz 状态帧并处理下行命令。
+- `od2_serial_port`：USB Serial/JTAG 原始字节通道；文本日志继续走 stdout，二进制帧走独立原始写接口。
+- `od2_serial_protocol`：USB 二进制调试协议，默认关闭；终端执行 `proto on` 后复用 console 字节通道，通过原始字节接口输出 50 Hz 状态帧并处理下行命令。
 - `od2_AppStored`：四档位置和键盘速度参数持久化。
 
 新增任务、队列或缓冲区前必须完成 RAM 和栈最坏路径评估，并保留资源水位日志。

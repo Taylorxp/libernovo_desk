@@ -10,7 +10,8 @@
 状态帧扩展到 58 字节：偏移 43～53 上报压力膜 A/B 滤波值、空载基准、触发偏差与防撞档位，
 偏移 54～57 追加 A/B 原始 ADC 计数（`-1` 无效）；触发上下限由上位机按「空载基准 ± 触发偏差」计算；
 命令 `0x13` 按一档/二档/三档设置压力膜防撞灵敏度，写入 NVS 断电保持。
-普通文本日志与二进制帧共用 USB Serial/JTAG，`od2_console` 的文本命令继续可用。
+普通文本日志与二进制帧共用 USB Serial/JTAG，文本日志走 `stdout`，二进制帧走 `od2_serial_port`
+原始字节接口，`od2_console` 的文本命令继续可用。
 
 ## 启用方式
 
@@ -363,7 +364,8 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 - `od2_console` 读取 USB 字节时先交给二进制帧状态机；返回 true 的帧字节不回显、不进入文本行。
 - 上行状态帧、ACK、ERROR 发送前补 `CRLF`；上位机命令帧发送前也补 `CRLF`，确保对端在行首识别帧头。
 - 非帧字节仍按原逻辑处理，`help`、`status`、`motorcfg`、`keyboard` 等文本命令保持不变。
-- 二进制帧与日志都写同一条 stdout，使用同一把 stdio 锁，避免帧被日志截断。
+- 二进制帧通过 `od2_serial_port` 原始字节接口整帧写入，不经过 `stdout` 的 `LF → CRLF` 行尾转换；
+  文本日志继续走 `stdout`，两者共用 USB Serial/JTAG 驱动发送队列，避免帧被日志截断或帧内 `0x0A` 被改写。
 - `STATE_GET` 立即补发一帧状态并回 ACK。
 
 ## 6. 波形对应
