@@ -1,3 +1,19 @@
+# 压力膜 A/B 独立空载校准命令（2026-12-15，已修改待用户编译验证）
+
+- 需求：固件、od_studio 桌面版、od_studio Web 原型与固件仓 `index.html` 增加压力膜校准指令；用户确认：A/B 各一个独立无参数命令（`0x14` / `0x15`）、校准基准不写 NVS（小桌板不同位置基准随时变化）、三端同步修改。
+- 契约 `applications/od2_contracts/include/od2_contracts.h`：`od2_command_type_t` 末尾追加 `OD2_CMD_PRESSURE_CALIBRATE_A`、`OD2_CMD_PRESSURE_CALIBRATE_B`。
+- 压力保护 `applications/od2_pressure_guard`：头文件新增 `od2_pressure_guard_calibrate(uint8_t channel_index)`；源文件新增手动校准状态 `pressure_film_manual_calibration_t`（`started_ms`、`active`），A/B 独立；`prv_calibrate_stationary()` 在静止窗口内累计目标通道候选，失败条件为运动/控制不空闲/反馈失效/饱和/2 s 超时，失败保持旧基准与旧 ready；成功后无条件替换旧基准（允许升高或降低）；校准期间遥测快照对应基准上报 `-1`，保护判定继续使用旧基准；进入保护事务时取消进行中的手动校准；基准不写 NVS。
+- 控制层 `applications/od2_control/src/od2_control.c`：`dispatch_command()` 增加两个校准命令分支，转发到 `od2_pressure_guard_calibrate(0/1)`。
+- 控制台 `od2_control_console.c`：`pressure` 子命令增加 `pressure calibrate a|b`（非法通道回用法提示），`help` 描述同步。
+- 串口协议 `od2_serial_protocol.c`：新增 `COMMAND_ID_PRESSURE_CALIBRATE_A 0x14`、`COMMAND_ID_PRESSURE_CALIBRATE_B 0x15`，分别走 `handle_empty_command()`；状态帧仍为 58 字节、无字段变化。
+- 固件仓 `index.html`：压力膜卡片增加“校准 A 路”“校准 B 路”按钮，命令表补 `0x14`/`0x15`；`README.md` 文本命令补 `pressure calibrate a|b`。
+- od_studio 桌面版：`domain/od2_protocol.py` 命令表补 `PRESSURE_CALIBRATE_A: 0x14`、`PRESSURE_CALIBRATE_B: 0x15`；`domain/od2_commands.py` 将两命令加入 `EMPTY_COMMANDS`；`ui/panels/controls.py` 的 `PressureControls` 增加“校准 A 路”“校准 B 路”按钮；`ui/panels/firmware_console.py` 增加 `pressure calibrate a/b` 文本命令按钮；`docs/protocol/od2_binary_protocol_v2.zh.md` 同步命令总表、命令小节、状态帧基准字段说明、上位机入口表与浏览器上位机说明。
+- od_studio Web 原型 `prototypes/desk_html_studio`：`domain/protocol.js` 命令表补 `0x14`/`0x15`；`domain/commands.js` 加入空命令校验；`ui/components/tray-controls.js` 绑定两按钮；`index.html` 压力膜分组增加“校准 A 路/校准 B 路”按钮、固件调试增加 `pressure calibrate a/b` 按钮与手动命令示例；`README.md` 同步说明。
+- 文档：两仓 `docs/protocol/od2_binary_protocol_v2.zh.md` 与固件 `docs/压力膜/防撞逻辑说明.md` 已同步空载校准流程、失败语义、不写 NVS 边界与验证要点；`applications/od2_control/README.md` 更新。
+- 资源与影响：保护状态静态新增两个手动校准状态（各 8 B，共 16 B）；无新任务、队列或动态分配；状态帧格式、旧上位机兼容性与自动基准逻辑不变；手动校准基准仅内存生效。
+- 验证情况：源码与文档已修改，固件未编译、未烧录（按项目规则由用户执行）；od_studio 门禁结果见交付报告。
+- 待用户验证：`idf.py build flash monitor` 后 ①`proto on` 下发送 `0x14`/`0x15` 回 ACK，状态帧对应偏移 47/49 短暂为 `-1` 后出现新基准，另一路不变 ②校准中让桌面或小桌板运动、保护进行中或重复发送应失败/拒绝且旧基准保持 ③USB 文本 `pressure calibrate a|b` 与 `status` 基准回显正常 ④断电重启后基准按自动学习重新建立（不写 NVS）⑤三端上位机按钮/文本入口可用，校准期间对应基准显示 `--`。
+
 # D2 二进制帧改走独立原始字节接口（2026-12-15，已修改待用户编译验证）
 
 - 问题：手压小桌板时压力膜 A 路数值进入 `0x0A00~0x0AFF`，D2 状态帧内出现 `0x0A` 字节，经 `stdout` 的 `LF → CRLF` 行尾转换插入 `0x0D`，帧长由 64 变 65/66、CRC 失败，上位机丢弃整帧，压力波形断档并出现每 20 ms 一条短乱码日志。
