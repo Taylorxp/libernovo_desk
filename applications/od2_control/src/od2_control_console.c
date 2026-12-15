@@ -227,27 +227,39 @@ static void handle_keyboard_command(char *line)
     print_command_result("keyboard", publish_console_command(&command));
 }
 
-/* pressure level <1..3>：按档位设置压力膜防撞触发偏差并写入 NVS。 */
+/* pressure 子命令：level <1..3> 设置档位；calibrate a|b 校准对应通道空载基准。 */
 static void handle_pressure_command(char *line)
 {
     const char *operation = next_token(&line);
     od2_command_t command = { .source = OD2_SOURCE_USB_CONSOLE };
 
-    if (operation == NULL || strcasecmp(operation, "level") != 0) {
-        puts("usage: pressure level <1..3>");
+    if (operation != NULL && strcasecmp(operation, "level") == 0) {
+        const char *level_text = next_token(&line);
+        long level = 0;
+        if (!parse_integer(level_text, &level) ||
+            level < (long)OD2_PRESSURE_LEVEL_MIN ||
+            level > (long)OD2_PRESSURE_LEVEL_MAX) {
+            puts("pressure level: range must be 1..3 (1 most sensitive)");
+            return;
+        }
+        command.type = OD2_CMD_PRESSURE_LEVEL;
+        command.int_value = (int32_t)level;
+        print_command_result("pressure level", publish_console_command(&command));
         return;
     }
-    const char *level_text = next_token(&line);
-    long level = 0;
-    if (!parse_integer(level_text, &level) ||
-        level < (long)OD2_PRESSURE_LEVEL_MIN ||
-        level > (long)OD2_PRESSURE_LEVEL_MAX) {
-        puts("pressure level: range must be 1..3 (1 most sensitive)");
+    if (operation != NULL && strcasecmp(operation, "calibrate") == 0) {
+        const char *channel_text = next_token(&line);
+        if (channel_text == NULL ||
+            (strcasecmp(channel_text, "a") != 0 && strcasecmp(channel_text, "b") != 0)) {
+            puts("pressure calibrate: channel must be a or b");
+            return;
+        }
+        command.type = strcasecmp(channel_text, "a") == 0 ? OD2_CMD_PRESSURE_CALIBRATE_A
+                                                           : OD2_CMD_PRESSURE_CALIBRATE_B;
+        print_command_result("pressure calibrate", publish_console_command(&command));
         return;
     }
-    command.type = OD2_CMD_PRESSURE_LEVEL;
-    command.int_value = (int32_t)level;
-    print_command_result("pressure level", publish_console_command(&command));
+    puts("usage: pressure level <1..3> | pressure calibrate a|b");
 }
 
 
@@ -314,7 +326,7 @@ static const od2_console_command_t s_console_commands[] = {
     { "height", "move desk to height in mm", handle_height_command },
     { "desk", "desk stop, retreat or gear run|save", handle_desk_command },
     { "keyboard", "position, stop, follow, follow-delta, stall-current, stall-level", handle_keyboard_command },
-    { "pressure", "level <1..3> pressure anti-collision sensitivity", handle_pressure_command },
+    { "pressure", "level <1..3>, calibrate a|b pressure anti-collision", handle_pressure_command },
     { "status", "show desk, keyboard, follow and resources", handle_status_command },
 };
 

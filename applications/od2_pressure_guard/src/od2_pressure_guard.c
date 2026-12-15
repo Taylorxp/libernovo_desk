@@ -29,6 +29,7 @@ enum {
     PRESSURE_FILM_STATIC_DESK_TIMEOUT_MS = 6000,      /**< 桌面静止时允许的桌高帧年龄，单位 ms。 */
     PRESSURE_FILM_FAILED_RETRY_MS = 1000,             /**< 失败态恢复条件检查周期，单位 ms。 */
     PRESSURE_FILM_CALIBRATION_DESK_TIMEOUT_MS = 6000, /**< 候选累计允许桌高年龄。 */
+    PRESSURE_FILM_MANUAL_CALIBRATION_TIMEOUT_MS = 2000, /**< 单路手动校准超时，单位 ms。 */
     PRESSURE_FILM_STOP_STABLE_MS = 300,               /**< 小桌板停稳确认时间。 */
     PRESSURE_FILM_STOP_TIMEOUT_MS = 3000,             /**< 小桌板停车超时。 */
     PRESSURE_FILM_STOP_RETRY_MS = 500,                /**< 急停输出重发周期。 */
@@ -71,10 +72,18 @@ typedef struct pressure_film_calibration {
     bool stable_ready;          /**< 最近候选仍可消费且未饱和。 */
 } pressure_film_calibration_t;
 
+/** 单路手动空载校准状态，与自动基准候选窗口并行。 */
+typedef struct pressure_film_manual_calibration {
+    uint32_t started_ms; /**< 校准窗口起点，0 表示等待首个控制拍。 */
+    bool active;         /**< 手动校准进行中。 */
+} pressure_film_manual_calibration_t;
+
 /** 压力膜保护组件的静态状态。 */
 typedef struct pressure_film_guard_state {
     pressure_film_calibration_t calibration_a; /**< A 路基准与候选。 */
     pressure_film_calibration_t calibration_b; /**< B 路基准与候选。 */
+    pressure_film_manual_calibration_t manual_a; /**< A 路手动校准状态。 */
+    pressure_film_manual_calibration_t manual_b; /**< B 路手动校准状态。 */
     int32_t filtered_a_q8;                     /**< A 路 Q8 滤波值，-1 无效。 */
     int32_t filtered_b_q8;                     /**< B 路 Q8 滤波值，-1 无效。 */
     int32_t raw_a;                             /**< 最近 A 路计数，-1 无效。 */
@@ -154,6 +163,24 @@ static void prv_reset_calibration(pressure_film_calibration_t *calibration)
     const bool ready = calibration->ready;
 
     *calibration = (pressure_film_calibration_t){ .baseline_raw = baseline_raw, .ready = ready };
+}
+
+/* 通道索引对应的日志名称。 */
+static const char *prv_channel_name(uint8_t channel_index)
+{
+    return channel_index == 0U ? "a" : "b";
+}
+
+/* 取通道对应的空载基准与候选窗口。 */
+static pressure_film_calibration_t *prv_calibration_state(uint8_t channel_index)
+{
+    return channel_index == 0U ? &s_guard.calibration_a : &s_guard.calibration_b;
+}
+
+/* 取通道对应的手动校准状态。 */
+static pressure_film_manual_calibration_t *prv_manual_calibration_state(uint8_t channel_index)
+{
+    return channel_index == 0U ? &s_guard.manual_a : &s_guard.manual_b;
 }
 
 /* 判断桌高帧是否真实有效、处于产品范围且不超过给定年龄。 */
@@ -335,25 +362,100 @@ static void prv_rearm_stopped_axes(const od2_pressure_guard_view_t *view)
     }
 }
 
-/* 静止且控制空闲时累积候选；自动提交另要求反馈可信、无故障且当前无越限。 */
-static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
+/* 手动校准失败：清除校准状态，保留旧基准和 ready 状态不变。 */
+static void prv_fail_manual_calibration(uint8_t channel_index, const char *reason)
+{
+    pressure_film_manual_calibration_t *manual = prv_manual_calibration_state(channel_index);
+    pressure_film_calibration_t *calibration = prv_calibration_state(channel_index);
+
+    if (!manual->active) {
+        return;
+    }
+    manual->active = false;
+    manual->started_ms = 0U;
+    prv_reset_calibration(calibration);
+    APP_LOGW(TAG, "Pressure calibration failed channel=%s reason=%s baseline=%d", prv_channel_name(channel_index),
+             reason, calibration->ready ? (int)calibration->baseline_raw : -1);
+}
+
+/* 推进单路手动校准：完成后允许高/低替换旧基准，饱和或超时失败并保留旧基准。 */
+static void prv_update_manual_calibration(uint8_t channel_index, bool completed, uint32_t now_ms)
+{
+    pressure_film_manual_calibration_t *manual = prv_manual_calibration_state(channel_index);
+    pressure_film_calibration_t *calibration = prv_calibration_state(channel_index);
+
+    if (!manual->active) {
+        return;
+    }
+    if (manual->started_ms == 0U) {
+        manual->started_ms = now_ms;
+    }
+    if (completed) {
+        if (!calibration->stable_ready) {
+            prv_fail_manual_calibration(channel_index, "saturated");
+            return;
+        }
+        const uint16_t previous_raw = calibration->baseline_raw;
+        const bool previous_ready = calibration->ready;
+
+        calibration->baseline_raw = calibration->stable_raw;
+        calibration->ready = true;
+        manual->active = false;
+        manual->started_ms = 0U;
+        APP_LOGI(TAG, "Pressure calibration done channel=%s previous=%d current=%u",
+                 prv_channel_name(channel_index), previous_ready ? (int)previous_raw : -1,
+                 (unsigned)calibration->stable_raw);
+        return;
+    }
+    if (now_ms - manual->started_ms >= PRESSURE_FILM_MANUAL_CALIBRATION_TIMEOUT_MS) {
+        prv_fail_manual_calibration(channel_index, "timeout");
+    }
+}
+
+/* 判断两路候选窗口的静止前提是否成立。 */
+static bool prv_calibration_is_stationary(const od2_pressure_guard_view_t *view)
+{
+    const od2_desk_snapshot_t *desk = view->desk;
+
+    if (!prv_desk_feedback_is_fresh(desk, view->now_ms, PRESSURE_FILM_CALIBRATION_DESK_TIMEOUT_MS) ||
+        desk->moving || view->keyboard->moving || !view->controls_idle) {
+        return false;
+    }
+    return true;
+}
+
+/* 判断校准窗口内的反馈可信且无故障；手动校准不依赖当前是否越限。 */
+static bool prv_calibration_feedback_is_valid(const od2_pressure_guard_view_t *view)
 {
     const od2_desk_snapshot_t *desk = view->desk;
     const od2_keyboard_snapshot_t *keyboard = view->keyboard;
+    const bool keyboard_online =
+        keyboard->online && view->now_ms - keyboard->sampled_ms <= PRESSURE_FILM_FEEDBACK_TIMEOUT_MS;
 
-    if (!prv_desk_feedback_is_fresh(desk, view->now_ms, PRESSURE_FILM_CALIBRATION_DESK_TIMEOUT_MS) ||
-        desk->moving || keyboard->moving || !view->controls_idle) {
+    return keyboard_online && !keyboard->fault && !(desk->error_valid && desk->error_code != 0U);
+}
+
+/* 静止且控制空闲时累积候选；自动提交另要求反馈可信、无故障且当前无越限。 */
+static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
+{
+    if (!prv_calibration_is_stationary(view)) {
+        prv_fail_manual_calibration(0U, "not stationary");
+        prv_fail_manual_calibration(1U, "not stationary");
         prv_reset_calibration(&s_guard.calibration_a);
         prv_reset_calibration(&s_guard.calibration_b);
         return;
     }
-    const bool automatic_allowed =
-        keyboard->online && view->now_ms - keyboard->sampled_ms <= PRESSURE_FILM_FEEDBACK_TIMEOUT_MS &&
-        !keyboard->fault && !(desk->error_valid && desk->error_code != 0U) &&
-        prv_obstacle_channel_mask() == 0U;
+    const bool feedback_valid = prv_calibration_feedback_is_valid(view);
+    if (!feedback_valid) {
+        prv_fail_manual_calibration(0U, "feedback unavailable");
+        prv_fail_manual_calibration(1U, "feedback unavailable");
+    }
+    const bool automatic_allowed = feedback_valid && prv_obstacle_channel_mask() == 0U;
     const bool a_completed = prv_update_calibration(0U, view->now_ms);
     const bool b_completed = prv_update_calibration(1U, view->now_ms);
 
+    prv_update_manual_calibration(0U, a_completed, view->now_ms);
+    prv_update_manual_calibration(1U, b_completed, view->now_ms);
     if (!automatic_allowed) {
         return;
     }
@@ -429,6 +531,8 @@ static void prv_start_transaction(const od2_pressure_guard_view_t *view,
     const bool triggered_up = (s_guard.rearm_mask & PRESSURE_FILM_REARM_DESK_MASK) == 0U &&
                               view->desk->moving &&
                               (view->desk->moving_up || (!view->desk->moving_down && s_guard.trend_ascending));
+    prv_fail_manual_calibration(0U, "protection triggered");
+    prv_fail_manual_calibration(1U, "protection triggered");
     prv_reset_calibration(&s_guard.calibration_a);
     prv_reset_calibration(&s_guard.calibration_b);
     s_guard.phase = stop_both ? PRESSURE_FILM_PHASE_RETRACTING : PRESSURE_FILM_PHASE_STOPPING_TRAY;
@@ -747,8 +851,12 @@ static void prv_publish_telemetry(void)
         .raw_b = prv_raw_is_present(s_guard.raw_b) ? (int16_t)s_guard.raw_b : -1,
         .filtered_a_raw = filtered_a >= 0 ? (int16_t)filtered_a : -1,
         .filtered_b_raw = filtered_b >= 0 ? (int16_t)filtered_b : -1,
-        .baseline_a_raw = s_guard.calibration_a.ready ? (int16_t)s_guard.calibration_a.baseline_raw : -1,
-        .baseline_b_raw = s_guard.calibration_b.ready ? (int16_t)s_guard.calibration_b.baseline_raw : -1,
+        .baseline_a_raw = !s_guard.manual_a.active && s_guard.calibration_a.ready
+                              ? (int16_t)s_guard.calibration_a.baseline_raw
+                              : -1,
+        .baseline_b_raw = !s_guard.manual_b.active && s_guard.calibration_b.ready
+                              ? (int16_t)s_guard.calibration_b.baseline_raw
+                              : -1,
         .delta_raw = s_guard.delta_raw,
     };
 
@@ -805,6 +913,26 @@ esp_err_t od2_pressure_guard_set_level(uint8_t level)
     /* 与 tick 同为控制任务上下文串行执行，直接更新保护判定使用的偏差。 */
     s_guard.delta_raw = delta_raw;
     APP_LOGI(TAG, "Pressure level set level=%u delta=%u", (unsigned)level, (unsigned)delta_raw);
+    return ESP_OK;
+}
+
+/* 受理单路手动空载校准；只在空闲且该路未校准时接受，结果由 tick 推进并写入遥测。 */
+esp_err_t od2_pressure_guard_calibrate(uint8_t channel_index)
+{
+    if (channel_index > 1U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_is_started || s_guard.phase != PRESSURE_FILM_PHASE_IDLE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    pressure_film_manual_calibration_t *manual = prv_manual_calibration_state(channel_index);
+
+    if (manual->active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    prv_reset_calibration(prv_calibration_state(channel_index));
+    *manual = (pressure_film_manual_calibration_t){ .active = true };
+    APP_LOGI(TAG, "Pressure calibration requested channel=%s", prv_channel_name(channel_index));
     return ESP_OK;
 }
 

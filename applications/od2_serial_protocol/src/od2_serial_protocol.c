@@ -55,6 +55,9 @@ enum {
 #define COMMAND_ID_STALL_LEVEL 0x12U
 /* 0x13 用一档/二档/三档语义设置压力膜防撞触发偏差。 */
 #define COMMAND_ID_PRESSURE_LEVEL 0x13U
+/* 0x14/0x15 分别重新采集压力膜 A/B 路空载基准。 */
+#define COMMAND_ID_PRESSURE_CALIBRATE_A 0x14U
+#define COMMAND_ID_PRESSURE_CALIBRATE_B 0x15U
 
 static const char *TAG = "od2_protocol";
 static StaticTask_t s_task_control;
@@ -424,6 +427,12 @@ static void handle_command_frame(const uint8_t *body, size_t body_length)
         break;
     case COMMAND_ID_PRESSURE_LEVEL:
         handle_int_command(command_id, body, body_length, OD2_CMD_PRESSURE_LEVEL);
+        break;
+    case COMMAND_ID_PRESSURE_CALIBRATE_A:
+        handle_empty_command(command_id, OD2_CMD_PRESSURE_CALIBRATE_A);
+        break;
+    case COMMAND_ID_PRESSURE_CALIBRATE_B:
+        handle_empty_command(command_id, OD2_CMD_PRESSURE_CALIBRATE_B);
         break;
     default:
         send_error(command_id, 1U);

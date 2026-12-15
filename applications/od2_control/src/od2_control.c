@@ -802,6 +802,13 @@ static esp_err_t dispatch_command(const od2_command_t *command)
     if (command->type == OD2_CMD_PRESSURE_LEVEL) {
         return od2_pressure_guard_set_level((uint8_t)command->int_value);
     }
+    /* 压力膜空载校准由保护组件在控制任务上下文推进，基准只在内存中生效。 */
+    if (command->type == OD2_CMD_PRESSURE_CALIBRATE_A) {
+        return od2_pressure_guard_calibrate(0U);
+    }
+    if (command->type == OD2_CMD_PRESSURE_CALIBRATE_B) {
+        return od2_pressure_guard_calibrate(1U);
+    }
     if (command->type == OD2_CMD_DESK_GEAR_SAVE) {
         return save_gear((uint8_t)command->int_value);
     }

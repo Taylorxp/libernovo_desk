@@ -133,6 +133,8 @@ typedef enum od2_command_type {
     OD2_CMD_MESH_RESET,
     OD2_CMD_KEYBOARD_STALL_LEVEL, /**< 按 1～3 档选择遇阻 Iq 绝对阈值，int_value 为档位；追加在末尾以免位移既有数值。 */
     OD2_CMD_PRESSURE_LEVEL, /**< 按 1～3 档选择压力膜防撞触发偏差，int_value 为档位；追加在末尾以免位移既有数值。 */
+    OD2_CMD_PRESSURE_CALIBRATE_A, /**< 重新采集压力膜 A 路空载基准（无参数）；追加在末尾以免位移既有数值。 */
+    OD2_CMD_PRESSURE_CALIBRATE_B, /**< 重新采集压力膜 B 路空载基准（无参数）；追加在末尾以免位移既有数值。 */
 } od2_command_type_t;
 
 /** 统一命令对象，尺寸固定以便跨队列和系统通知传递。 */
