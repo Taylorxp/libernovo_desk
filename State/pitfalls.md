@@ -9,6 +9,15 @@
 - 状态：源码与状态文档已修改，未编译、未烧录，未实机验证小行程阻挡。
 - 遗留风险：近目标绝对判据阈值、10 样本和 0.5mm/300ms 参数均为暂定值，需按实机小行程阻挡、正常低速到位和带载减速数据标定；若小行程仍有外顶需继续收紧阈值或增加电流确认。
 
+## 小桌板外伸遇阻被上位机显示为“故障”且电流防撞显示“正常”（2026-12-15，已修复待用户验证）
+
+- 现象：实机阻挡小桌板外伸时，日志出现 `Iq outward absolute stall detected`，网页“小桌板状态”显示“故障”，但“电流防撞”显示“正常”。
+- 原因（直接代码与日志证据）：`drivers/od2_m0603/od2_m0603_link.c` 的 `update_outward_stall()` 与 `update_speed_loop_progress_stall()` 在确认外伸堵转后都置 `outer_limit_reached=true`、`fault=false`、位置/目标 230 mm，不置 `kb_flags` bit7 或 `kb_fault=0x80`；`main/od2_m0603_driver_adapter.c:150` 在 `outer_limit_reached` 时把 `fault_code` 强制为 0。od_studio 桌面版 `keyboard_state_text()` 与网页 `keyboardStateText()` 却把 bit5 映射成故障；`collision_active` / `collisionActive()` 只认 bit7 或 `0x80`。
+- 解决：od_studio 桌面版与网页均把 bit5 独立显示为“遇阻”，不纳入故障色；电流防撞字段同时把 bit5 视为“触发”。不改固件上报逻辑。
+- 证据：`od_studio/log.log` 第 19～22 行；`od2_m0603_link.c` 的 `update_outward_stall()` / `update_speed_loop_progress_stall()`；`od_studio` 相关 domain 函数与测试。
+- 状态：od_studio 全部门禁与网页脚本语法检查通过；未实机连接验证显示。
+- 遗留风险：固件外伸堵转与位置看门狗共用 bit5，协议层未区分中途阻挡与结构极限，且网页/上位机把任何 bit5 都显示为防撞触发；若需严格区分需固件另行上报。
+
 ## D2 二进制帧经 stdout 行尾转换被插入 0x0D 导致 CRC 失败和压力波形断档（2026-12-15，已修改待用户编译验证）
 
 - 现象：小桌板手动伸出、未升降，手压小桌板时压力膜波形断档、每 20 ms 出现一条 1~2 字符乱码日志；串口抓包中 `pressure_guard` 文本日志仍按 1 Hz 正常输出。

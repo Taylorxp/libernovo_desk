@@ -8,6 +8,15 @@
 - 预期效果：小行程或大行程在目标前 20mm 内遇到阻挡且电流超阈值时约 200ms 内停车并锁存 `outer_limit`；电流未达阈值时位置看门狗最迟约 300ms 兜底停车；正常定位低速到位和随动减速仍不误触发。
 - 验证情况：源码与状态文档已修改，未编译、未烧录（按项目规则由用户执行）。待验证：①外伸 +5mm/+10mm 小行程阻挡触发 ②大行程阻挡触发 ③近目标正常到位无误停 ④带载和随动末段未误触发 ⑤至少两个资源统计周期正常。
 
+# 小桌板遇阻状态与电流防撞显示修复（2026-12-15，已修改待用户验证）
+
+- 现象：实机外伸被阻挡时日志打印 `Iq outward absolute stall detected`（`iq_raw=-8727 threshold_raw=6144 position_mm=82.104`），固件随后锁存 `outer_limit`（`kb_flags` bit5）且 `fault_code=0`；网页上位机却把“小桌板状态”显示为“故障”，“电流防撞”显示“正常”。
+- 直接原因：固件 `od2_m0603_link.c` 的 `update_outward_stall()` 将外伸堵转统一置 `outer_limit_reached=true`、`fault=false`、位置/目标覆盖为 230 mm，不置 `kb_flags` bit7 或 `kb_fault=0x80`；od_studio 桌面版 `keyboard_state_text()` 与网页 `keyboardStateText()` 都把 bit5 映射成故障，且 `collision_active` / `collisionActive()` 只认 bit7 或 `0x80`。
+- 修改（od_studio）：`src/embedded_studio/domain/od2_commands.py` 的 `keyboard_state_text()` 将 bit5 返回独立状态 `outer_limit`；`ui/panels/telemetry.py` 的 `STATE_TEXT` 增加 `outer_limit -> 遇阻`，且 `FAULT_STATES` 不包含它，状态行不再染红；`domain/od2_protocol.py` 的 `collision_active` 把 `keyboard_flags` bit5（0x20）一并视为防撞触发。网页 `prototypes/desk_html_studio/src/domain/commands.js` 的 `keyboardStateText()` bit5 返回“遇阻”，`collisionActive()` 同步包含 bit5。更新 `tests/test_od2_commands.py`、`tests/test_od2_protocol.py`、`tests/test_od2_theme.py` 断言。
+- 影响范围：仅 od_studio 桌面版与网页原型显示映射，不改固件协议与状态上报；固件外伸 Iq 堵转与位置无进展看门狗都置 bit5，均显示“遇阻/触发”。
+- 验证情况：od_studio `pytest` 全量、`ruff check .`、`check_format.py`、`check_structure.py`、`check_ui.py --strict`、`check_version.py` 均通过；网页 `commands.js` 语法检查通过。未实机连接验证页面显示。
+- 遗留风险：协议层仍未区分“外伸中途阻挡”和“结构极限”，统一按 bit5 上报；若需区分需固件另改 `fault_code 0x80`/bit7 语义。
+
 # D2 二进制帧改走独立原始字节接口（2026-12-15，已修改待用户编译验证）
 
 - 问题：手压小桌板时压力膜 A 路数值进入 `0x0A00~0x0AFF`，D2 状态帧内出现 `0x0A` 字节，经 `stdout` 的 `LF → CRLF` 行尾转换插入 `0x0D`，帧长由 64 变 65/66、CRC 失败，上位机丢弃整帧，压力波形断档并出现每 20 ms 一条短乱码日志。
