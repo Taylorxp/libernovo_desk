@@ -29,6 +29,7 @@ enum {
     PRESSURE_FILM_STATIC_DESK_TIMEOUT_MS = 6000,      /**< 桌面静止时允许的桌高帧年龄，单位 ms。 */
     PRESSURE_FILM_FAILED_RETRY_MS = 1000,             /**< 失败态恢复条件检查周期，单位 ms。 */
     PRESSURE_FILM_CALIBRATION_DESK_TIMEOUT_MS = 6000, /**< 候选累计允许桌高年龄。 */
+    PRESSURE_FILM_AUTO_CONVERGE_DELAY_MS = 5000,      /**< 静止空闲允许越限自动收敛的延时，单位 ms。 */
     PRESSURE_FILM_MANUAL_CALIBRATION_TIMEOUT_MS = 2000, /**< 单路手动校准超时，单位 ms。 */
     PRESSURE_FILM_STOP_STABLE_MS = 300,               /**< 小桌板停稳确认时间。 */
     PRESSURE_FILM_STOP_TIMEOUT_MS = 3000,             /**< 小桌板停车超时。 */
@@ -99,6 +100,7 @@ typedef struct pressure_film_guard_state {
     uint32_t tray_still_since_ms;              /**< 小桌板停稳窗口起点。 */
     uint32_t tray_still_sampled_ms;            /**< 小桌板停稳窗口最近帧时刻。 */
     uint32_t desk_still_since_ms;              /**< 回退后桌高稳定窗口起点。 */
+    uint32_t stationary_idle_since_ms;         /**< 连续静止且控制空闲的起点，用于越限自动收敛计时。 */
     int32_t trend_height_mm;                   /**< 趋势计算中的上一有效桌高。 */
     int32_t retract_start_mm;                  /**< 触发瞬间桌高，用于判定回退是否生效。 */
     int32_t desk_still_height_mm;              /**< 回退阶段稳定窗口参考桌高，单位 mm。 */
@@ -111,6 +113,7 @@ typedef struct pressure_film_guard_state {
     bool trend_descending;                     /**< 最近两帧真实桌高下降。 */
     bool trend_ascending;                      /**< 最近两帧真实桌高上升，用于上顶判定。 */
     bool retract_expected_down;                /**< 本次回退由上升触发，期待桌高反向下降。 */
+    bool stationary_idle_valid;                /**< 已建立连续静止空闲计时，允许越限自动收敛判定。 */
     bool tray_still_valid;                     /**< 已建立小桌板停稳窗口。 */
     bool desk_still_valid;                     /**< 已建立回退后桌高稳定窗口。 */
     bool retract_start_valid;                  /**< 触发瞬间桌高有效，可用作回退基准。 */
@@ -307,13 +310,13 @@ static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
     return true;
 }
 
-/* 自动基准只做首次建立或上调，不跟随持续低值下调；饱和候选不提交。 */
+/* 自动基准支持双向更新，仅跳过与旧基准相同的候选；饱和候选不提交。 */
 static void prv_commit_automatic_calibration(pressure_film_calibration_t *calibration)
 {
     if (!calibration->stable_ready) {
         return;
     }
-    if (calibration->ready && calibration->stable_raw <= calibration->baseline_raw) {
+    if (calibration->ready && calibration->stable_raw == calibration->baseline_raw) {
         return;
     }
     const uint16_t previous_raw = calibration->baseline_raw;
@@ -435,10 +438,15 @@ static bool prv_calibration_feedback_is_valid(const od2_pressure_guard_view_t *v
     return keyboard_online && !keyboard->fault && !(desk->error_valid && desk->error_code != 0U);
 }
 
-/* 静止且控制空闲时累积候选；自动提交另要求反馈可信、无故障且当前无越限。 */
+/* 静止且控制空闲时累积候选；反馈可信无故障时未越限立即提交，越限需连续静止空闲满 5 s。 */
 static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
 {
     if (!prv_calibration_is_stationary(view)) {
+        /* 运动或控制非空闲会中断越限自动收敛计时，避免沿用旧起点立即收敛。 */
+        if (s_guard.stationary_idle_valid) {
+            s_guard.stationary_idle_valid = false;
+            APP_LOGD(TAG, "Stationary idle timer cleared by motion or busy controls");
+        }
         prv_fail_manual_calibration(0U, "not stationary");
         prv_fail_manual_calibration(1U, "not stationary");
         prv_reset_calibration(&s_guard.calibration_a);
@@ -447,10 +455,24 @@ static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
     }
     const bool feedback_valid = prv_calibration_feedback_is_valid(view);
     if (!feedback_valid) {
+        /* 反馈失效同样清零静止计时，恢复后需重新累计 5 s。 */
+        if (s_guard.stationary_idle_valid) {
+            s_guard.stationary_idle_valid = false;
+            APP_LOGD(TAG, "Stationary idle timer cleared by invalid feedback");
+        }
         prv_fail_manual_calibration(0U, "feedback unavailable");
         prv_fail_manual_calibration(1U, "feedback unavailable");
+    } else if (!s_guard.stationary_idle_valid) {
+        /* 仅在反馈有效且静止空闲时启动计时，避免失效期间反复启停刷日志。 */
+        s_guard.stationary_idle_valid = true;
+        s_guard.stationary_idle_since_ms = view->now_ms;
+        APP_LOGD(TAG, "Stationary idle timer started at=%lu", (unsigned long)view->now_ms);
     }
-    const bool automatic_allowed = feedback_valid && prv_obstacle_channel_mask() == 0U;
+    /* 越限候选在连续静止空闲满 5 s 后也允许自动收敛，未越限时保持即时跟踪。 */
+    const bool converge_ready = s_guard.stationary_idle_valid &&
+                                view->now_ms - s_guard.stationary_idle_since_ms >=
+                                    PRESSURE_FILM_AUTO_CONVERGE_DELAY_MS;
+    const bool automatic_allowed = feedback_valid && (prv_obstacle_channel_mask() == 0U || converge_ready);
     const bool a_completed = prv_update_calibration(0U, view->now_ms);
     const bool b_completed = prv_update_calibration(1U, view->now_ms);
 
@@ -542,6 +564,8 @@ static void prv_start_transaction(const od2_pressure_guard_view_t *view,
     s_guard.stop_desk = stop_both;
     s_guard.retract_expected_down = triggered_up;
     s_guard.trigger_mask = trigger_mask;
+    /* 触发保护事务时清零静止空闲计时，结束后重新累计 5 s。 */
+    s_guard.stationary_idle_valid = false;
     s_guard.tray_still_valid = false;
     s_guard.desk_still_valid = false;
     /* 记录触发瞬间桌高，后续用于确认控制器确实执行了反向回退。 */
