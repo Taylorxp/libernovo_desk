@@ -1,4 +1,16 @@
 
+# 压力膜自动基准双向更新与越限自动收敛（2026-12-15，已修改待用户编译验证）
+
+- 需求：用户确认压力膜自动空载基准改为双向更新（小桌板被推拉到外部且放重物或手压时读数可能偏大也可能偏小），静止空闲 5 s 后越限也自动收敛，手动校准与自动校准职责不变。
+- 修改文件：`applications/od2_pressure_guard/src/od2_pressure_guard.c`。
+  - 枚举新增 `PRESSURE_FILM_AUTO_CONVERGE_DELAY_MS = 5000`；`pressure_film_guard_state_t` 新增 `stationary_idle_since_ms` 与 `stationary_idle_valid`（静态 RAM +8 B，无新任务/队列/动态分配）。
+  - `prv_commit_automatic_calibration()`：去掉“仅允许上调”判断，改为双向替换，仅当候选与旧基准相等时跳过；饱和候选仍不提交。
+  - `prv_calibrate_stationary()`：维护连续静止空闲计时，运动/控制非空闲/反馈失效时清零并记录 `APP_LOGD`；`automatic_allowed` 改为 `feedback_valid && (obstacle_mask == 0 || 静止空闲满 5 s)`。
+  - `prv_start_transaction()`：进入保护事务时清零 `stationary_idle_valid`，结束后重新累计 5 s。
+  - 手动校准逻辑与职责不变。
+- 文档：`docs/压力膜/防撞逻辑说明.md` 同步数据流、参数表、空载校准说明与当前限制。
+- 验证情况：源码与状态文档已修改，未编译、未烧录（按项目规则由用户执行）。待验证：①小桌板推拉或放/取重物后空载读数双向变化，静止后 `base_a/base_b` 双向更新 ②越限后连续静止约 5 s 基准自动收敛，收敛前日志出现 `Stationary idle timer started` ③运动中或控制非空闲时计时清零、施压仍正常触发保护 ④手动 `0x14/0x15` 校准行为不变 ⑤至少两个资源统计周期正常。
+
 # 小行程外伸遇阻防撞与近目标看门狗调整（2026-12-15，已修改待用户编译验证）
 
 - 需求：用户确认大行程和小行程遇阻都需要触发小桌板电流防撞，解决近目标区域绝对电流判据关闭导致小行程遇阻不触发、持续往外顶的问题。
