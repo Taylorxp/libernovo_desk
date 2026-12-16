@@ -2084,6 +2084,10 @@ void drv_m0603b223_motor_poll(void)
         if (elapsed(now_ms, motor_.comm.last_mode_query_ms + mode_query_ms) &&
             enqueue_query(M0603B223_PROTO_CMD_QUERY_MODE)) {
             motor_.comm.last_mode_query_ms = now_ms;
+            /* 诊断日志：仅记录模式就绪后的 1 Hz 查询时刻，用于对齐压力膜周期下拉。 */
+            if (motor_.telemetry.mode_ready) {
+                APP_LOGI(TAG, "Motor mode query sent t=%lu", (unsigned long)now_ms);
+            }
         }
         if (elapsed(now_ms, motor_.comm.last_position_query_ms + POSITION_QUERY_MS) &&
             enqueue_query(M0603B223_PROTO_CMD_FEEDBACK)) {

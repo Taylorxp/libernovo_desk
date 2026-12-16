@@ -363,6 +363,10 @@ void od2_desk_service_tick(uint32_t now_ms)
     if (s_startup_query_sent && now_ms - s_last_query_ms >= period_ms) {
         if (drv_jcb35n_desk_query_sts()) {
             s_last_query_ms = now_ms;
+            /* 诊断日志：仅记录 1 Hz 静止查询发送时刻，用于对齐压力膜周期下拉。 */
+            if (period_ms == DESK_IDLE_QUERY_PERIOD_MS) {
+                APP_LOGI(TAG, "Desk status query sent t=%lu", (unsigned long)now_ms);
+            }
         }
     }
     drv_jcb35n_sts_t status = { 0 };
