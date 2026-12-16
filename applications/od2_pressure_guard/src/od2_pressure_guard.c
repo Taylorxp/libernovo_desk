@@ -5,6 +5,7 @@
 #include "od2_pressure_guard.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "app_log.h"
@@ -18,6 +19,9 @@ enum {
     PRESSURE_FILM_SAMPLE_PERIOD_MS = 20,              /**< 控制任务实际采样周期，单位 ms。 */
     PRESSURE_FILM_REPORT_PERIOD_MS = 1000,            /**< 诊断日志周期，单位 ms。 */
     PRESSURE_FILM_FILTER_SCALE = 256,                 /**< Q8 一阶低通定点缩放。 */
+    PRESSURE_FILM_FILTER_DIVISOR = 2,                 /**< 一阶低通分频系数，对应 alpha=0.5。 */
+    PRESSURE_FILM_MEDIAN_HISTORY_COUNT = 6,           /**< 7 帧中值滤波保存的历史帧数，可剔除连续 3 帧毛刺。 */
+    PRESSURE_FILM_TRIGGER_CONFIRM_SAMPLES = 3,        /**< 连续越限确认采样点数，约 60 ms，用于剔除短脉冲毛刺。 */
     PRESSURE_FILM_CALIBRATION_SAMPLES = 10,           /**< 空载候选连续样本数。 */
     PRESSURE_FILM_CALIBRATION_RETAINED = 8,           /**< 去一高一低后保留的样本数。 */
     PRESSURE_FILM_CALIBRATION_SPAN_A_RAW = 128,       /**< A 路候选窗口允许极差。 */
@@ -87,6 +91,8 @@ typedef struct pressure_film_guard_state {
     pressure_film_manual_calibration_t manual_b; /**< B 路手动校准状态。 */
     int32_t filtered_a_q8;                     /**< A 路 Q8 滤波值，-1 无效。 */
     int32_t filtered_b_q8;                     /**< B 路 Q8 滤波值，-1 无效。 */
+    int32_t median_a_history[PRESSURE_FILM_MEDIAN_HISTORY_COUNT]; /**< A 路中值历史原始计数，-1 无效。 */
+    int32_t median_b_history[PRESSURE_FILM_MEDIAN_HISTORY_COUNT]; /**< B 路中值历史原始计数，-1 无效。 */
     int32_t raw_a;                             /**< 最近 A 路计数，-1 无效。 */
     int32_t raw_b;                             /**< 最近 B 路计数，-1 无效。 */
     uint32_t sampled_ms;                       /**< 最近采样时刻。 */
@@ -108,6 +114,8 @@ typedef struct pressure_film_guard_state {
     uint16_t delta_raw;                        /**< 本路触发绝对偏差。 */
     pressure_film_phase_t phase;               /**< 当前保护阶段。 */
     uint8_t trigger_mask;                      /**< 触发通道位，位 0 为 A、位 1 为 B。 */
+    uint8_t trigger_candidate_mask;            /**< 当前连续越限的候选通道位。 */
+    uint8_t trigger_confirm_count;             /**< 候选通道已连续越限的采样点数。 */
     uint8_t rearm_mask;                        /**< 结束后等待新运动的轴屏蔽位。 */
     bool trend_valid;                          /**< 已有可用于趋势比较的桌高。 */
     bool trend_descending;                     /**< 最近两帧真实桌高下降。 */
@@ -149,14 +157,58 @@ static int32_t prv_filtered_raw(uint8_t channel_index)
     return filtered_q8 < 0 ? -1 : (filtered_q8 + PRESSURE_FILM_FILTER_SCALE / 2) / PRESSURE_FILM_FILTER_SCALE;
 }
 
-/* 更新单路 Q8 一阶低通；首值直接建立状态，失败立即失效。 */
+/* 返回 6 帧历史与当前帧共 7 个有效原始计数的中值，用于剔除连续 3 帧以内的脉冲毛刺。 */
+static int32_t prv_median7(const int32_t *history, int32_t raw)
+{
+    int32_t values[PRESSURE_FILM_MEDIAN_HISTORY_COUNT + 1U];
+    for (size_t i = 0U; i < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
+        values[i] = history[i];
+    }
+    values[PRESSURE_FILM_MEDIAN_HISTORY_COUNT] = raw;
+    for (size_t i = 1U; i <= PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
+        const int32_t current = values[i];
+        size_t j = i;
+        while (j > 0U && values[j - 1U] > current) {
+            values[j] = values[j - 1U];
+            --j;
+        }
+        values[j] = current;
+    }
+    return values[PRESSURE_FILM_MEDIAN_HISTORY_COUNT / 2U];
+}
+
+/* 更新单路 7 帧中值窗口；采样无效或窗口未填满时直接透传当前值。 */
+static int32_t prv_update_median(int32_t *history, int32_t raw)
+{
+    bool window_ready = prv_raw_is_present(raw);
+    for (size_t i = 0U; i < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
+        if (!prv_raw_is_present(history[i])) {
+            window_ready = false;
+        }
+    }
+    if (!window_ready) {
+        for (size_t i = 0U; i < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
+            history[i] = raw;
+        }
+        return raw;
+    }
+    const int32_t median_raw = prv_median7(history, raw);
+    for (size_t i = 0U; i + 1U < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
+        history[i] = history[i + 1U];
+    }
+    history[PRESSURE_FILM_MEDIAN_HISTORY_COUNT - 1U] = raw;
+    return median_raw;
+}
+
+/* 更新单路 Q8 一阶低通（alpha=0.5）；首值直接建立状态，失败立即失效。 */
 static int32_t prv_update_filter(int32_t previous_q8, int32_t raw)
 {
     if (!prv_raw_is_present(raw)) {
         return -1;
     }
     const int32_t next_q8 = raw * PRESSURE_FILM_FILTER_SCALE;
-    return previous_q8 < 0 ? next_q8 : previous_q8 + (next_q8 - previous_q8) / 2;
+    return previous_q8 < 0 ? next_q8
+                           : previous_q8 + (next_q8 - previous_q8) / PRESSURE_FILM_FILTER_DIVISOR;
 }
 
 /* 清空单路候选窗口，但保留已经确认的空载基准。 */
@@ -254,6 +306,33 @@ static uint8_t prv_obstacle_channel_mask(void)
     return mask;
 }
 
+/* 按 20 ms 采样点累计连续越限帧数；通道组合变化或恢复未越限时重新计数。 */
+static uint8_t prv_confirm_trigger_mask(uint8_t raw_mask, bool sample_updated)
+{
+    if (!sample_updated) {
+        return s_guard.trigger_confirm_count >= PRESSURE_FILM_TRIGGER_CONFIRM_SAMPLES
+                   ? s_guard.trigger_candidate_mask
+                   : 0U;
+    }
+    if (raw_mask == 0U) {
+        s_guard.trigger_candidate_mask = 0U;
+        s_guard.trigger_confirm_count = 0U;
+        return 0U;
+    }
+    if (raw_mask != s_guard.trigger_candidate_mask) {
+        s_guard.trigger_candidate_mask = raw_mask;
+        s_guard.trigger_confirm_count = 1U;
+        APP_LOGD(TAG, "Pressure trigger candidate mask=%u", (unsigned)raw_mask);
+        return 0U;
+    }
+    if (s_guard.trigger_confirm_count < PRESSURE_FILM_TRIGGER_CONFIRM_SAMPLES) {
+        ++s_guard.trigger_confirm_count;
+    }
+    return s_guard.trigger_confirm_count >= PRESSURE_FILM_TRIGGER_CONFIRM_SAMPLES
+               ? s_guard.trigger_candidate_mask
+               : 0U;
+}
+
 /* 累积单路 10 点稳定窗口并生成去一高一低的均值候选；新膜满量程空载也允许形成候选。 */
 static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
 {
@@ -298,6 +377,7 @@ static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
         (uint16_t)((calibration->sum_raw - calibration->min_raw - calibration->max_raw +
                     PRESSURE_FILM_CALIBRATION_RETAINED / 2U) /
                    PRESSURE_FILM_CALIBRATION_RETAINED);
+
     prv_reset_calibration(calibration);
     calibration->stable_sampled_ms = now_ms;
     calibration->stable_raw = candidate_raw;
@@ -503,11 +583,17 @@ static void prv_sample_once(uint32_t now_ms)
         prv_reset_calibration(&s_guard.calibration_b);
         s_guard.filtered_a_q8 = -1;
         s_guard.filtered_b_q8 = -1;
+        for (size_t i = 0U; i < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
+            s_guard.median_a_history[i] = -1;
+            s_guard.median_b_history[i] = -1;
+        }
     }
     s_guard.raw_a = sample.raw_a;
     s_guard.raw_b = sample.raw_b;
-    s_guard.filtered_a_q8 = prv_update_filter(s_guard.filtered_a_q8, sample.raw_a);
-    s_guard.filtered_b_q8 = prv_update_filter(s_guard.filtered_b_q8, sample.raw_b);
+    const int32_t median_a = prv_update_median(s_guard.median_a_history, sample.raw_a);
+    const int32_t median_b = prv_update_median(s_guard.median_b_history, sample.raw_b);
+    s_guard.filtered_a_q8 = prv_update_filter(s_guard.filtered_a_q8, median_a);
+    s_guard.filtered_b_q8 = prv_update_filter(s_guard.filtered_b_q8, median_b);
     s_guard.sampled_ms = now_ms;
 }
 
@@ -999,7 +1085,8 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
     if (s_guard.phase == PRESSURE_FILM_PHASE_IDLE) {
         prv_rearm_stopped_axes(view);
         prv_update_height_trend(view);
-        const uint8_t trigger_mask = prv_obstacle_channel_mask();
+        const uint8_t raw_trigger_mask = prv_obstacle_channel_mask();
+        const uint8_t trigger_mask = prv_confirm_trigger_mask(raw_trigger_mask, sample_updated);
         const bool desk_moving_allowed = (s_guard.rearm_mask & PRESSURE_FILM_REARM_DESK_MASK) == 0U &&
                                          view->desk->moving;
         /* 手动升降用受理方向立即判定，定高与记忆位由真实高度趋势补足方向。 */
@@ -1027,6 +1114,9 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
         }
         return;
     }
+    /* 非空闲阶段不累计触发确认，避免保护结束后沿用旧计数立即再次触发。 */
+    s_guard.trigger_candidate_mask = 0U;
+    s_guard.trigger_confirm_count = 0U;
     if (s_guard.force_stop_requested) {
         s_guard.force_stop_requested = false;
         /* 失败态也接受停止命令立即解除，避免只能断电重启。 */
@@ -1074,6 +1164,8 @@ esp_err_t od2_pressure_guard_start(void)
     s_guard = (pressure_film_guard_state_t){
         .filtered_a_q8 = -1,
         .filtered_b_q8 = -1,
+        .median_a_history = { -1, -1, -1, -1 },
+        .median_b_history = { -1, -1, -1, -1 },
         .raw_a = -1,
         .raw_b = -1,
         .delta_raw = prv_load_delta_from_nvs(),
