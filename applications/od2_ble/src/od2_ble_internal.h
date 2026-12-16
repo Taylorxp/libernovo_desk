@@ -25,6 +25,7 @@ typedef enum {
     OD2_BLE_UNPAIR_READY,
     OD2_BLE_UNPAIR_DRAINING,
     OD2_BLE_UNPAIR_CLEARING,
+    OD2_BLE_UNPAIR_SETTLING,
 } od2_ble_unpair_phase_t;
 /** 原子读取阶段与可选代次输出，generation 可为 NULL。 */
 od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *generation);
@@ -34,6 +35,8 @@ void od2_ble_unpair_notification_sent(uint32_t generation);
 bool od2_ble_unpair_tx_idle(void);
 /** 发送队列清空后进入断线和本地删除阶段。 */
 void od2_ble_unpair_tx_drained(uint32_t generation);
+/** 配对清理后的静默窗口结束后恢复直连广播。 */
+void od2_ble_unpair_advertising_resume(uint32_t generation);
 /** 仅协议任务投递 Host 维护事件，用于准备广播和断线删除重试。 */
 void od2_ble_unpair_kick(uint32_t generation);
 /** MTU 尚不足以发送时保留本轮状态，由协议任务稍后重试。 */
@@ -50,7 +53,8 @@ const char *od2_ble_device_name(void);
 
 esp_err_t od2_ble_mesh_start(void);
 void od2_ble_mesh_stop(void);
-esp_err_t od2_ble_mesh_reset_node(void);
+esp_err_t od2_ble_mesh_request_reset(void);
+uint32_t od2_ble_mesh_take_reset_success(void);
 void od2_ble_mesh_tick(uint32_t now_ms);
 
 bool od2_ble_ota_active(void);

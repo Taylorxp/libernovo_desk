@@ -11,8 +11,11 @@
 
 esp_err_t od2_ble_start(void);
 void od2_ble_stop(void);
-esp_err_t od2_ble_mesh_reset(void);
-/** 提交清除全部电脑配对请求；有连接时发送后等待队列排空，无连接时直接清理本地记录。 */
+/** 异步提交 Mesh 退网请求；清理完成后恢复未配网广播。 */
+esp_err_t od2_ble_request_mesh_reset(void);
+/** 原子消费一次 Mesh 退网完成提示。 */
+uint32_t od2_ble_take_mesh_reset_success(void);
+/** 提交清除全部电脑配对请求；仅清理直连绑定，有连接时等待发送队列排空后断线。 */
 esp_err_t od2_ble_request_unpair(void);
 /** 原子消费一次蓝牙电脑密钥删除成功提示。 */
 uint32_t od2_ble_take_unpair_success(void);

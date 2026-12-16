@@ -82,6 +82,8 @@ static struct {
     bool armed;
     bool handled;
     bool flashing;
+    bool direct_cleared;
+    bool mesh_left;
 } s_unpair_gesture;
 static char s_last_display_text[4] = { ' ', ' ', ' ', '\0' };
 static uint8_t s_last_decimal_point_mask;
@@ -347,17 +349,23 @@ static void handle_follow_press(uint32_t now_ms)
     s_follow_display_until_ms = now_ms + HAND_FOLLOW_STATUS_DISPLAY_MS;
 }
 
-/* 单次长按只提交一次解绑请求；发送失败或队列排空失败时不显示成功提示。 */
-static void trigger_unpair(uint32_t now_ms)
+/* 单次长按同时提交直连清配对和 Mesh 退网，两项完成后再显示成功。 */
+static void trigger_ble_clear(uint32_t now_ms)
 {
+    (void)now_ms;
     s_unpair_gesture.handled = true;
     s_unpair_gesture.flashing = false;
+    s_unpair_gesture.direct_cleared = false;
+    s_unpair_gesture.mesh_left = false;
     s_follow_toggle_armed = false;
     s_follow_display_valid = false;
     s_gear_save_display_gear = 0U;
     s_reset_display_active = false;
-    const esp_err_t error = od2_ble_request_unpair();
-    APP_LOGI(TAG, "BLE unpair gesture key=SW5 status=%s", esp_err_to_name(error));
+    const esp_err_t direct_error = od2_ble_request_unpair();
+    const esp_err_t mesh_error = od2_ble_request_mesh_reset();
+    s_unpair_gesture.mesh_left = mesh_error == ESP_ERR_NOT_SUPPORTED;
+    APP_LOGI(TAG, "BLE clear gesture key=SW5 direct=%s mesh=%s", esp_err_to_name(direct_error),
+             esp_err_to_name(mesh_error));
 }
 
 /* 组合键取消本次 SW5 手势，避免松手后误触随动或清配对。 */
@@ -372,7 +380,7 @@ static void tick_follow_press(uint32_t now_ms)
         return;
     }
     if (!s_unpair_gesture.handled && now_ms - s_unpair_gesture.pressed_ms >= HAND_UNPAIR_HOLD_MS) {
-        trigger_unpair(now_ms);
+        trigger_ble_clear(now_ms);
     }
 }
 
@@ -489,7 +497,7 @@ static void handle_release(uint8_t key, uint32_t now_ms)
     if ((key & OD2_HAND_KEY_SW5) != 0U && s_unpair_gesture.armed) {
         if (!s_child_locked && !s_wait_all_released && !s_unpair_gesture.handled && s_stable_mask == 0U) {
             if (now_ms - s_unpair_gesture.pressed_ms >= HAND_UNPAIR_HOLD_MS) {
-                trigger_unpair(now_ms);
+                trigger_ble_clear(now_ms);
             } else {
                 handle_follow_press(now_ms);
             }
@@ -610,11 +618,22 @@ static void hand_task(void *context)
         refresh_direction_hold(now_ms);
         tick_gear_press(now_ms);
         tick_follow_press(now_ms);
-        /* 只在蓝牙组件确认本机密钥删除成功后才开始 bLE 闪烁。 */
+        /* 仅在直连绑定清理和 Mesh 退网都确认完成后开始 bLE 闪烁。 */
         if (od2_ble_take_unpair_success() != 0U) {
+            s_unpair_gesture.direct_cleared = true;
+            APP_LOGI(TAG, "BLE direct bindings cleared");
+        }
+        if (od2_ble_take_mesh_reset_success() != 0U) {
+            s_unpair_gesture.mesh_left = true;
+            APP_LOGI(TAG, "BLE Mesh network left");
+        }
+        if (s_unpair_gesture.handled && !s_unpair_gesture.flashing &&
+            s_unpair_gesture.direct_cleared && s_unpair_gesture.mesh_left) {
+            s_unpair_gesture.direct_cleared = false;
+            s_unpair_gesture.mesh_left = false;
             s_unpair_gesture.flashing = true;
             s_unpair_gesture.flash_started_ms = now_ms;
-            APP_LOGI(TAG, "BLE unpair local keys deleted; display success");
+            APP_LOGI(TAG, "BLE bindings cleared; display success");
         }
         update_display(now_ms);
         /* 复用现有任务栈，调试时观察两次以上资源统计确认最深路径余量。 */

@@ -49,6 +49,7 @@ enum {
     /* Host 维护和删除失败按一秒节流重试。 */
     BLE_UNPAIR_RETRY_MS = 1000U,
     BLE_UNPAIR_DRAIN_TIMEOUT_MS = 2000U,
+    BLE_UNPAIR_ADVERTISING_DELAY_MS = 2000U,
 };
 
 typedef struct direct_frame_item {
@@ -116,6 +117,8 @@ static char s_boot_id[17];
 /* 通知和发送队列排空状态只由协议任务使用，不扩充已有任务栈。 */
 static uint32_t s_unpair_due_ms;
 static uint32_t s_unpair_generation;
+static uint32_t s_advertising_resume_ms;
+static bool s_advertising_delay_started;
 static char s_unpair_request_id[48];
 
 /* 生成线程安全的 BLE 消息序号。 */
@@ -320,6 +323,7 @@ static void tick_unpair(uint32_t now_ms)
     if (generation != s_unpair_generation) {
         s_unpair_generation = generation;
         s_unpair_due_ms = now_ms;
+        s_advertising_delay_started = false;
         s_unpair_request_id[0] = '\0';
         // 新代次中止旧 OTA，释放句柄与哈希上下文。
         if (od2_ble_ota_active()) {
@@ -364,6 +368,18 @@ static void tick_unpair(uint32_t now_ms)
             od2_ble_unpair_tx_drained(generation);
         } else if ((int32_t)(now_ms - s_unpair_due_ms) >= 0) {
             od2_ble_unpair_cancel(generation);
+        }
+        return;
+    }
+    if (phase == OD2_BLE_UNPAIR_SETTLING) {
+        if (!s_advertising_delay_started) {
+            s_advertising_delay_started = true;
+            s_advertising_resume_ms = now_ms + BLE_UNPAIR_ADVERTISING_DELAY_MS;
+            ESP_LOGI(TAG, "BLE advertising resume scheduled delay_ms=%u",
+                     (unsigned)BLE_UNPAIR_ADVERTISING_DELAY_MS);
+        } else if ((int32_t)(now_ms - s_advertising_resume_ms) >= 0) {
+            s_advertising_delay_started = false;
+            od2_ble_unpair_advertising_resume(generation);
         }
     }
 }
@@ -1219,6 +1235,8 @@ esp_err_t od2_ble_protocol_start(void)
     s_unpair_request_id[0] = '\0';
     s_unpair_due_ms = 0U;
     s_unpair_generation = 0U;
+    s_advertising_resume_ms = 0U;
+    s_advertising_delay_started = false;
     s_rx_queue = xQueueCreateStatic(BLE_RX_QUEUE_LENGTH, sizeof(direct_frame_item_t), s_rx_queue_storage,
                                     &s_rx_queue_control);
     if (s_rx_queue == NULL) {

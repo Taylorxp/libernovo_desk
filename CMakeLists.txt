@@ -19,5 +19,10 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 project(od2_new)
 
+# Mesh 与 NimBLE 共存时使用按连接实际 MTU 分段的适配源码。
+if(CONFIG_BT_NIMBLE_ENABLED AND CONFIG_BLE_MESH)
+    include("${CMAKE_CURRENT_LIST_DIR}/cmake/od2_mesh_mtu_fix.cmake")
+endif()
+
 # 默认构建依赖 merge-bin，使 IDE 编译按钮同步生成 factory.bin。
 add_custom_target(factory ALL DEPENDS merge-bin)

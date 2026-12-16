@@ -509,10 +509,10 @@
 ## 问题2：BLE 直连与 Mesh 不能各自初始化 NimBLE
 - 现象：旧工程按编译分支运行直连或 Mesh，不能直接满足并发要求。
 - 原因：重复 Host、GAP 和广播生命周期会冲突；共享 Host 并发还会触发 ESP-IDF 控制器 `sch_arb.c 517` 断言。
-- 解决：由 `od2_ble` 唯一管理 NimBLE Host、GAP 名称和主可连接广播；默认通过 `CONFIG_APP_ENABLE_BLE_MESH=OFF` 只启动直连，Mesh 入口保留但默认不执行。
-- 证据：`oc2_esp` 当前稳定构建同样默认 `OC2_BLE_GATT_ONLY=ON`，其双模式文档记录过相同断言。
-- 状态：✅ 默认直连模式已实施，待编译和实机验证；🟡 Mesh 双模式未验证。
-- 遗留风险：确需并发时必须替换包含上游控制器修复的版本，或设计直连连接期间暂停 Mesh 扫描的互斥策略。
+- 解决：由 `od2_ble` 唯一管理 NimBLE Host、GAP 名称和主可连接广播；默认同时启动直连和 Mesh，并配套供应商控制器库；`CONFIG_APP_ENABLE_BLE_MESH=OFF` 仅保留作直连隔离。
+- 证据：当前 `features.cmake` 默认 `ON`，Mesh 5.0 服务由 `bt_mesh_gatts_svcs_add()` 在 Host 启动前统一注册。
+- 状态：🟡 源码和库已修改，待编译和实机验证。
+- 遗留风险：共享 Host 并发仍依赖供应商 `lld_scan.o` 修补效果，必须完成冷启动、重复建链及持续收发验收。
 
 ## 问题3：GN1650 接口名称容易误认为标准 I2C
 - 现象：主板 J11 网络名为 `IIC0_CLK/IIC0_DIO`，手控器芯片为 GN1650。
@@ -645,10 +645,10 @@
 ## 问题19：新固件广播字段位置与旧工程和 Adapter 扫描约定不一致
 - 现象：Windows 原生扫描能看到 `OD_02396E`，但 Adapter 扫描候选为空；旧工程设备可被发现。
 - 原因：旧工程主广播携带 Desk Service UUID，scan response 携带名称；新工程将名称和 UUID 位置反转，WinRT 广播对象未暴露 scan response 中的服务 UUID。
-- 解决：固件主广播恢复 Flags + 128 位 Service UUID，scan response 携带 `OD_xxxxxx`；Adapter 同时保留 `OD_` 名称兜底发现，连接后继续校验 GATT 和 identity。
+- 解决：历史上曾恢复为“主广播 UUID、扫描响应名称”。当前按参考工程要求改为“主广播 `OD_<完整MAC>`、扫描响应 Service UUID”，Adapter 必须通过主动扫描解析扫描响应。
 - 证据：直接 WinRT 扫描输出 `OD_02396E service=0`；修正 Adapter 后扫描探针输出 `ble:p:C49E7E02396E`。
-- 状态：🟡 Adapter 已验证，固件已编译，待烧录复扫。
-- 遗留风险：新固件烧录后需确认主广播 UUID 能被 WinRT 正确识别，并复测配对、连接、MTU 和状态读取。
+- 状态：🟡 固件已修改，待烧录复扫；旧“主广播 UUID”布局已被当前要求覆盖。
+- 遗留风险：需确认 OD2 Adapter 能从扫描响应发现并选择设备，并复测配对、连接、MTU 和状态读取。
 
 ## 问题20：M0603 位置直接使用圈数且软件重启后回零前置初始化失败
 - 现象：小桌板当前位置与机械位置不一致；执行软件 `reboot` 后日志出现 `Registered keyboard driver start failed: ESP_FAIL`，没有再次出现 `Homing requested`，也没有触发 GPIO41 回零限位。
@@ -661,10 +661,10 @@
 ## 问题21：BLE 直连与 Mesh 并发触发控制器断言
 - 现象：adapter 发起连接后输出 `BLE_ERR_MEM_CAPACITY`，随后 `BLE assert sch_arb.c 517`，CPU0 Interrupt WDT 并复位。
 - 原因：ESP-IDF 6.0.1 控制器在直连连接、Mesh 持续扫描和扩展广播实例并发时进入错误调度路径；回溯位于 `lld_scan`、`sch_arb` 和 RW BLE ISR。
-- 解决：参考 `oc2_esp` 的稳定构建模式，新增 `CONFIG_APP_ENABLE_BLE_MESH` 并默认关闭；Mesh GATT 注册、Mesh 初始化和内部入口均受该开关保护，直连 GATT 保持原路径。
-- 证据：双模式日志包含 `hci_err=0x207`、`Advertising start failed: err 519` 和 `sch_arb.c 517`；`oc2_esp` 文档同样记录该组合会触发断言。
+- 解决：替换供应商 ESP32-S3 控制器库，默认开启 Mesh；按参考顺序注册服务，恢复 Mesh 初始化后的直连首选 MTU，并把共存直连广播间隔设为 200～250 ms。
+- 证据：供应商 `libbtdm_app.a` 的 101 个对象中仅 `arch_main.o`、`lld_scan.o` 与 IDF 原库不同，后者三个扫描调度函数大小发生变化；原库已备份。
 - 状态：🟡 代码已修改，待编译和实机验证。
-- 遗留风险：关闭 Mesh 后档位 Mesh 联动不可用；恢复并发前必须验证新版控制器库或新的互斥调度方案。
+- 遗留风险：供应商库为黑盒二进制，尚未证明 ABI 和并发稳定性；需实机覆盖冷启动、Windows 重复建链、Mesh 配网及持续收发。
 
 ## 问题22：TOF 无目标原始值被打印且有效距离不可见
 - 现象：无目标时日志反复出现 `range=2222`，识别到有效目标时没有毫米距离输出。
@@ -697,3 +697,27 @@
 - 证据：`platform/od2_platform/src/od2_platform.c` 的 ADC 初始化、`bsp_tray_m0603b223_init()` 条件和 `read_current()` 的固定 false 返回；GPIO16/15 对应 ESP32-S3 ADC2 通道 5/4。
 - 状态：源码已修改，待编译、烧录和实机验证。
 - 遗留风险：电流遥测无效，基于电流的外伸堵转和低电流自动清锁存失效，只能依赖 M0603 自身 `0x08` 堵转故障码；压力膜 A 路电压不得再被当作电流读取。
+
+## 问题26：BLE Mesh Node 未声明 Static OOB 导致配网被拒绝
+- 现象：Provisioner 建立 PB-GATT 链路并读取 Node 能力后，以 `Provisioning rejected: Static OOB required` 关闭链路；设备侧未收到网络信息，也未进入 AppKey 和 Vendor Model 配置。
+- 原因：配网器强制要求 Static OOB，而 OD2 的 `esp_ble_mesh_prov_t` 只配置了完整 UUID，没有设置 `oob_type`、`static_val` 和 `static_val_len`。
+- 解决：新增与配网器一致的 HMAC-SHA256 Static OOB 派生，在蓝牙 MAC 写入 UUID 后、`esp_ble_mesh_init()` 前完成派生，并在配网能力结构体中声明静态 OOB 和十六字节值。
+- 证据：Provisioner 日志的能力协商拒绝原因与 OD2 原配网结构体缺少 Static OOB 字段一致；现有 UUID `321098c377bca0c20000000000000000` 与候选设备一致。
+- 状态：源码已修改，待编译、烧录和实机验证。
+- 遗留风险：派生密钥或完整 UUID 任一侧不一致都会转为后续认证失败；禁止打印实际 OOB 内容。
+
+## 问题27：PB-GATT 按全局首选 MTU 分段导致公钥被截断
+- 现象：Static OOB 能力协商已通过，但 Provisioner 在公钥阶段报 `Invalid length 18 for type 0x03` 并断开链路。
+- 原因：ESP-IDF 6.0.1 的 `bt_mesh_gatt_get_mtu()` 返回全局 `ble_att_preferred_mtu()`；OD2 直连将首选 MTU 恢复为 512，而 PB-GATT 实际连接 MTU 为 23，Mesh 误按完整包发送公钥并被 NimBLE 截成二十字节。
+- 解决：参考 OC2 的构建期修补，将 `bt` 组件编译源中的 `nimble_host/adapter.c` 替换为构建目录生成的副本，使 `bt_mesh_gatt_get_mtu()` 返回 `ble_att_mtu(conn->handle)`，失败时回退默认 MTU 23。
+- 证据：设备日志显示 PB-GATT `mtu=23`；配网器随后收到的类型 `0x03` 长度正好为 18，即二十字节通知去掉 Proxy PDU 头和类型字节后的尺寸。
+- 状态：源码已修改，待重新配置、编译和配网验证。
+- 遗留风险：该 CMake 补丁精确匹配 ESP-IDF 6.0.1 `adapter.c`，升级 ESP-IDF 后会主动中止构建，必须重新对照参考工程复核。
+
+## 问题28：清理后立即广播导致对端用旧绑定回连
+- 现象：SW5 清理本地直连密钥和 Mesh 信息后立即恢复广播，电脑仍按旧绑定发起连接，设备进入安全恢复并连续断开。
+- 原因：Adapter 和 Windows 的系统解绑需要时间，设备在本机删除完成后立即恢复广播，形成双方状态不同步窗口；同时控制器最大活动数为 6，Mesh 重连时多次出现 `err 519`。
+- 解决：直连本地清理和 Mesh Reset 完成后分别等待两秒再恢复对应广播；控制器最大活动数提高到 10，为并发广播、扫描和连接预留槽位。
+- 证据：日志在首次清理后立即恢复 instance=2，随后电脑连续三次以 `encryption change status=7` 失败；同一时段出现 79 次 `BLE_ERR_MEM_CAPACITY`。
+- 状态：源码已修改，待重新编译、烧录和实机验证。
+- 遗留风险：两秒延迟只能降低竞态概率，不能证明 Windows 系统解绑已完成；内部 RAM 额外占用约 3.3 KiB，需观察两个资源周期的最低堆值。
