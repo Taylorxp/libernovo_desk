@@ -1,3 +1,16 @@
+# 防撞锁存后实时上报真实位置与最后目标（2026-12-16，已修改待用户编译验证）
+
+- 需求：小桌板遇阻触发电流防撞后，手动推拉小桌板，od_studio 上位机与网页端位置需实时更新，目标显示触发前最后下发的真实目标。
+- 修改文件：
+  - `drivers/od2_m0603/od2_m0603_link.c`：
+    - `update_snapshot()`：`outer_limit` 分支删除 `position_mm`/`target_mm` 强制覆盖为 230 mm，仅保留 `outer_limit_reached=true` 与 `fault=false`，位置改用驱动 `telemetry.position_um`，目标用 `s_last_command_target_mm`（最后下发真实目标）；新增限频日志 `Outer limit live report`（位置变化 ≥1 mm 且间隔 ≥1 s）。
+    - `update_outward_stall()`、`update_speed_loop_progress_stall()`：锁存时不再覆盖快照位置和目标，只置 `outer_limit_reached=true`、`fault=false`。
+    - 新增枚举 `OUTER_LIMIT_REPORT_LOG_INTERVAL_MS = 1000U` 与静态变量 `s_outer_limit_report_log_ms`（RAM +4 B）。
+  - `applications/od2_keyboard/src/od2_keyboard.c`：`refresh_snapshot()` 的 `outer_limit_reached` 分支删除 `next.position_mm = structural_max_mm` 覆盖，仅保留状态 `OD2_KEYBOARD_OUTER_LIMIT`；进入该状态的边沿新增英文日志 `Keyboard outer limit active`。
+  - 文档：`drivers/od2_m0603/README.md`、`applications/od2_keyboard/README.md` 同步外端锁存期间真实位置/目标上报说明。
+- 行为变化：状态帧格式与 od_studio 桌面版/网页端代码不变，上位机直接解码状态帧偏移 13/17 即可随手动推拉实时刷新位置/目标；锁存期间向外目标被拒、向内目标或 `HOME` 解除锁存。
+- 验证情况：源码与状态文档已修改，未编译、未烧录（按项目规则由用户执行）。待验证：①外伸遇阻触发锁存后状态帧偏移 13 位置随手动推拉变化、偏移 17 保持触发前最后目标 ②od_studio 桌面版与网页端遥测/位置曲线实时刷新 ③锁存期间向外目标被拒、向内目标可收回并解除锁存 ④日志出现 `Outer limit live report` 与 `Keyboard outer limit active` ⑤至少两个资源统计周期正常。
+
 
 # 压力膜自动基准双向更新与越限自动收敛（2026-12-15，已修改待用户编译验证）
 

@@ -1,3 +1,12 @@
+## 防撞锁存后手动推拉小桌板位置不上报更新（2026-12-16，已修改待用户编译验证）
+
+- 现象：小桌板外伸遇阻触发电流防撞后，手动推拉小桌板，od_studio 桌面版与网页端位置信息不更新。
+- 原因（直接代码证据）：`drivers/od2_m0603/od2_m0603_link.c` 的 `update_snapshot()` 在 `outer_limit_reached` 锁存时把 `position_mm`/`target_mm` 强制覆盖为结构上限 230 mm，`update_outward_stall()` 与 `update_speed_loop_progress_stall()` 锁存时也写入 230 mm；`applications/od2_keyboard/src/od2_keyboard.c` 的 `refresh_snapshot()` 在 `outer_limit_reached` 分支再次把 `position_mm` 覆盖为 `structural_max_mm`。驱动层电流环下仍每 20 ms 查询位置并更新 `telemetry.position_um`，但被上层覆盖；od_studio 两端只是直接显示状态帧偏移 13/17。
+- 解决：删除上述两处位置/目标 230 mm 覆盖，仅保留 `outer_limit_reached` 方向锁存与 `fault=false`；位置使用驱动真实遥测，目标使用 `s_last_command_target_mm`（触发前最后下发目标）。锁存期间仍禁止继续外伸，向内目标或 `HOME` 解除锁存。
+- 证据：`od2_m0603_link.c` 的 `update_snapshot()`/`update_outward_stall()`/`update_speed_loop_progress_stall()`，`od2_keyboard.c` 的 `refresh_snapshot()`，`od2_serial_protocol.c:214-215`，od_studio `od2_protocol.py:299-304` 与 `protocol.js:134`。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：状态帧位置现在反映真实位置，依赖该字段的外伸拒绝、档位保存、随动目标需实机回归；目标在收到 STOP/EMERGENCY_STOP 时会更新为当前真实位置（既有语义）。
+
 ## 小行程近目标外伸遇阻不触发防撞并持续外顶（2026-12-15，已修改待用户编译验证）
 
 - 现象：用户反馈小桌板防撞在大行程遇阻时会触发，小行程遇阻时不触发并出现往外顶的现象。

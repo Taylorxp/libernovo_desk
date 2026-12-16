@@ -46,9 +46,13 @@ static void refresh_snapshot(uint32_t now_ms)
         return;
     }
     if (next.outer_limit_reached) {
+        /* 外端锁存期间保留驱动真实位置和目标，手动推拉时上位机可持续刷新。 */
+        if (s_state != KEYBOARD_APP_OUTER_LIMIT) {
+            APP_LOGW(TAG, "Keyboard outer limit active: position_mm=%.3f target_mm=%.3f",
+                     (double)next.position_mm, (double)next.target_mm);
+        }
         s_state = KEYBOARD_APP_OUTER_LIMIT;
         next.state = OD2_KEYBOARD_OUTER_LIMIT;
-        next.position_mm = s_driver->structural_max_mm;
         portENTER_CRITICAL(&s_snapshot_lock);
         s_snapshot = next;
         portEXIT_CRITICAL(&s_snapshot_lock);

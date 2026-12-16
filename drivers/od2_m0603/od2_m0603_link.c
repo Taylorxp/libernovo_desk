@@ -40,6 +40,8 @@ enum {
     NEAR_TARGET_PROGRESS_STALL_CONFIRM_MS = 300U,
     FOLLOW_PROGRESS_STALL_CONFIRM_MS = 700U,
     PROGRESS_MOTION_MIN_TICKS = 16,
+    /* 外端锁存期间位置上报日志限频间隔，避免手动推拉时刷屏。 */
+    OUTER_LIMIT_REPORT_LOG_INTERVAL_MS = 1000U,
 };
 
 typedef enum link_command_type {
@@ -107,6 +109,8 @@ static float s_progress_reference_mm;
 static int64_t s_progress_reference_ticks;
 static uint32_t s_progress_since_ms;
 static bool s_config_save_pending;
+/* 记录外端锁存期间实时位置上报日志的上次时刻。 */
+static uint32_t s_outer_limit_report_log_ms;
 
 static const float s_progress_motion_threshold_mm = 0.05F;
 /* 近目标位置推进需达到 0.5 mm 才重置停滞计时，防止微小爬行无限续命。 */
@@ -164,15 +168,25 @@ static void update_snapshot(void)
     snapshot.velocity_sampled_ms = telemetry.velocity_sampled_ms;
     snapshot.motion_cycle_id = s_snapshot.motion_cycle_id;
     snapshot.motion_failure = s_snapshot.motion_failure;
+    bool log_outer_limit_position = false;
     if (outer_limit) {
+        /* 外端锁存期间位置与目标保持真实值，供上位机实时刷新。 */
         snapshot.outer_limit_reached = true;
-        snapshot.position_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
-        snapshot.target_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
         snapshot.fault = false;
+        /* 手动推拉使位置变化达到 1 mm 时按 1 s 限频记录，便于核对实时上报。 */
+        if (fabsf(snapshot.position_mm - s_snapshot.position_mm) >= 1.0F &&
+            snapshot.sampled_ms - s_outer_limit_report_log_ms >= OUTER_LIMIT_REPORT_LOG_INTERVAL_MS) {
+            s_outer_limit_report_log_ms = snapshot.sampled_ms;
+            log_outer_limit_position = true;
+        }
     }
     s_snapshot = snapshot;
     s_config_snapshot = config;
     portEXIT_CRITICAL(&s_lock);
+    if (log_outer_limit_position) {
+        APP_LOGI(TAG, "Outer limit live report: position_mm=%.3f target_mm=%.3f",
+                 (double)snapshot.position_mm, (double)snapshot.target_mm);
+    }
 }
 
 /* 在通信任务内记录当前周期终态；失败后同周期请求不再执行。 */
@@ -423,9 +437,8 @@ static void update_outward_stall(uint32_t now_ms, bool iq_stall_detected)
     s_stall_tracking = false;
     s_speed_recovery_requested = true;
     portENTER_CRITICAL(&s_lock);
+    /* 仅锁存外伸限制，位置和目标保留真实值，后续由快照持续刷新。 */
     s_snapshot.outer_limit_reached = true;
-    s_snapshot.position_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
-    s_snapshot.target_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
     s_snapshot.fault = false;
     portEXIT_CRITICAL(&s_lock);
     APP_LOGW(TAG,
@@ -594,9 +607,8 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
     s_speed_recovery_requested = true;
     if (outward_stall) {
         portENTER_CRITICAL(&s_lock);
+        /* 仅锁存外伸限制，位置和目标保留真实值，后续由快照持续刷新。 */
         s_snapshot.outer_limit_reached = true;
-        s_snapshot.position_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
-        s_snapshot.target_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
         s_snapshot.fault = false;
         portEXIT_CRITICAL(&s_lock);
     }
