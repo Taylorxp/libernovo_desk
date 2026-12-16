@@ -91,6 +91,11 @@ static void refresh_snapshot(uint32_t now_ms)
     if (s_state == KEYBOARD_APP_FAULT) {
         s_state = next.origin_valid ? KEYBOARD_APP_READY : KEYBOARD_APP_HOMING;
     }
+    if (s_state == KEYBOARD_APP_OUTER_LIMIT) {
+        /* 驱动锁存解除后恢复正常状态，避免状态滞留在外端极限。 */
+        s_state = next.moving ? KEYBOARD_APP_MOVING : KEYBOARD_APP_READY;
+        APP_LOGI(TAG, "Keyboard outer limit state cleared: moving=%u", (unsigned int)next.moving);
+    }
     if (!next.origin_valid && s_state != KEYBOARD_APP_HOMING && s_state != KEYBOARD_APP_WAIT_READY) {
         s_state = KEYBOARD_APP_HOMING;
     }
@@ -204,9 +209,10 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
                 APP_LOGW(TAG, "Keyboard position rejected: origin not valid");
                 return ESP_ERR_INVALID_STATE;
             }
-            if (s_state == KEYBOARD_APP_OUTER_LIMIT && command->float_value > current.position_mm) {
-                APP_LOGW(TAG, "Keyboard position rejected: outward from structural limit");
-                return ESP_ERR_INVALID_STATE;
+            /* 外端锁存期间的新位置命令允许任意方向，驱动受理后解除锁存重新控制。 */
+            if (s_state == KEYBOARD_APP_OUTER_LIMIT) {
+                APP_LOGI(TAG, "Keyboard position accepted while outer limit active: target_mm=%.3f",
+                         (double)command->float_value);
             }
         }
         {

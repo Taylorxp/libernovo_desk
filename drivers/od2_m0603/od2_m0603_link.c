@@ -639,8 +639,7 @@ static void prv_execute_motion(const od2_m0603_motion_request_t *request)
         return;
     }
     drv_m0603b223_telemetry_t telemetry = { 0 };
-    if (!drv_m0603b223_motor_get_telemetry(&telemetry) ||
-        (outer_limit && request->target_um >= telemetry.position_um)) {
+    if (!drv_m0603b223_motor_get_telemetry(&telemetry)) {
         prv_record_motion_failure(OD2_M0603_MOTION_REJECTED);
         return;
     }
@@ -655,10 +654,13 @@ static void prv_execute_motion(const od2_m0603_motion_request_t *request)
         return;
     }
     portENTER_CRITICAL(&s_lock);
-    if (outer_limit && request->target_um < telemetry.position_um) {
-        s_snapshot.outer_limit_reached = false;
-    }
+    /* 新随动周期受理后解除外端锁存，遇阻只终止上一周期。 */
+    s_snapshot.outer_limit_reached = false;
     portEXIT_CRITICAL(&s_lock);
+    if (outer_limit) {
+        APP_LOGI(TAG, "Outer limit cleared by follow target: target_um=%ld",
+                 (long)request->target_um);
+    }
     s_last_command_target_mm = (float)request->target_um / 1000.0F;
     s_motion_deceleration_um = request->deceleration_um;
     /* 连续随动目标刷新很密集，不能在这里清空突变窗口，否则永远无法累计确认。 */
@@ -695,19 +697,17 @@ static void execute_command(const link_command_t *command)
         outer_limit = s_snapshot.outer_limit_reached;
         current_position_mm = s_snapshot.position_mm;
         portEXIT_CRITICAL(&s_lock);
-        if (outer_limit && target_mm > current_position_mm) {
-            return;
-        }
-        if (target_mm < current_position_mm) {
-            portENTER_CRITICAL(&s_lock);
-            s_snapshot.outer_limit_reached = false;
-            portEXIT_CRITICAL(&s_lock);
-        }
+        /* 新位置命令允许任意方向，驱动受理后解除外端锁存并重新控制。 */
         if (drv_m0603b223_motor_set_target((int32_t)(target_mm * 1000.0F))) {
             portENTER_CRITICAL(&s_lock);
+            s_snapshot.outer_limit_reached = false;
             s_snapshot.motion_cycle_id = 0U;
             s_snapshot.motion_failure = OD2_M0603_MOTION_OK;
             portEXIT_CRITICAL(&s_lock);
+            if (outer_limit) {
+                APP_LOGI(TAG, "Outer limit cleared by position target: target_mm=%.3f position_mm=%.3f",
+                         (double)target_mm, (double)current_position_mm);
+            }
             s_last_command_target_mm = target_mm;
             s_motion_deceleration_um = 0U;
             s_stall_tracking = false;

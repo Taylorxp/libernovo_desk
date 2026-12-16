@@ -1,3 +1,18 @@
+
+# 遇阻锁存后允许新命令重新控制小桌板（2026-12-16，已修改待用户编译验证）
+
+- 需求：小桌板外伸遇阻触发电流防撞后，继续下发控制命令无法运动；用户确认遇阻后任意方向的新位置/随动命令都应能解除锁存重新控制，遇阻只终止当次运动并上报失败。
+- 修改文件：
+  - `drivers/od2_m0603/od2_m0603_link.c`：
+    - `execute_command()` 的 `LINK_COMMAND_TARGET` 分支删除 `outer_limit && target_mm > current_position_mm` 拒绝与“仅内收清除锁存”逻辑，改为驱动 `drv_m0603b223_motor_set_target()` 受理后无条件清除 `outer_limit_reached`；清除时打印英文日志 `Outer limit cleared by position target`。
+    - `prv_execute_motion()` 删除 `outer_limit && target_um >= telemetry.position_um` 拒绝条件，驱动受理新随动目标后清除 `outer_limit_reached`，并打印 `Outer limit cleared by follow target`。
+  - `applications/od2_keyboard/src/od2_keyboard.c`：
+    - `od2_keyboard_handle()` 的 `OD2_CMD_KEYBOARD_POSITION` 删除 `OUTER_LIMIT` 状态下向外目标拒绝分支，锁存期间受理位置命令时打印 `Keyboard position accepted while outer limit active`。
+    - `refresh_snapshot()` 补充 `KEYBOARD_APP_OUTER_LIMIT` 在驱动锁存解除后的状态恢复（按 `next.moving` 转 `MOVING`/`READY`），并打印 `Keyboard outer limit state cleared`。
+  - 文档与约束：`AGENTS.md` 硬件约束同步改为“遇阻仅终止当前运动，新命令可解除锁存并重新控制”；`drivers/od2_m0603/README.md`、`applications/od2_keyboard/README.md` 同步。
+- 预期行为：遇阻时当次操作仍以 `OD2_ERROR_KEYBOARD_OUTER_STALL` 结束并急停切电流环；之后任意位置命令（向内/向外/回零）或新随动目标均会解除锁存并运动，再次被阻挡则再次触发遇阻停车。
+- 验证情况：源码与状态文档已修改，未编译、未烧录（按项目规则由用户执行）。待验证：①遇阻后下发向外大目标可正常受理并运动 ②向内与回零仍正常 ③日志出现 `Outer limit cleared by position target` / `Keyboard outer limit state cleared` ④再次遇阻仍能停车上报 ⑤至少两个资源统计周期正常。
+
 # 防撞锁存后实时上报真实位置与最后目标（2026-12-16，已修改待用户编译验证）
 
 - 需求：小桌板遇阻触发电流防撞后，手动推拉小桌板，od_studio 上位机与网页端位置需实时更新，目标显示触发前最后下发的真实目标。
@@ -8,9 +23,8 @@
     - 新增枚举 `OUTER_LIMIT_REPORT_LOG_INTERVAL_MS = 1000U` 与静态变量 `s_outer_limit_report_log_ms`（RAM +4 B）。
   - `applications/od2_keyboard/src/od2_keyboard.c`：`refresh_snapshot()` 的 `outer_limit_reached` 分支删除 `next.position_mm = structural_max_mm` 覆盖，仅保留状态 `OD2_KEYBOARD_OUTER_LIMIT`；进入该状态的边沿新增英文日志 `Keyboard outer limit active`。
   - 文档：`drivers/od2_m0603/README.md`、`applications/od2_keyboard/README.md` 同步外端锁存期间真实位置/目标上报说明。
-- 行为变化：状态帧格式与 od_studio 桌面版/网页端代码不变，上位机直接解码状态帧偏移 13/17 即可随手动推拉实时刷新位置/目标；锁存期间向外目标被拒、向内目标或 `HOME` 解除锁存。
-- 验证情况：源码与状态文档已修改，未编译、未烧录（按项目规则由用户执行）。待验证：①外伸遇阻触发锁存后状态帧偏移 13 位置随手动推拉变化、偏移 17 保持触发前最后目标 ②od_studio 桌面版与网页端遥测/位置曲线实时刷新 ③锁存期间向外目标被拒、向内目标可收回并解除锁存 ④日志出现 `Outer limit live report` 与 `Keyboard outer limit active` ⑤至少两个资源统计周期正常。
-
+- 行为变化：状态帧格式与 od_studio 桌面版/网页端代码不变，上位机直接解码状态帧偏移 13/17 即可随手动推拉实时刷新位置/目标；锁存与重新控制语义见顶部“遇阻锁存后允许新命令重新控制小桌板”条目。
+- 验证情况：源码与状态文档已修改，未编译、未烧录（按项目规则由用户执行）。待验证：①外伸遇阻触发锁存后状态帧偏移 13 位置随手动推拉变化、偏移 17 保持触发前最后目标 ②od_studio 桌面版与网页端遥测/位置曲线实时刷新 ③日志出现 `Outer limit live report` 与 `Keyboard outer limit active` ④至少两个资源统计周期正常；锁存解除与重新控制验证见顶部“遇阻锁存后允许新命令重新控制小桌板”条目。
 
 # 压力膜自动基准双向更新与越限自动收敛（2026-12-15，已修改待用户编译验证）
 
