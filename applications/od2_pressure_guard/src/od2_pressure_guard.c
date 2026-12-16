@@ -70,7 +70,7 @@ typedef struct pressure_film_calibration {
     uint16_t stable_raw;        /**< 最近完整候选均值。 */
     uint8_t sample_count;       /**< 连续稳定样本数。 */
     bool ready;                 /**< 空载基准已建立。 */
-    bool stable_ready;          /**< 最近候选仍可消费且未饱和。 */
+    bool stable_ready;          /**< 最近完整候选可消费，饱和候选是否提交由基准状态决定。 */
 } pressure_film_calibration_t;
 
 /** 单路手动空载校准状态，与自动基准候选窗口并行。 */
@@ -254,7 +254,7 @@ static uint8_t prv_obstacle_channel_mask(void)
     return mask;
 }
 
-/* 累积单路 10 点稳定窗口并生成去一高一低的均值候选。 */
+/* 累积单路 10 点稳定窗口并生成去一高一低的均值候选；新膜满量程空载也允许形成候选。 */
 static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
 {
     pressure_film_calibration_t *calibration =
@@ -268,9 +268,6 @@ static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
         return false;
     }
     const uint16_t raw_value = (uint16_t)raw;
-    if (raw_value == PRESSURE_FILM_RAW_MAX) {
-        calibration->stable_ready = false;
-    }
     if (calibration->stable_ready &&
         (raw > (int32_t)calibration->stable_raw + max_span_raw ||
          raw + max_span_raw < (int32_t)calibration->stable_raw)) {
@@ -301,30 +298,34 @@ static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
         (uint16_t)((calibration->sum_raw - calibration->min_raw - calibration->max_raw +
                     PRESSURE_FILM_CALIBRATION_RETAINED / 2U) /
                    PRESSURE_FILM_CALIBRATION_RETAINED);
-    const bool candidate_unsaturated = calibration->max_raw < PRESSURE_FILM_RAW_MAX;
-
     prv_reset_calibration(calibration);
     calibration->stable_sampled_ms = now_ms;
     calibration->stable_raw = candidate_raw;
-    calibration->stable_ready = candidate_unsaturated;
+    calibration->stable_ready = true;
     return true;
 }
 
-/* 自动基准支持双向更新，仅跳过与旧基准相同的候选；饱和候选不提交。 */
+/* 自动基准支持双向更新：未越限即时跟踪，越限需连续静止空闲满 5 s 收敛；
+ * 允许首次建立满量程基准，但已建立的非饱和基准不被饱和候选覆盖。 */
 static void prv_commit_automatic_calibration(pressure_film_calibration_t *calibration)
 {
     if (!calibration->stable_ready) {
         return;
     }
-    if (calibration->ready && calibration->stable_raw == calibration->baseline_raw) {
+    const bool overwrite_with_saturated = calibration->ready &&
+                                          calibration->baseline_raw < PRESSURE_FILM_RAW_MAX &&
+                                          calibration->stable_raw == PRESSURE_FILM_RAW_MAX;
+    if (overwrite_with_saturated ||
+        (calibration->ready && calibration->stable_raw == calibration->baseline_raw)) {
         return;
     }
     const uint16_t previous_raw = calibration->baseline_raw;
 
     calibration->baseline_raw = calibration->stable_raw;
     calibration->ready = true;
-    APP_LOGI(TAG, "Pressure baseline updated previous=%u current=%u", (unsigned)previous_raw,
-             (unsigned)calibration->stable_raw);
+    APP_LOGI(TAG, "Pressure baseline updated previous=%u current=%u saturated=%u", (unsigned)previous_raw,
+             (unsigned)calibration->stable_raw,
+             (unsigned)(calibration->stable_raw == PRESSURE_FILM_RAW_MAX));
 }
 
 /* 从新桌高帧更新真实高度方向，同时供下降与上升判定使用。 */
