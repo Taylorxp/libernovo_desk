@@ -23,3 +23,5 @@
 小桌板遇阻灵敏度用 `keyboard stall-level <1..3>` 设置，一档最灵敏、三档最钝，分别对应 Iq 绝对阈值 5120/6144/6656 raw；`keyboard stall-current <raw>` 仍保留用于精细标定。档位命令最终只写入同一个 `speed_loop_stall_current_raw` 参数，因此断电后随参数表一起恢复；串口 `status` 的 `keyboard_protection` 行新增 `stall_level` 字段，0 表示当前阈值不属于任何档位。
 
 压力膜防撞灵敏度用 `pressure level <1..3>` 设置，一档最灵敏、三档最钝，分别对应触发偏差 200/400/800 ADC 计数；档位由压力保护组件换算后写入独立 NVS（`od2_press` 命名空间）断电保持。A/B 两路空载基准用 `pressure calibrate a`、`pressure calibrate b` 分别重新采集，允许高于或低于旧基准，仅内存生效、不写 NVS。串口 `status` 的 `pressure_protection` 行回显滤波值、基准、偏差和档位，串口协议状态帧偏移 43～53 同步上报供上位机绘制波形。
+
+随动开启且桌面升降或随动周期执行期间，控制层临时关闭压力膜越限触发，避免小桌板回收过程中因压力膜受力位置变化误触发急停或遇阻回退；桌面停止且随动周期结束后自动恢复。关闭期间采样、滤波、遥测和基准校准保持运行，该开关不对外提供命令或状态字段。
