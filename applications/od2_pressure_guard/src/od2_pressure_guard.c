@@ -131,6 +131,9 @@ typedef struct pressure_film_guard_state {
 
 static pressure_film_guard_state_t s_guard;
 static bool s_is_started;
+/* 记录候选窗口重置与越限门控日志的上次打印时刻，用于限频避免刷屏。 */
+static uint32_t s_calibration_reset_log_ms;
+static uint32_t s_calibration_gate_log_ms;
 
 /* 遥测快照：控制任务写入、协议任务读取，用自旋锁保证跨任务一致性；
  * 静态初值按“尚未取得/未建立”初始化，避免组件未启动时上报出 0 计数。 */
@@ -364,6 +367,12 @@ static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
     }
     const uint32_t span_raw = (uint32_t)calibration->max_raw - calibration->min_raw;
     if (span_raw > (uint32_t)max_span_raw) {
+        /* 窗口极差超限时重置并限频记录原因，便于排查候选长期无法完成导致的基线不更新。 */
+        if (s_calibration_reset_log_ms == 0U || now_ms - s_calibration_reset_log_ms >= 1000U) {
+            s_calibration_reset_log_ms = now_ms;
+            APP_LOGD(TAG, "Pressure calibration window reset channel=%s reason=span span=%lu max_span=%ld raw=%ld",
+                     prv_channel_name(channel_index), (unsigned long)span_raw, (long)max_span_raw, (long)raw);
+        }
         prv_reset_calibration(calibration);
         calibration->min_raw = raw_value;
         calibration->max_raw = raw_value;
@@ -386,26 +395,29 @@ static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
 }
 
 /* 自动基准支持双向更新：未越限即时跟踪，越限需连续静止空闲满 5 s 收敛；
- * 允许首次建立满量程基准，但已建立的非饱和基准不被饱和候选覆盖。 */
+ * 满量程空载是正常状态，低基准允许被稳定满量程候选恢复到 4095。 */
 static void prv_commit_automatic_calibration(pressure_film_calibration_t *calibration)
 {
     if (!calibration->stable_ready) {
         return;
     }
-    const bool overwrite_with_saturated = calibration->ready &&
-                                          calibration->baseline_raw < PRESSURE_FILM_RAW_MAX &&
-                                          calibration->stable_raw == PRESSURE_FILM_RAW_MAX;
-    if (overwrite_with_saturated ||
-        (calibration->ready && calibration->stable_raw == calibration->baseline_raw)) {
+    if (calibration->ready && calibration->stable_raw == calibration->baseline_raw) {
         return;
     }
     const uint16_t previous_raw = calibration->baseline_raw;
+    const bool recovered_from_low = calibration->ready && previous_raw < PRESSURE_FILM_RAW_MAX &&
+                                    calibration->stable_raw == PRESSURE_FILM_RAW_MAX;
 
     calibration->baseline_raw = calibration->stable_raw;
     calibration->ready = true;
     APP_LOGI(TAG, "Pressure baseline updated previous=%u current=%u saturated=%u", (unsigned)previous_raw,
              (unsigned)calibration->stable_raw,
              (unsigned)(calibration->stable_raw == PRESSURE_FILM_RAW_MAX));
+    if (recovered_from_low) {
+        /* 低基准恢复满量程时单独打印日志，确认空载状态已自动解除低基准锁死。 */
+        APP_LOGI(TAG, "Pressure baseline recovered from low value previous=%u current=%u", (unsigned)previous_raw,
+                 (unsigned)calibration->stable_raw);
+    }
 }
 
 /* 从新桌高帧更新真实高度方向，同时供下降与上升判定使用。 */
@@ -553,19 +565,29 @@ static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
     const bool converge_ready = s_guard.stationary_idle_valid &&
                                 view->now_ms - s_guard.stationary_idle_since_ms >=
                                     PRESSURE_FILM_AUTO_CONVERGE_DELAY_MS;
-    const bool automatic_allowed = feedback_valid && (prv_obstacle_channel_mask() == 0U || converge_ready);
+    /* 越限门控按通道独立判断，避免某一路越限时阻止另一路正常跟踪基线。 */
+    const uint8_t obstacle_mask = prv_obstacle_channel_mask();
+    const bool automatic_allowed_a =
+        feedback_valid && (((obstacle_mask & BSP_PRESSURE_FILM_CHANNEL_A_MASK) == 0U) || converge_ready);
+    const bool automatic_allowed_b =
+        feedback_valid && (((obstacle_mask & BSP_PRESSURE_FILM_CHANNEL_B_MASK) == 0U) || converge_ready);
+    if ((!automatic_allowed_a || !automatic_allowed_b) &&
+        (s_calibration_gate_log_ms == 0U || view->now_ms - s_calibration_gate_log_ms >= 1000U)) {
+        /* 限频记录自动提交被越限门控拦截的现场状态，便于判断候选是否被阻止提交。 */
+        s_calibration_gate_log_ms = view->now_ms;
+        APP_LOGD(TAG, "Pressure auto calibration gated mask=%u delta=%u converge_ready=%u feedback_valid=%u",
+                 (unsigned)obstacle_mask, (unsigned)s_guard.delta_raw, (unsigned)converge_ready,
+                 (unsigned)feedback_valid);
+    }
     const bool a_completed = prv_update_calibration(0U, view->now_ms);
     const bool b_completed = prv_update_calibration(1U, view->now_ms);
 
     prv_update_manual_calibration(0U, a_completed, view->now_ms);
     prv_update_manual_calibration(1U, b_completed, view->now_ms);
-    if (!automatic_allowed) {
-        return;
-    }
-    if (a_completed) {
+    if (a_completed && automatic_allowed_a) {
         prv_commit_automatic_calibration(&s_guard.calibration_a);
     }
-    if (b_completed) {
+    if (b_completed && automatic_allowed_b) {
         prv_commit_automatic_calibration(&s_guard.calibration_b);
     }
 }
