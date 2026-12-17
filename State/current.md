@@ -11,6 +11,18 @@
 - 验证情况：源码与文档已修改，未编译、未烧录（按项目规则由用户执行）。
 - 待用户验证：①开启随动后调整桌高，日志出现 `Pressure protection switch suppressed=1` 和 `Pressure protection temporary switch enabled=0` ②调桌及小桌板回收/随动期间压力膜读数越限不触发保护、不下发 `0x68` ③桌面停止且随动周期结束后日志出现 `suppressed=0` 和 `enabled=1`，之后持续按压仍正常触发保护 ④未达高度阈值、未产生随动周期时桌面停止后即恢复 ⑤调桌中途关闭随动模式仍等桌停且周期结束后恢复 ⑥至少观察两个资源统计周期。
 
+# 压力膜低基准自动恢复与下限负值显示钳位（2026-12-16，已修改待用户编译烧录验证）
+
+- 现象：上位机压力膜 A 路下限显示 `-246`（对应 `base_a=154/554`、`delta=400/800`），同时 A/B 两路基线均停止更新。
+- 原因（代码直接证据）：`prv_commit_automatic_calibration()` 拒绝用满量程 `4095` 候选覆盖已建立的非饱和基准，新膜空载恢复满量程后 A 路基线无法升回；A 路越限使 `prv_obstacle_channel_mask()` 非 0，`prv_calibrate_stationary()` 的全局 `automatic_allowed` 同时阻止 B 路提交；上位机 `pressure_trigger_limits()` 直接用 `baseline - delta` 计算下限未做非负钳位。
+- 修改文件：
+  - `applications/od2_pressure_guard/src/od2_pressure_guard.c`：`prv_commit_automatic_calibration()` 删除非饱和基准禁止饱和候选覆盖规则，低基准恢复 `4095` 时额外打印 `Pressure baseline recovered from low value`；`prv_calibrate_stationary()` 越限门控拆为 A/B 独立 `automatic_allowed_a/b` 并限频打印 `Pressure auto calibration gated`；`prv_update_calibration()` 极差超限重置限频打印 `Pressure calibration window reset`；新增两个静态日志限频时间戳（RAM +8 B）。
+  - `od_studio/src/embedded_studio/domain/od2_protocol.py`：`pressure_trigger_limits()` 下限改为 `max(0, baseline - delta)`；`od_studio/prototypes/desk_html_studio/src/domain/commands.js` 的 `pressureTriggerLimits()` 同步 `Math.max(0, baseline - delta)`；`index.html` 的 `drawPressureChannel()` 下限按 `Math.max(0, baselineRaw - delta)` 计算。
+  - `od_studio/tests/test_od2_protocol.py`：新增 `pressure_trigger_limits(154, 400) == (554.0, 0.0)` 用例。
+  - 文档：`docs/压力膜/防撞逻辑说明.md`、`od_studio/docs/protocol/od2_binary_protocol_v2.zh.md` 同步下限 0 钳位、低基准自动恢复与按路越限门控说明。
+- 预期影响：下限不再显示负数；低基准且空载稳定后，在越限门控允许时自动恢复到 `4095`；单路越限不再阻止另一路基线跟踪；采样、滤波、触发确认、保护状态机、协议字节和回退逻辑不变。
+- 验证情况：源码与文档已修改，未编译、未烧录、未实机验证；待用户编译烧录后观察 `Pressure baseline updated/recovered` 日志、上下限显示与按压保护回归，并记录至少两个资源统计周期。
+
 # 压力膜 32 次去极值采样与 7 帧中值滤波（2026-12-16，已修改待用户编译烧录验证）
 
 - 需求：在方案 B（5 帧中值 + α=0.5 + 连续 3 帧确认，已烧录验证 195 mm 全程 0 误触发）基础上，用户要求“采样改成 32 次去极值，中值窗口扩到 7 帧试试”，并确认 ADC 去极值采用方案 B（去最高 4 个和最低 4 个），修改后由用户自行编译烧录。

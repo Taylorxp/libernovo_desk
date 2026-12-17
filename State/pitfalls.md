@@ -7,6 +7,15 @@
 - 状态：源码与文档已修改，未编译、未烧录、未实机验证。
 - 遗留风险：关闭期间基准校准仍在运行，静止时可能自动更新基准；恢复后若小桌板在新位置静态读数已超 delta，静止状态下不会立即触发，依赖原有静止空闲 5 s 自动收敛或手动校准。需实机确认随动周期结束边沿及中途关闭随动模式的恢复时机符合预期。
 
+## 压力膜下限出现负值且两路基线停止更新（2026-12-16，已修改待用户编译烧录验证）
+
+- 现象：上位机压力膜 A 路下限显示 `-246`，A/B 两路基线不再更新。
+- 原因（代码直接证据）：下限 `-246` 对应 `base_a=154 (delta=400)` 或 `554 (delta=800)`；`prv_commit_automatic_calibration()` 原规则拒绝饱和候选覆盖非饱和基准，导致低基准在空载恢复 `4095` 后永久无法升回；`prv_calibrate_stationary()` 用全局 `automatic_allowed` 门控两路提交，A 路越限使 B 路也被阻止；上位机 `pressure_trigger_limits()`（及 Web/`index.html`）直接输出 `baseline - delta` 未做 0 钳位。
+- 解决：固件删除非饱和基准禁止被稳定 4095 候选覆盖的规则，低基准恢复时打印 `Pressure baseline recovered from low value`；越限门控改为 A/B 按通道独立判断并限频记录门控/极差重置日志；上位机桌面版、Web 原型和 `index.html` 将下限钳位到 0，并补充单测与协议/逻辑文档。
+- 证据：`applications/od2_pressure_guard/src/od2_pressure_guard.c` 的 `prv_update_calibration()`、`prv_commit_automatic_calibration()`、`prv_calibrate_stationary()`；`od_studio/src/embedded_studio/domain/od2_protocol.py:475-480`；`index.html` 的 `drawPressureChannel()`。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：低基准期间若持续运动或反馈失效导致 5 s 静止空闲计时反复清零，恢复会延后；膜上长时间静止受压超过 5 s 仍会把受压读数学成基准的既有语义不变；实机需确认 `Pressure baseline updated/recovered` 日志与上位机下限显示。
+
 ## 压力膜静态 1 Hz 向下尖峰与大行程外伸误触发（2026-12-15，已实机定位，待处理）
 
 - 现象：新压力膜空载基准为 4095 时，od_studio 60 s 波形中 A 路每隔约 1.00 s 出现一次单帧向下尖峰（滤波值下拉约 300~350 计数），B 路仅零星出现，静态未误触发二档（400）保护；开启 D2 协议做大行程外伸时，小桌板在 148~178 mm 区间反复触发 A 路压力保护（mask=1），导致 200/230 mm 目标被拦截在约 177.3 mm。
