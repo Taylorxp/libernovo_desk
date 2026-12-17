@@ -2,10 +2,11 @@
 
 - 现象：跟随模式开启后调整桌高，小桌板向零点回收过程中可能因压力膜在不同位置受力不同而误触发压力保护，桌面与小桌板运动时进一步下发原生遇阻回退（`0x68`）。
 - 原因（直接代码证据）：`applications/od2_pressure_guard/src/od2_pressure_guard.c` 的 `od2_pressure_guard_tick()` 在 `IDLE` 阶段只要连续 3 帧越限且 `tray_moving || stop_both` 成立就进入保护事务；`stop_both` 由桌面下降/上升且小桌板伸出超过 50 mm 判定。随动服务通过 `od2_keyboard_set_motion()` 直接驱动小桌板内收，期间压力膜保护未区分随动调桌场景，组件也没有可临时屏蔽触发的开关。
-- 解决：压力保护组件新增 `od2_pressure_guard_set_protection_enabled()`，关闭时仅跳过 `prv_confirm_trigger_mask()` 屏蔽触发并清零候选，采样、滤波、遥测、日志和基准校准保持运行，已进入的保护事务继续完成；控制层新增 `prv_sync_pressure_protection()`，随动开启且桌面运动或随动 `cycle_active` 时关闭，桌面停止且随动周期结束后恢复。该开关仅内部自动联动，不改变协议与命令。
+- 解决：压力保护组件新增 `od2_pressure_guard_set_protection_enabled()`，关闭时仅跳过 `prv_confirm_trigger_mask()` 屏蔽触发并清零候选，采样、滤波、遥测、日志和基准校准保持运行，已进入的保护事务继续完成；控制层新增 `prv_sync_pressure_protection()`，仅当随动开启且随动 `cycle_active` 时关闭，桌面停止且随动周期结束后恢复。短按微调等未触发随动周期的桌面运动（所有命令来源一致）不关闭压力膜保护。该开关仅内部自动联动，不改变协议与命令。
+- 补充修复（跟随模式被压力接管关闭）：测试发现跟随开启时短按微调触发压力保护后跟随模式被关闭；直接原因是 `takeover_by_pressure_protection()` 无条件调用 `set_follow_flags(false)`。现已删除该调用，接管仅取消当前随动周期并重置基准，日志增加 `follow_enabled` 字段；跟随模式仅在用户主动关闭或童锁联动时退出。
 - 证据：`od2_pressure_guard.c` 的 `prv_start_transaction()` 与 `od2_pressure_guard_tick()` 触发门控；`od2_follow_service.c` 的 `start_cycle()`/`complete_cycle()`/`od2_follow_service_get_status()`；`od2_control.c` 的 `control_task()` 原调度顺序为压力膜 tick 早于随动更新。
 - 状态：源码与文档已修改，未编译、未烧录、未实机验证。
-- 遗留风险：关闭期间基准校准仍在运行，静止时可能自动更新基准；恢复后若小桌板在新位置静态读数已超 delta，静止状态下不会立即触发，依赖原有静止空闲 5 s 自动收敛或手动校准。需实机确认随动周期结束边沿及中途关闭随动模式的恢复时机符合预期。
+- 遗留风险：关闭期间基准校准仍在运行，静止时可能自动更新基准；恢复后若小桌板在新位置静态读数已超 delta，静止状态下不会立即触发，依赖原有静止空闲 5 s 自动收敛或手动校准。短按微调桌高期间压力膜保持生效，桌面运动且小桌板伸出超过 50 mm 时施压仍可能触发原有遇阻回退，需实机确认该行为符合预期；同时确认随动周期结束边沿及中途关闭随动模式的恢复时机。压力接管保留跟随模式后，需实机确认保护结束且桌面稳定后随动按新基准继续生效，且无活动周期时 `cancel_follow_cycle()` 结束挂起随动请求终态的语义可接受。
 
 ## 压力膜下限出现负值且两路基线停止更新（2026-12-16，已修改待用户编译烧录验证）
 
