@@ -17,6 +17,23 @@
 - 解决：稳定满量程窗口允许形成候选；首次基准可为 `4095`，已有非饱和基准则拒绝被饱和候选覆盖。保留自动基准只上调、不下调以及原有绝对偏差触发规则。
 - 状态：源码与文档已修改，并已编译烧录验证空载基准和桌板伸缩。空载 A/B 均为 4095；伸缩过程中仅停止附近出现短暂下拉，未误触发、未改写基准。实际按压和碰撞阈值仍待验证。
 - 遗留风险：固件无法区分新膜正常满量程空载与传感器开路、短路或接线错误造成的持续满量程，必须实测按压后 ADC 下降；三档 `200/400/800` 仍是旧暂定值，需用新膜最小碰撞偏差重新标定。桌板停止附近曾观察到 A 路原始值最大下拉 484、滤波下拉 242 和 B 路原始值下拉 92，后续标定时需区分停止瞬态与真实碰撞。
+## 遇阻锁存后无法再次控制小桌板运动（2026-12-16，已修改待用户编译验证）
+
+- 现象：小桌板外伸遇阻触发电流防撞后，继续下发位置命令（尤其是向外目标）无法运动。
+- 原因（直接代码证据）：`applications/od2_keyboard/src/od2_keyboard.c` 的 `od2_keyboard_handle()` 在 `KEYBOARD_APP_OUTER_LIMIT` 状态下拒绝 `command->float_value > current.position_mm` 的目标；`drivers/od2_m0603/od2_m0603_link.c` 的 `execute_command()` 在 `outer_limit && target_mm > current_position_mm` 时直接返回，且仅 `target_mm < current_position_mm` 才清除锁存；`prv_execute_motion()` 也拒绝 `outer_limit` 下的非内收随动目标。位置改为真实值后，外伸目标会被上述判断全部拦截。
+- 解决：删除上述向外/方向拒绝条件，位置目标与随动目标经驱动受理后无条件清除 `outer_limit_reached`；键盘应用补上 `OUTER_LIMIT` 向 `MOVING/READY` 的状态恢复；`AGENTS.md` 与两份 README 同步新语义（遇阻只终止当次运动，新命令可重新控制）。
+- 证据：`od2_keyboard.c` 的 `od2_keyboard_handle()`/`refresh_snapshot()`，`od2_m0603_link.c` 的 `execute_command()`/`prv_execute_motion()`。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：`AGENTS.md` 原“禁止继续外伸”约束已被用户确认的新需求取代；遇阻后重新外伸再次受阻会继续走原有电流/进度判据并锁存，需实机确认不会在解除锁存瞬间发生误判或反复误停。
+
+## 防撞锁存后手动推拉小桌板位置不上报更新（2026-12-16，已修改待用户编译验证）
+
+- 现象：小桌板外伸遇阻触发电流防撞后，手动推拉小桌板，od_studio 桌面版与网页端位置信息不更新。
+- 原因（直接代码证据）：`drivers/od2_m0603/od2_m0603_link.c` 的 `update_snapshot()` 在 `outer_limit_reached` 锁存时把 `position_mm`/`target_mm` 强制覆盖为结构上限 230 mm，`update_outward_stall()` 与 `update_speed_loop_progress_stall()` 锁存时也写入 230 mm；`applications/od2_keyboard/src/od2_keyboard.c` 的 `refresh_snapshot()` 在 `outer_limit_reached` 分支再次把 `position_mm` 覆盖为 `structural_max_mm`。驱动层电流环下仍每 20 ms 查询位置并更新 `telemetry.position_um`，但被上层覆盖；od_studio 两端只是直接显示状态帧偏移 13/17。
+- 解决：删除上述两处位置/目标 230 mm 覆盖，仅保留 `outer_limit_reached` 锁存与 `fault=false`；位置使用驱动真实遥测，目标使用 `s_last_command_target_mm`（触发前最后下发目标）。锁存解除与重新控制语义已由顶部“遇阻锁存后无法再次控制小桌板运动”条目更新为新命令受理后解除锁存。
+- 证据：`od2_m0603_link.c` 的 `update_snapshot()`/`update_outward_stall()`/`update_speed_loop_progress_stall()`，`od2_keyboard.c` 的 `refresh_snapshot()`，`od2_serial_protocol.c:214-215`，od_studio `od2_protocol.py:299-304` 与 `protocol.js:134`。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：状态帧位置现在反映真实位置，依赖该字段的外伸拒绝、档位保存、随动目标需实机回归；目标在收到 STOP/EMERGENCY_STOP 时会更新为当前真实位置（既有语义）。
 
 ## 小行程近目标外伸遇阻不触发防撞并持续外顶（2026-12-15，已修改待用户编译验证）
 
