@@ -986,7 +986,7 @@ static bool pressure_controls_are_idle(void)
            !s_keyboard_operation.active;
 }
 
-/* 压力膜保护接管时取消旧运动、档位和随动，停止命令仍可继续进入控制层。 */
+/* 压力膜保护接管时取消旧运动、档位和当前随动周期，但不关闭随动模式开关。 */
 static void takeover_by_pressure_protection(const od2_pressure_guard_action_t *action, uint32_t now_ms)
 {
     /* 急停桌面或原生回退都会终止当前桌面动作，需结束其操作记录。 */
@@ -995,11 +995,11 @@ static void takeover_by_pressure_protection(const od2_pressure_guard_action_t *a
     }
     finish_operation(&s_keyboard_operation, ESP_ERR_INVALID_STATE, OD2_ERROR_SUPERSEDED);
     cancel_gear_sequence();
-    /* 随动已改为服务内调度：取消当前周期并结束未完成请求。 */
+    /* 压力保护只取消当前随动周期并重置基准，跟随模式保持开启，仅用户主动操作才关闭。 */
     cancel_follow_cycle();
-    (void)set_follow_flags(false);
-    APP_LOGW(TAG, "Pressure protection takeover stop_desk=%u retract_desk=%u at %lu ms",
-             (unsigned)action->stop_desk, (unsigned)action->retract_desk, (unsigned long)now_ms);
+    APP_LOGW(TAG, "Pressure protection takeover stop_desk=%u retract_desk=%u follow_enabled=%u at %lu ms",
+             (unsigned)action->stop_desk, (unsigned)action->retract_desk,
+             (unsigned)prv_is_follow_enabled(), (unsigned long)now_ms);
 }
 
 /* 将压力膜保护组件本拍动作转换为桌面和小桌板服务的直接调用。 */
@@ -1026,13 +1026,13 @@ static void apply_pressure_action(const od2_pressure_guard_action_t *action)
     }
 }
 
-/* 随动开启且调桌或随动周期进行时临时关闭压力膜保护，桌面停止且随动周期结束后再恢复。 */
+/* 仅随动周期进行时临时关闭压力膜保护，桌面停止且随动周期结束后再恢复，短按微调不关闭。 */
 static void prv_sync_pressure_protection(const od2_desk_snapshot_t *desk, uint32_t now_ms)
 {
     od2_follow_status_t follow = { 0 };
     const bool follow_status_valid = od2_follow_service_get_status(&follow);
-    const bool follow_active = follow_status_valid && follow.follow_enabled &&
-                               (desk->moving || follow.cycle_active);
+    /* 只有桌高变化触发随动周期后才关闭，未触发随动的桌面运动全程保持压力膜防撞。 */
+    const bool follow_active = follow_status_valid && follow.follow_enabled && follow.cycle_active;
     bool suppressed = s_pressure_protection_suppressed;
 
     if (!suppressed) {
@@ -1066,7 +1066,7 @@ static void control_task(void *context)
         od2_keyboard_snapshot_t keyboard = { 0 };
         (void)od2_desk_service_snapshot(&desk);
         (void)od2_keyboard_snapshot(&keyboard);
-        /* 随动调桌期间临时关闭压力膜越限保护，避免受力变化误触发遇阻回退。 */
+        /* 随动周期进行期间临时关闭压力膜越限保护，避免受力变化误触发遇阻回退。 */
         prv_sync_pressure_protection(&desk, now_ms);
         /* 压力膜每 20 ms 采样一次，并在越限时要求急停或回升。 */
         const od2_pressure_guard_view_t pressure_view = {
