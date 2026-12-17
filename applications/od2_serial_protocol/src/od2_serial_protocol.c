@@ -67,6 +67,8 @@ static volatile bool s_running;
 static uint32_t s_sequence;
 static portMUX_TYPE s_sequence_lock = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_last_write_error_log_us;
+/* 记录是否已打印过母线电流字段上线日志，避免 50 Hz 周期重复打印。 */
+static bool s_bus_current_logged;
 
 typedef enum receive_state {
     RECEIVE_HEAD_0 = 0,
@@ -215,8 +217,13 @@ static void publish_state(void)
     put_u32(payload, 17U, (uint32_t)millimeters_to_micrometers(keyboard.target_mm));
     put_u16(payload, 21U, (uint16_t)(int16_t)(speed_tenths >= 0.0F ? speed_tenths + 0.5F : speed_tenths - 0.5F));
     put_u16(payload, 23U, (uint16_t)(int16_t)keyboard.iq_current_raw);
-    /* 偏移 25 的 Iq 增量来自防撞改动，当前分支没有数据源，固定输出 0。 */
-    put_u16(payload, 25U, 0U);
+    /* 偏移 25 复用为母线电流原始值，当前分支原 Iq 增量字段没有数据源。 */
+    put_u16(payload, 25U, (uint16_t)(int16_t)keyboard.bus_current_raw);
+    /* 首次收到非零母线原始值时打印一次，确认状态帧母线字段已上线。 */
+    if (!s_bus_current_logged && keyboard.bus_current_raw != 0) {
+        s_bus_current_logged = true;
+        APP_LOGI(TAG, "State frame bus current online raw=%d", (int)keyboard.bus_current_raw);
+    }
     put_u32(payload, 27U, (uint32_t)keyboard.speed_loop_stall_current_raw);
     /* 偏移 31 的电机温度当前分支没有数据源，固定输出 0。 */
     payload[31] = 0U;
@@ -550,6 +557,8 @@ esp_err_t od2_serial_protocol_start(void)
     }
     s_receive_state = RECEIVE_HEAD_0;
     s_at_line_start = true;
+    /* 每次重新开启协议时重置母线字段上线日志标志，便于重新确认数据源。 */
+    s_bus_current_logged = false;
     od2_console_set_byte_handler(protocol_byte_handler);
     s_running = true;
     s_task = xTaskCreateStatic(protocol_task, "od2_protocol",

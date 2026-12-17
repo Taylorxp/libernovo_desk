@@ -1,3 +1,12 @@
+## D2 状态帧偏移 25 恒为 0 导致上位机母线电流无波形（2026-12-17，已修改待用户编译验证）
+
+- 现象：od_studio 桌面版和 Web 原型电流图只有 Iq 曲线，母线电流恒为 0；BLE 已有母线电流 mA 字段。
+- 原因（直接代码证据）：`applications/od2_serial_protocol/src/od2_serial_protocol.c` 的 `publish_state()` 固定向偏移 25 写 0；`applications/od2_contracts/include/od2_contracts.h` 的 `od2_keyboard_snapshot_t` 没有母线原始值字段，`main/od2_m0603_driver_adapter.c` 的 `prv_get_snapshot()` 未复制驱动快照已有的 `bus_current_raw`；而 od_studio 两处 `protocol.py`/`protocol.js` 早已把偏移 25 解码为 `keyboard_bus_raw`。
+- 解决：状态帧保持 58 字节 payload / 64 字节帧，复用偏移 25 为 `kb_bus_raw`；契约快照新增 `int16_t bus_current_raw` 并在 adapter 透传；`publish_state()` 输出原始值并在首次非零打印 `State frame bus current online raw=%d`；固件根目录 `index.html` 同步按母线解析并叠加绘制，页面日志首次非零打印 `Bus current telemetry raw=...`；固件/上位机协议文档与串口协议 README 同步；od_studio 测试补充有符号 i16 偏移 25 回归断言。
+- 证据：`od2_serial_protocol.c:217-226`、`od2_contracts.h:279-281`、`od2_m0603_driver_adapter.c:141-145`、`index.html` 的 `decodeState()`/`applyState()`/`drawCurrent()`、`od_studio/src/embedded_studio/domain/od2_protocol.py:278-308`。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：偏移 25 原为后续 Iq 突变防撞的 `kb_iq_delta_raw` 预留，复用后该功能需另选字段；母线 raw 在 250 ms 反馈超时后保持最后值且状态帧无独立有效位；状态帧已恰好 64 字节，后续新增字段需复用现有字段或同步调整两端帧长上限。
+
 ## 跟随调桌回收小桌板时压力膜受力变化误触发遇阻回退（2026-12-17，已修改待用户编译验证）
 
 - 现象：跟随模式开启后调整桌高，小桌板向零点回收过程中可能因压力膜在不同位置受力不同而误触发压力保护，桌面与小桌板运动时进一步下发原生遇阻回退（`0x68`）。

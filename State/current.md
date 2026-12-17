@@ -1,3 +1,19 @@
+# D2 状态帧偏移 25 复用上报母线电流原始值（2026-12-17，已修改待用户编译验证）
+
+- 需求/现象：上位机桌面版与网页端电流图只有 Iq 波形、母线电流恒为 0；需要补齐固件 D2 状态帧母线电流字段，且不扩展已满 64 字节的状态帧。
+- 原因（代码直接证据）：`applications/od2_serial_protocol/src/od2_serial_protocol.c` 的 `publish_state()` 原先把偏移 25 固定写 0；`applications/od2_contracts/include/od2_contracts.h` 的 `od2_keyboard_snapshot_t` 只有 `current_ma` 和 `iq_current_raw`，没有母线原始值，`main/od2_m0603_driver_adapter.c` 的 `prv_get_snapshot()` 也未复制驱动快照已有的 `bus_current_raw`。od_studio 桌面版 `od2_protocol.py` 和 Web 原型 `protocol.js` 早已按偏移 25 解码 `keyboard_bus_raw`。
+- 修改文件：
+  - `applications/od2_contracts/include/od2_contracts.h`：`od2_keyboard_snapshot_t` 在 `iq_current_raw` 后新增 `int16_t bus_current_raw`。
+  - `main/od2_m0603_driver_adapter.c`：`prv_get_snapshot()` 增加 `.bus_current_raw = driver_snapshot.bus_current_raw`。
+  - `applications/od2_serial_protocol/src/od2_serial_protocol.c`：`publish_state()` 偏移 25 改为输出 `keyboard.bus_current_raw`（i16 小端），首次收到非零值打印 `State frame bus current online raw=%d`；新增静态标志 `s_bus_current_logged` 并在 `od2_serial_protocol_start()` 重置。
+  - `index.html`：`decodeState()` 偏移 25 改名为 `busRaw`；`applyState()` 将 `[Iq, 母线]` 写入电流图并在首次非零时打印 `Bus current telemetry raw=...`；`drawCurrent()` 叠加蓝色母线曲线与数值标签；遥测面板改为“母线电流”（`mBus`），连接时重置提示标志。
+  - 文档：固件 `docs/protocol/od2_binary_protocol_v2.zh.md`、`applications/od2_serial_protocol/README.md`，上位机 `od_studio/docs/protocol/od2_binary_protocol_v2.zh.md` 同步偏移 25 语义与状态帧实际长度（64 字节 / payload 58 字节）。
+  - `od_studio/tests/test_od2_protocol.py`：补充 `keyboard_bus_raw` 往返断言与 `test_state_bus_raw_uses_offset_25_signed`，验证偏移 25 有符号 i16 原样解码。
+- 资源与影响：契约快照新增 1 个 `int16_t`（约 2 字节，含对齐可能略增）；无新增任务、队列、动态内存、帧缓冲或局部大数组，状态帧仍为 64 字节（`LEN=59`），上位机无需改协议解析和图表代码即可显示母线波形。上位机旧固件仍显示 0。
+- 遗留风险：偏移 25 原在固件旧文档中预留为后续 Iq 突变防撞的 `kb_iq_delta_raw`，后续合入该特性需另选字段；驱动快照的母线原始值在 250 ms 反馈超时后保持最后值且状态帧无独立有效位；母线反馈与控制槽交替，波形更新率低于状态帧 50 Hz。
+- 验证情况：源码与文档已修改，未编译、未烧录、未实机验证（按项目规则由用户执行）。
+- 待用户验证：①`idf.py build flash monitor` 后 `proto on`，母线原始值首次非零时日志出现一次 `State frame bus current online raw=...`，状态帧仍 64 字节、`LEN=59`、CRC 正常 ②od_studio 桌面版与 `desk_html_studio` 电机电流图出现母线曲线，小桌板运动时随母线反馈变化 ③固件根目录 `index.html` 电机电流图出现蓝色母线曲线，遥测“母线电流”与状态帧偏移 25 一致 ④`od_studio` 执行协议测试通过 ⑤至少观察两个资源统计周期。
+
 # M0603 串口母线电流读取与 GPIO16 ADC 残留清理（2026-12-17，已修改待用户编译验证）
 
 - 现象：`status`/BLE 的 `keyboard.current_ma` 恒为 0，无 `Motor total current` 日志；GPIO16 已固定给压力膜 A 路，旧 M0603 ADC 采样路径固定返回 false。
@@ -331,11 +347,11 @@
 
 - 来源：`stash@{3}`（`WIP: D2 串口二进制调试协议与波形上位机`）。只读取 stash 内容后重新落盘，未执行 `git stash apply`，未删除任何 stash。
 - 移植范围：新增 `applications/od2_serial_protocol`（`CMakeLists.txt`、`README.md`、`include/od2_serial_protocol.h`、`src/od2_serial_protocol.c`）；`od2_console` 增加原始字节钩子和内置 `proto on|off` 命令；`main/CMakeLists.txt` 增加组件依赖；`main/app_main.c` 在 `od2_console_start()` 前注册协议；`applications/README.md` 增加组件说明；仓库根目录新增 `index.html` 波形上位机，协议说明存放到 `docs/protocol/od2_binary_protocol_v2.zh.md`。
-- 与 stash 原实现的差异：当前分支 `od2_keyboard_snapshot_t` 没有 `position_um`/`target_um`/`speed_raw`/`iq_delta_raw`/`collision_delta_raw`/`temperature_c`/`motor_enabled`。协议侧改用 `position_mm`、`target_mm` 换算微米，`velocity_rpm` 换算 0.1 rpm；偏移 25、31、39 和 `kb_flags` bit8 固定输出 0；命令 `0x11` 回 `ERROR` 码 `1`。线格式保持 43 字节 payload / 49 字节帧不变，上位机和文档结构不变。
+- 与 stash 原实现的差异：当前分支 `od2_keyboard_snapshot_t` 没有 `position_um`/`target_um`/`speed_raw`/`iq_delta_raw`/`collision_delta_raw`/`temperature_c`/`motor_enabled`。协议侧改用 `position_mm`、`target_mm` 换算微米，`velocity_rpm` 换算 0.1 rpm；当时偏移 25、31、39 和 `kb_flags` bit8 固定输出 0（2026-12-17 更新：偏移 25 已复用为母线电流原始值 `kb_bus_raw`，偏移 31、39 和 `kb_flags` bit8 仍固定输出 0）；命令 `0x11` 回 `ERROR` 码 `1`。线格式保持 43 字节 payload / 49 字节帧不变，上位机和文档结构不变。
 - 明确未移植：stash 中 `app_main.c` 顺带删除 `platform.tray_adc` 判断的改动属于电机/托盘侧，本次不改电机、驱动、键盘和契约代码。
 - 资源：协议任务使用 4096 B 静态栈、优先级 3，仅在 `proto on` 后创建；默认关闭，启动阶段只注册一个回调，不创建任务、不占队列。
 - 验证情况：未编译、未烧录、未运行（按项目规则由用户执行）。建议 `idf.py build`，烧录后执行 `help` 确认 `proto` 命令存在，再执行 `proto on` 检查 50 Hz 状态帧与 `proto off` 停止；`0x0E` 回一帧状态并 ACK，`0x11` 回 `ERROR(UNSUPPORTED)`。
-- 遗留：合入防撞改动后需恢复偏移 25、31、39 和 `0x11` 的真实取值；上位机对这三个字段显示为恒 0 属预期。
+- 遗留（2026-12-17 更新）：偏移 25 已复用为母线电流原始值 `kb_bus_raw`；合入防撞改动后需恢复偏移 31、39 和 `0x11` 的真实取值，Iq 增量需另选字段；上位机对偏移 31/39 显示为恒 0 属预期。
 
 # 外伸遇阻绝对电流 + 突变判定与电流环助力（2026-12-11，已修改待用户验证）
 

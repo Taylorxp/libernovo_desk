@@ -3,7 +3,8 @@
 版本：D2。整理日期：2026-12-10。移植日期：2026-12-11。
 
 本文是 `od2` 固件与上位机之间的二进制调试接口，取代 D1 文本行协议。
-当前移植分支未合入 Iq 突变防撞改动：状态帧偏移 25、31、39 和 `kb_flags` bit8 恒为 0，
+当前移植分支未合入 Iq 突变防撞改动：状态帧偏移 31、39 和 `kb_flags` bit8 恒为 0；
+偏移 25 已复用为母线电流原始值 `kb_bus_raw`（不再输出恒为 0 的 Iq 增量），
 命令 `0x11` 回 `ERROR` 码 `1`，其余字段和命令不变。
 状态帧偏移 38 上报小桌板遇阻档位（1～3 档，0 表示现场自定义阈值）；命令 `0x12` 按档位设置
 遇阻灵敏度，命令 `0x10` 仍可写入任意原始阈值用于精细标定。
@@ -73,7 +74,7 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 | 17 | i32 | `kb_target_um` | 小桌板目标，微米 |
 | 21 | i16 | `kb_speed_raw` | 速度，0.1 rpm |
 | 23 | i16 | `kb_iq_raw` | Iq 电流原始值 |
-| 25 | i16 | `kb_iq_delta_raw` | 当前 Iq 相对运行基线的增量，当前分支无数据源，恒为 0 |
+| 25 | i16 | `kb_bus_raw` | 母线电流原始值（有符号 i16），来自 M0603 串口 `0x02` 反馈解析，不换算 mA；原 Iq 增量字段在当前分支无数据源，已复用为母线电流 |
 | 27 | i32 | `kb_collision_limit` | Iq 绝对碰撞阈值原始值 |
 | 31 | i8 | `kb_temp_c` | 电机温度，当前分支无数据源，恒为 0 |
 | 32 | u8 | `kb_fault` | 故障码，`0x80` 为 Iq 碰撞 |
@@ -95,10 +96,10 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 旧版 39/43 字节状态帧仍可解析，此时压力膜字段视为无效；旧版 54 字节帧缺少原始段，
 偏移 54～57 归一为无效，仍可绘制滤波曲线与基准/触发上下限。
 
-当前分支（`binary-protocol`）未合入 Iq 突变防撞改动，因此偏移 25、31、39 与 `kb_flags` bit8
-恒为 0；`kb_pos_um`、`kb_target_um`、`kb_speed_raw` 由当前契约的浮点毫米和 rpm 换算。
-线格式保持不变，后续合入防撞改动时只需恢复这三处取值。偏移 38 已由保留字节改为 `kb_stall_level`，
-旧上位机忽略该字节即可，不影响已有字段。
+当前分支（`binary-protocol`）未合入 Iq 突变防撞改动，偏移 31、39 与 `kb_flags` bit8
+恒为 0；偏移 25 已复用为母线电流原始值 `kb_bus_raw`。`kb_pos_um`、`kb_target_um`、`kb_speed_raw`
+由当前契约的浮点毫米和 rpm 换算。线格式保持不变；后续如合入防撞改动，Iq 增量需另行安排字段。
+偏移 38 已由保留字节改为 `kb_stall_level`，旧上位机忽略该字节即可，不影响已有字段。
 
 ## 4. 命令帧
 
@@ -405,7 +406,7 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | 小桌板位置 | `kb_pos_um / 1000` |
 | TOF 距离 | `tof_mm` |
 | 小桌板速度 | `kb_speed_raw / 10` rpm |
-| 电流与阈值 | `kb_iq_raw`、`kb_iq_delta_raw`、`kb_collision_limit`、`kb_collision_delta` |
+| 电流与阈值 | `kb_iq_raw`、`kb_bus_raw`、`kb_collision_limit`、`kb_collision_delta` |
 | 遇阻档位 | `kb_stall_level`（1～3，0 表示自定义阈值） |
 | 压力膜 A/B 路计数 | 各自独立单轴图：原始值 `pressure_raw_a/b` 细线、滤波值 `pressure_filtered_a/b` 实线、基准 `pressure_baseline_a/b` 虚线、触发上下限 `pressure_baseline_a/b ± pressure_delta` 点划线 |
 | 压力膜 A/B 路电压 | 各自独立单轴图（mV）：原始值与滤波值按 `raw × 3300 / 4095` 换算（12 bit ADC、12 dB 衰减），阈值参考线同比例换算，避免与计数混用双 Y 轴 |
@@ -415,7 +416,8 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 ## 7. 浏览器上位机
 
 浏览器版位于固件工程根目录 `od2_ble/index.html`，使用 Web Serial 连接同一 COM 口，
-解析 D2 帧、绘制九张波形并提供快捷控制，其中小桌板卡片提供“遇阻档位”下拉（1～3 档）
+解析 D2 帧、绘制九张波形并提供快捷控制，其中电机电流图同时绘制 `kb_iq_raw` 与偏移 25 的
+母线电流 `kb_bus_raw`；小桌板卡片提供“遇阻档位”下拉（1～3 档）
 与原始 Iq 绝对阈值输入，压力膜提供“压力档位”下拉（1～3 档）、“校准 A 路/校准 B 路”按钮
 与 A/B 计数、A/B 电压四张独立波形。需要通过 `localhost` 打开：
 
