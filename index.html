@@ -701,7 +701,8 @@ function drawPressureChannel(canvasId, list, baselineRaw, color, isVoltage) {
   const convert = isVoltage ? rawToMv : (value) => value;
   const baseline = baselineRaw !== null && baselineRaw >= 0 ? convert(baselineRaw) : null;
   const upper = baseline !== null && delta !== null ? convert(baselineRaw + delta) : null;
-  const lower = baseline !== null && delta !== null ? convert(baselineRaw - delta) : null;
+  // 下限低于 ADC 量程 0 时按 0 显示，避免低基准场景出现负数阈值。
+  const lower = baseline !== null && delta !== null ? convert(Math.max(0, baselineRaw - delta)) : null;
   const scale = [...filteredValues, ...rawValues, ...[baseline, upper, lower].filter((value) => value !== null)];
   const [min, max] = range(scale);
   const endX = list[list.length - 1].x;
