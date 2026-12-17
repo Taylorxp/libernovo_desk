@@ -321,7 +321,7 @@ bool bsp_tray_limit_active_from_isr(void)
 
 bool bsp_tray_m0603b223_init(void)
 {
-    /* GPIO16 固定用于压力膜 A 路，电机启动只要求 UART 和供电桥就绪。 */
+    /* 电机电流全部来自串口反馈，启动只要求 UART 和供电桥就绪，GPIO16 仅归压力膜。 */
     if (!s_tray_uart_ready || !s_bridge_ready) {
         return false;
     }
@@ -384,11 +384,4 @@ bool bsp_tray_m0603b223_read(uint8_t *data, size_t capacity, size_t *size)
     }
     *size = (size_t)received;
     return true;
-}
-
-bool bsp_tray_m0603b223_read_current(bsp_tray_m0603b223_current_t *current)
-{
-    /* GPIO16 已被压力膜 A 路占用，电流采样不可用，禁止把压力膜电压当作电流。 */
-    (void)current;
-    return false;
 }

@@ -77,7 +77,7 @@
 - M0603B223 供电桥：MODE=GPIO11、nRESET=GPIO14、nSLEEP=GPIO13、nFAULT=GPIO12、
   AIN1/EN=GPIO9、AIN2/PH=GPIO10、BIN1=GPIO46、BIN2=GPIO3。
 - 上电和异常退出时 AIN1/AIN2/BIN1/BIN2 必须保持低电平；GPIO46 和 GPIO3 为 strap 脚，必须复核启动电平。
-- M0603B223 供电电流采样使用 GPIO16；R30=5.1 kΩ、R32=0.13 Ω，换算参数必须逐板标定。
+- M0603B223 小桌板电机电流全部来自串口反馈解析（Iq 电流与母线电流），不使用 GPIO16 ADC；GPIO16 固定用作压力膜 A 路。
 - GN1650 手控器使用 GPIO5 CLK、GPIO6 DIO，两线协议不是标准 I2C；J11 的 INT 线当前不使用。
 - GN1650 三数码管固定显示桌子高度厘米值，显示无效时使用 `---`；不得用常驻故障、档位或托盘位置替代桌高显示。
 - TOF 使用 I2C1：GPIO38 SDA、GPIO39 SCL，地址 0x29；当前 `CONFIG_APP_TOF_SENSOR_COUNT=1`，GPIO40 仅在槽数大于 1 时用于菊花链。

@@ -38,13 +38,13 @@ typedef struct drv_m0603b223_telemetry {
     int16_t  iq_current_raw; /**< 电机反馈 Iq 电流原始值，不转换为 mA。 */
     int16_t  bus_current_raw;
     int16_t  control_position_raw; /**< 0x64 控制帧返回的位置反馈原始值。 */
-    uint16_t bus_current_ma; /**< SA8558A 供电桥输入电流，单位 mA。 */
+    uint16_t bus_current_ma; /**< 串口反馈母线总电流绝对值换算结果，单位 mA。 */
     uint16_t target_speed_rpm;
     int8_t   temperature_c;
     uint8_t  fault_code;
     uint8_t  mode;
     int16_t  assist_current_raw;
-    bool     bus_current_valid; /**< 本轮供电电流采样是否有效。 */
+    bool     bus_current_valid; /**< 串口母线电流反馈是否新鲜有效。 */
     uint32_t iq_current_sampled_ms; /**< 最近一次 Iq 反馈采样时刻，单位 ms。 */
     uint32_t iq_current_sequence; /**< Iq 采样序号，用于识别新的反馈帧。 */
     uint32_t velocity_sampled_ms; /**< 最近一次实际速度反馈的时刻，单位 ms。 */

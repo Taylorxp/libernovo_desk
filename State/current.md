@@ -1,3 +1,16 @@
+# M0603 串口母线电流读取与 GPIO16 ADC 残留清理（2026-12-17，已修改待用户编译验证）
+
+- 现象：`status`/BLE 的 `keyboard.current_ma` 恒为 0，无 `Motor total current` 日志；GPIO16 已固定给压力膜 A 路，旧 M0603 ADC 采样路径固定返回 false。
+- 原因（代码直接证据）：`sample_bus_current()` 每次轮询把 `bus_current_valid` 置为 `bsp_tray_m0603b223_read_current()` 的返回值，而平台层该接口固定返回 false；同时 `enqueue_control()` 的次反馈槽只请求 `IQ_CURRENT` 或 `POSITION`，从未请求 `BUS_CURRENT(0x02)`，导致 `update_bus_current_sample()` 无调用来源。
+- 修改文件：
+  - `drivers/od2_m0603/drv_m0603b223_motor.c`：删除 `CURRENT_SAMPLE_MS`、`last_current_sample_ms`、`last_current_log_ms`、`sample_bus_current()` 及初始化和轮询调用；`enqueue_control()` 通过 `next_control_secondary_feedback_type()` 让次反馈槽在 Iq/位置与 `BUS_CURRENT` 间交替；新增 `bus_current_feedback_fresh()` 与 `current_raw_to_absolute_ma()`，`update_bus_current_sample()` 换算无符号绝对值 mA 并在首次收到时打印 `Motor bus current feedback online`；`poll()` 与 `get_telemetry()` 按串口新鲜度刷新 `bus_current_valid`；`is_bus_current_low()` 恢复基于串口母线电流的低电流判据；Iq/母线反馈超时由 100 ms 调整为 250 ms。
+  - `drivers/od2_m0603/include/drv_m0603b223_motor.h`：更新 `bus_current_ma` 与 `bus_current_valid` 注释。
+  - `platform/od2_platform/src/od2_platform.c`、`platform/od2_platform/include/bsp_tray.h`：删除 `bsp_tray_m0603b223_read_current()` 及其结构体和声明，保留压力膜 GPIO16/ADC2 通道 5 采样。
+  - 文档：`AGENTS.md`、`README.md`、`platform/od2_platform/README.md`、`docs/压力膜/防撞逻辑说明.md`、`drivers/od2_m0603/README.md` 同步“电流全部来自串口反馈解析、GPIO16 仅压力膜使用”。
+- 资源与影响：无新增缓冲区、任务或动态分配；驱动结构体减少两个 `uint32_t` 字段；次反馈槽交替后 Iq 与母线电流反馈间隔约翻倍，遇阻连续样本确认时间相应增加，需实机复核。
+- 验证情况：用户已编译烧录；2026-12-17 COM5 实机运动捕捉（0→100→40→100→50 mm）四段均到位、无故障/堵转/压力保护。串口逐帧反馈已出现 `0x02` 母线电流与 `0x04` Iq 交替；1 Hz 日志同时出现 `Motor IQ current` 与 `Motor total current`；`status` 空闲 `current=1mA`。捕捉结果：外伸 Iq 峰值 623.8~763.6 mA、母线电流峰值 26.0~42.8 mA；内收 Iq 峰值 793.2~898.7 mA、母线电流峰值 52.1~70.8 mA。
+- 待用户验证：①确认速度环 Iq 遇阻仍能按预期触发（交替后样本间隔约翻倍）②观察至少两个资源统计周期 ③确认 BLE `keyboard_motor_bus_current_ma` 上位机显示与串口 `current` 一致。
+
 # 跟随调桌期间临时关闭压力膜越限保护（2026-12-17，已修改待用户编译验证）
 
 - 需求：跟随模式开启后调整桌高，小桌板向零点回收过程中可能因不同位置压力膜受力变化误触发急停或原生遇阻回退（`0x68`）；需要增加内部压力膜开关，调桌及本次随动运动结束后恢复。
@@ -312,7 +325,7 @@
 - 编译修复：`od2_pressure_guard.c` 删除对已从契约中删除的 `OD2_CMD_LIFT_COORDINATION_SET` 的两处引用，只保留 `OD2_CMD_FOLLOW_SET`。
 - 验证情况：`idf.py build` 通过，`od2_new.bin` 大小 `0x9ef10`，APP 分区剩余 83%；未烧录、未实机验证。
 - 待验证：压力膜触发急停与桌面 +80 mm 回升、保护期间运动命令回执 `OD2_ERROR_PRESSURE_PROTECTION`、保护期间随动暂停与恢复、失败态自动恢复与停止命令解除。
-- 遗留：GPIO16 固定用于压力膜 A 路，M0603 母线电流遥测失效，堵转故障不再自动解除、需显式清故障；`AGENTS.md` 中 GPIO16 电流采样约束待同步修订。
+- 遗留：GPIO16 固定用于压力膜 A 路；M0603 电流已改为串口反馈解析（Iq 与母线电流），低电流堵转自动解除逻辑恢复，`AGENTS.md` 已同步修订（2026-12-17 更新）。
 
 # D2 串口二进制调试协议与波形上位机移植（2026-12-11，已修改待用户编译验证）
 
@@ -584,7 +597,7 @@
 - 空载基准按每路连续 10 点、去一高一低建立；自动基准只初始化或上调，饱和候选不提交；默认 delta=400，滤波值相对本路基准的绝对偏差严格大于 delta 才触发。
 - 小桌板运动中原点有效时触发，只急停小桌板并等待真实停稳 300 ms；桌面下降且小桌板伸出超过 1 mm 时双轴急停，下一控制拍按最新桌高 +80 mm 回升，每 200 ms 续发同一目标，5 s 超时。
 - 保护期间 `od2_control` 拒绝新的运动命令并回执 `OD2_ERROR_PRESSURE_PROTECTION`；停止命令可取消回升，档位、随动和待执行桌面动作在接管时取消。
-- GPIO16 固定分配给压力膜 A 路，M0603 电流采样关闭；电流遥测和基于电流的外伸堵转判据失效，M0603 自身堵转故障码仍有效。
+- GPIO16 固定分配给压力膜 A 路，M0603 不再使用 ADC 电流采样；Iq 与母线电流均从串口协议反馈解析（2026-12-17 更新）。
 - 本轮不包含 BLE 压力状态、A/B 空载校准命令、delta 配置和 NVS 持久化。
 - 2026-12-10 已重新编译并烧录：修复 `build` 缓存来自 `od2_ble` 副本导致压力膜组件未编入旧镜像的问题；固件日志出现 `Pressure raw_a/raw_b` 与 `Pressure baseline updated`，A/B 采样正常，静止后自动基准实测 `base_a≈2101`、`base_b≈113`，`delta=400`。
 - 2026-12-10 实机测试确认防撞触发：A 路施压触发 `mask=1 stop_both=1`，桌面 764→844 mm 回升；同轮暴露失败锁存问题。

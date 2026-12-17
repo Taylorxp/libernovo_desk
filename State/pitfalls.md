@@ -794,10 +794,18 @@
 - 状态：🟡 代码已修改，待编译和实机验证。
 - 遗留风险：该参数作用于所有速度环控制帧，包括回零和位置控制输出，最终手感需实机确认。
 
+## 问题26：M0603 串口母线电流未读取导致电流恒为 0
+- 现象：`status`/BLE 的 `keyboard.current_ma` 恒为 0，无 `Motor total current` 日志；GPIO16 已固定给压力膜 A 路后旧 ADC 采样路径恒失败。
+- 原因：`sample_bus_current()` 每 20 ms 从固定返回 false 的 `bsp_tray_m0603b223_read_current()` 刷新 `bus_current_valid/bus_current_ma`；控制帧次反馈槽固定只请求 `IQ_CURRENT` 或 `POSITION`，从未请求 `BUS_CURRENT(0x02)`，串口解析函数无输入。
+- 解决：删除 M0603 电流 ADC 残留（`sample_bus_current()`、相关计时字段、平台 `read_current()` 接口及结构体）；控制帧次反馈槽恢复在 Iq/位置与母线电流间交替；`update_bus_current_sample()` 按 `raw × 4000 / 32767` 换算无符号绝对值 mA，`poll()`/`get_telemetry()` 按串口反馈新鲜度刷新 `bus_current_valid`，反馈超时调整为 250 ms；首次收到打印 `Motor bus current feedback online`。
+- 证据：`drivers/od2_m0603/drv_m0603b223_motor.c` 的 `next_control_secondary_feedback_type()`、`update_bus_current_sample()`、`bus_current_feedback_fresh()`、`poll()`；`platform/od2_platform/src/od2_platform.c` 已无 `read_current()`；`platform/od2_platform/include/bsp_tray.h` 已删除电流结构体和声明。
+- 状态：源码与文档已修改，待用户编译烧录和实机验证。
+- 遗留风险：次反馈槽交替使 Iq/母线样本间隔约翻倍，需实机确认 Iq 遇阻时序及 `Motor total current` 周期；GPIO16 仅归压力膜 A 路，不得再被其他模块复用。
+
 ## 问题25：压力膜与 M0603 电流采样共用 GPIO16
 - 现象：新板 GPIO16 同时被 M0603 电流采样和压力膜 A 路引用，二者不能同时工作。
 - 原因：参考工程压力膜固定使用 A=GPIO16、B=GPIO15（ADC2 通道 5/4），而当前驱动把 GPIO16 作为 M0603 供电电流 ADC。
-- 解决：GPIO16 固定分配给压力膜 A 路，ADC2 改为压力膜双路 12 bit/12 dB；M0603 电流 ADC 不再初始化，`bsp_tray_m0603b223_read_current()` 直接返回 false，M0603 启动只要求 UART 和供电桥就绪。
-- 证据：`platform/od2_platform/src/od2_platform.c` 的 ADC 初始化、`bsp_tray_m0603b223_init()` 条件和 `read_current()` 的固定 false 返回；GPIO16/15 对应 ESP32-S3 ADC2 通道 5/4。
+- 解决：GPIO16 固定分配给压力膜 A 路，ADC2 改为压力膜双路 12 bit/12 dB；M0603 电流 ADC 不再初始化，后于 2026-12-17 彻底删除 `bsp_tray_m0603b223_read_current()` 接口，电流全部改为串口反馈解析（见问题26）。
+- 证据：`platform/od2_platform/src/od2_platform.c` 的 ADC 初始化和 `bsp_tray_m0603b223_init()` 条件；GPIO16/15 对应 ESP32-S3 ADC2 通道 5/4。
 - 状态：源码已修改，待编译、烧录和实机验证。
-- 遗留风险：电流遥测无效，基于电流的外伸堵转和低电流自动清锁存失效，只能依赖 M0603 自身 `0x08` 堵转故障码；压力膜 A 路电压不得再被当作电流读取。
+- 遗留风险：压力膜 A 路电压不得被当作电流读取；GPIO16 仅用于压力膜 A 路。
