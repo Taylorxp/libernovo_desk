@@ -1,3 +1,12 @@
+## 跟随调桌回收小桌板时压力膜受力变化误触发遇阻回退（2026-12-17，已修改待用户编译验证）
+
+- 现象：跟随模式开启后调整桌高，小桌板向零点回收过程中可能因压力膜在不同位置受力不同而误触发压力保护，桌面与小桌板运动时进一步下发原生遇阻回退（`0x68`）。
+- 原因（直接代码证据）：`applications/od2_pressure_guard/src/od2_pressure_guard.c` 的 `od2_pressure_guard_tick()` 在 `IDLE` 阶段只要连续 3 帧越限且 `tray_moving || stop_both` 成立就进入保护事务；`stop_both` 由桌面下降/上升且小桌板伸出超过 50 mm 判定。随动服务通过 `od2_keyboard_set_motion()` 直接驱动小桌板内收，期间压力膜保护未区分随动调桌场景，组件也没有可临时屏蔽触发的开关。
+- 解决：压力保护组件新增 `od2_pressure_guard_set_protection_enabled()`，关闭时仅跳过 `prv_confirm_trigger_mask()` 屏蔽触发并清零候选，采样、滤波、遥测、日志和基准校准保持运行，已进入的保护事务继续完成；控制层新增 `prv_sync_pressure_protection()`，随动开启且桌面运动或随动 `cycle_active` 时关闭，桌面停止且随动周期结束后恢复。该开关仅内部自动联动，不改变协议与命令。
+- 证据：`od2_pressure_guard.c` 的 `prv_start_transaction()` 与 `od2_pressure_guard_tick()` 触发门控；`od2_follow_service.c` 的 `start_cycle()`/`complete_cycle()`/`od2_follow_service_get_status()`；`od2_control.c` 的 `control_task()` 原调度顺序为压力膜 tick 早于随动更新。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：关闭期间基准校准仍在运行，静止时可能自动更新基准；恢复后若小桌板在新位置静态读数已超 delta，静止状态下不会立即触发，依赖原有静止空闲 5 s 自动收敛或手动校准。需实机确认随动周期结束边沿及中途关闭随动模式的恢复时机符合预期。
+
 ## 压力膜静态 1 Hz 向下尖峰与大行程外伸误触发（2026-12-15，已实机定位，待处理）
 
 - 现象：新压力膜空载基准为 4095 时，od_studio 60 s 波形中 A 路每隔约 1.00 s 出现一次单帧向下尖峰（滤波值下拉约 300~350 计数），B 路仅零星出现，静态未误触发二档（400）保护；开启 D2 协议做大行程外伸时，小桌板在 148~178 mm 区间反复触发 A 路压力保护（mask=1），导致 200/230 mm 目标被拦截在约 177.3 mm。

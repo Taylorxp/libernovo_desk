@@ -1,3 +1,16 @@
+# 跟随调桌期间临时关闭压力膜越限保护（2026-12-17，已修改待用户编译验证）
+
+- 需求：跟随模式开启后调整桌高，小桌板向零点回收过程中可能因不同位置压力膜受力变化误触发急停或原生遇阻回退（`0x68`）；需要增加内部压力膜开关，调桌及本次随动运动结束后恢复。
+- 用户确认边界：跟随开启且桌面开始运动即关闭（覆盖达到高度阈值前）；仅屏蔽越限触发与保护动作，采样/滤波/遥测/基准校准照常运行；桌面停止且本次随动周期结束（完成/失败/取消）后恢复；仅内部自动联动，不新增对外命令或状态字段。
+- 修改文件：
+  - `applications/od2_pressure_guard/include/od2_pressure_guard.h`：新增 `od2_pressure_guard_set_protection_enabled(bool protection_enabled)` 声明与 Doxygen 注释。
+  - `applications/od2_pressure_guard/src/od2_pressure_guard.c`：`pressure_film_guard_state_t` 新增 `protection_enabled`（启动默认 `true`）；新增开关接口，切换时清空连续越限候选并打印 `Pressure protection temporary switch enabled=%u`；`od2_pressure_guard_tick()` 的 `IDLE` 分支在关闭时跳过 `prv_confirm_trigger_mask()` 屏蔽触发，采样/滤波/遥测/状态日志/校准保持原逻辑；非 `IDLE` 保护事务不受开关影响。
+  - `applications/od2_control/src/od2_control.c`：新增静态状态 `s_pressure_protection_suppressed`；新增 `prv_sync_pressure_protection()`，在压力膜 tick 前根据随动状态同步开关（进入条件：随动开启且桌面运动或随动 `cycle_active`；恢复条件：桌面停止且随动周期结束）并打印 `Pressure protection switch suppressed=%u follow_enabled=%u cycle=%u desk_moving=%u at %lu ms`；`control_task()` 在快照后调用；`od2_control_start()`/`od2_control_stop()` 复位该状态。
+  - 文档：`docs/压力膜/防撞逻辑说明.md` 新增“跟随调桌临时关闭保护”章节、当前限制与验证要点第 14 条；`applications/od2_control/README.md` 同步说明；`State/pitfalls.md` 新增对应现象与处理记录。
+- 资源与影响：压力保护状态与控制层各新增 1 个 `bool`，无新增任务、队列、动态内存或任务栈变化；控制任务调用链新增一次静态状态查询和函数调用，无大局部变量；协议帧、BLE、USB 命令、随动与压力采样算法均不变。
+- 验证情况：源码与文档已修改，未编译、未烧录（按项目规则由用户执行）。
+- 待用户验证：①开启随动后调整桌高，日志出现 `Pressure protection switch suppressed=1` 和 `Pressure protection temporary switch enabled=0` ②调桌及小桌板回收/随动期间压力膜读数越限不触发保护、不下发 `0x68` ③桌面停止且随动周期结束后日志出现 `suppressed=0` 和 `enabled=1`，之后持续按压仍正常触发保护 ④未达高度阈值、未产生随动周期时桌面停止后即恢复 ⑤调桌中途关闭随动模式仍等桌停且周期结束后恢复 ⑥至少观察两个资源统计周期。
+
 # 压力膜 32 次去极值采样与 7 帧中值滤波（2026-12-16，已修改待用户编译烧录验证）
 
 - 需求：在方案 B（5 帧中值 + α=0.5 + 连续 3 帧确认，已烧录验证 195 mm 全程 0 误触发）基础上，用户要求“采样改成 32 次去极值，中值窗口扩到 7 帧试试”，并确认 ADC 去极值采用方案 B（去最高 4 个和最低 4 个），修改后由用户自行编译烧录。
