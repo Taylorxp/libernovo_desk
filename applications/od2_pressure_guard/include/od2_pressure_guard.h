@@ -87,6 +87,15 @@ void od2_pressure_guard_note_motion(const od2_command_t *command,
                                     const od2_desk_snapshot_t *desk);
 
 /**
+ * @brief 设置压力膜越限保护开关，供跟随调桌期间临时屏蔽误触发。
+ *
+ * @param[in] protection_enabled true 恢复越限触发与保护动作；false 仅屏蔽触发保护。
+ * @note 只能在控制任务上下文调用（与 od2_pressure_guard_tick 串行）。
+ *       关闭期间采样、滤波、遥测和基准校准保持运行，已进入的保护事务继续完成。
+ */
+void od2_pressure_guard_set_protection_enabled(bool protection_enabled);
+
+/**
  * @brief 按 1～3 档设置压力膜防撞触发偏差并写入 NVS。
  *
  * @param[in] level 防撞档位，有效范围 OD2_PRESSURE_LEVEL_MIN～OD2_PRESSURE_LEVEL_MAX。

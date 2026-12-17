@@ -75,6 +75,7 @@ static StackType_t s_task_stack[CONTROL_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_task;
 static bool s_started;
 static bool s_motion_ready_logged;
+static bool s_pressure_protection_suppressed;
 static gear_phase_t s_gear_phase;
 static uint8_t s_gear_target;
 static bool s_gear_follow_owns_keyboard;
@@ -1025,6 +1026,32 @@ static void apply_pressure_action(const od2_pressure_guard_action_t *action)
     }
 }
 
+/* 随动开启且调桌或随动周期进行时临时关闭压力膜保护，桌面停止且随动周期结束后再恢复。 */
+static void prv_sync_pressure_protection(const od2_desk_snapshot_t *desk, uint32_t now_ms)
+{
+    od2_follow_status_t follow = { 0 };
+    const bool follow_status_valid = od2_follow_service_get_status(&follow);
+    const bool follow_active = follow_status_valid && follow.follow_enabled &&
+                               (desk->moving || follow.cycle_active);
+    bool suppressed = s_pressure_protection_suppressed;
+
+    if (!suppressed) {
+        suppressed = follow_active;
+    } else if (!desk->moving && !(follow_status_valid && follow.cycle_active)) {
+        /* 桌面已停且随动周期已结束，恢复越限保护并重新累计连续确认采样。 */
+        suppressed = false;
+    }
+    if (suppressed == s_pressure_protection_suppressed) {
+        return;
+    }
+    s_pressure_protection_suppressed = suppressed;
+    od2_pressure_guard_set_protection_enabled(!suppressed);
+    APP_LOGI(TAG, "Pressure protection switch suppressed=%u follow_enabled=%u cycle=%u desk_moving=%u at %lu ms",
+             (unsigned)suppressed, (unsigned)(follow_status_valid && follow.follow_enabled),
+             (unsigned)(follow_status_valid && follow.cycle_active), (unsigned)desk->moving,
+             (unsigned long)now_ms);
+}
+
 /* 控制任务消费命令、推进状态机和联动反馈。 */
 static void control_task(void *context)
 {
@@ -1039,6 +1066,8 @@ static void control_task(void *context)
         od2_keyboard_snapshot_t keyboard = { 0 };
         (void)od2_desk_service_snapshot(&desk);
         (void)od2_keyboard_snapshot(&keyboard);
+        /* 随动调桌期间临时关闭压力膜越限保护，避免受力变化误触发遇阻回退。 */
+        prv_sync_pressure_protection(&desk, now_ms);
         /* 压力膜每 20 ms 采样一次，并在越限时要求急停或回升。 */
         const od2_pressure_guard_view_t pressure_view = {
             .desk = &desk,
@@ -1191,6 +1220,7 @@ esp_err_t od2_control_start(void)
     s_notify_subscribed = true;
     s_started = true;
     s_motion_ready_logged = false;
+    s_pressure_protection_suppressed = false;
     s_last_follow_heartbeat_ms = 0U;
     s_last_follow_service_ms = 0U;
     s_last_follow_desk_sample_ms = 0U;
@@ -1220,6 +1250,7 @@ void od2_control_stop(void)
     vTaskDelete(s_task);
     s_task = NULL;
     od2_pressure_guard_stop();
+    s_pressure_protection_suppressed = false;
     /* 任务退出后取消随动并结束未完成请求，防止重复启动继承旧请求。 */
     cancel_follow_cycle();
     release_notify_resources();

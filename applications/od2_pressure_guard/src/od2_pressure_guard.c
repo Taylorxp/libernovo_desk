@@ -127,6 +127,7 @@ typedef struct pressure_film_guard_state {
     bool retract_start_valid;                  /**< 触发瞬间桌高有效，可用作回退基准。 */
     bool stop_desk;                            /**< 本次事务同时停止桌面。 */
     bool force_stop_requested;                 /**< 停止命令请求取消回升。 */
+    bool protection_enabled;                   /**< 越限保护开关，关闭时仅屏蔽触发保护。 */
 } pressure_film_guard_state_t;
 
 static pressure_film_guard_state_t s_guard;
@@ -952,6 +953,19 @@ void od2_pressure_guard_note_motion(const od2_command_t *command, const od2_desk
     }
 }
 
+/* 仅切换越限保护开关，采样、滤波、遥测和基准校准不受影响，已进入的保护事务继续完成。 */
+void od2_pressure_guard_set_protection_enabled(bool protection_enabled)
+{
+    if (!s_is_started || s_guard.protection_enabled == protection_enabled) {
+        return;
+    }
+    s_guard.protection_enabled = protection_enabled;
+    /* 恢复前清空连续越限候选，确保恢复后重新累计确认采样。 */
+    s_guard.trigger_candidate_mask = 0U;
+    s_guard.trigger_confirm_count = 0U;
+    APP_LOGI(TAG, "Pressure protection temporary switch enabled=%u", (unsigned)protection_enabled);
+}
+
 /* 控制任务每拍末尾把滤波值、基准和触发偏差发布到自旋锁保护的遥测快照。 */
 static void prv_publish_telemetry(void)
 {
@@ -1086,7 +1100,10 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
         prv_rearm_stopped_axes(view);
         prv_update_height_trend(view);
         const uint8_t raw_trigger_mask = prv_obstacle_channel_mask();
-        const uint8_t trigger_mask = prv_confirm_trigger_mask(raw_trigger_mask, sample_updated);
+        /* 临时关闭期间只屏蔽越限触发确认，采样、滤波、遥测和基准校准继续运行。 */
+        const uint8_t trigger_mask = s_guard.protection_enabled
+                                         ? prv_confirm_trigger_mask(raw_trigger_mask, sample_updated)
+                                         : 0U;
         const bool desk_moving_allowed = (s_guard.rearm_mask & PRESSURE_FILM_REARM_DESK_MASK) == 0U &&
                                          view->desk->moving;
         /* 手动升降用受理方向立即判定，定高与记忆位由真实高度趋势补足方向。 */
@@ -1170,6 +1187,7 @@ esp_err_t od2_pressure_guard_start(void)
         .raw_b = -1,
         .delta_raw = prv_load_delta_from_nvs(),
         .phase = PRESSURE_FILM_PHASE_IDLE,
+        .protection_enabled = true,
     };
     portENTER_CRITICAL(&s_telemetry_lock);
     s_telemetry = (od2_pressure_guard_snapshot_t){
