@@ -1,3 +1,17 @@
+# 上位机删除电机电流图 ΔIq 波形（2026-12-17，已修改待用户验证）
+
+- 需求：上位机不需要 ΔIq（相邻状态帧 Iq 差值）波形，删除桌面版与网页版的 ΔIq 曲线、读数及相关计算。
+- 修改文件：
+  - `od_studio/src/embedded_studio/ui/panels/trend_area.py`：`CURRENT_LABELS` 改为 `("Iq", "母线", "防撞阈值")`；构造 `_current_chart` 时去掉第 4 个颜色和 `delta_channel=3`；删除 `_last_iq` 及 `append_sample()`/`clear_trends()` 中的 ΔIq 计算与重置。
+  - `od_studio/src/embedded_studio/ui/panels/trend.py`：`MultiTrendChart` 删除仅用于 ΔIq 的 `delta_channel` 参数、`_delta_plot` 子图、`_data_page` 容器及对应配色分支，`_build_plot()` 只构建主图和可选右轴。
+  - `od_studio/prototypes/desk_html_studio/src/ui/charts/current-chart.js`：删除 `previousIq`、`lastDelta`、`getLastDelta()`、`drawDelta()` 与 `point.delta`，电流图只绘制 Iq、母线电流和防撞阈值。
+  - `od_studio/prototypes/desk_html_studio/src/ui/components/trend-area.js`：读数区删除 `ΔIq` 行和 `current.lastDelta()` 调用。
+  - `od_studio/prototypes/desk_html_studio/src/ui/charts/chart-utils.js`：更新 `sliceRange()` 注释中过时的 ΔIq 描述。
+  - `od_studio/tests/test_od2_ui.py`：电流图通道数断言 4→3，电流图回归测试改为校验 Iq、母线、防撞阈值三通道及清图行为。
+  - `od_studio/docs/development/libernovo_desk_debug.zh.md`：删除“下方增加 ΔIq 子图”的说明。
+- 影响范围：仅上位机桌面版与网页原型显示及 UI 回归测试；D2 协议、固件、状态帧字段解析和压力膜相关图表不变。
+- 验证情况：源码、测试与文档已修改，未执行测试（按项目规则由用户执行）；待用户运行 `od_studio` UI/协议测试并打开桌面版与网页端确认电机电流图不再出现 ΔIq 曲线与读数。
+
 # D2 状态帧偏移 25 复用上报母线电流原始值（2026-12-17，已修改待用户编译验证）
 
 - 需求/现象：上位机桌面版与网页端电流图只有 Iq 波形、母线电流恒为 0；需要补齐固件 D2 状态帧母线电流字段，且不扩展已满 64 字节的状态帧。
