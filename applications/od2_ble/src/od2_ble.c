@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -35,6 +36,7 @@
 #include "desk_ble_frame.h"
 #include "od2_ble_internal.h"
 #include "od2_ble_ota_internal.h"
+#include "od2_console.h"
 #include "od2_supervisor.h"
 
 void ble_store_config_init(void);
@@ -961,6 +963,37 @@ void od2_ble_stop(void)
     /* 停止后清除成功提示，重新启动必须由新会话重新完成删除。 */
     s_unpair_success_pending = false;
     ESP_LOGD(TAG, "BLE unpair state stopped phase=%u", (unsigned)od2_ble_unpair_phase(NULL));
+}
+
+/* 同步输出调试命令受理结果，实际退网由 BLE 协议任务异步完成。 */
+static void prv_handle_mesh_command(char *line)
+{
+    char action[8] = { 0 };
+    char extra[2] = { 0 };
+    const int field_count = line != NULL ? sscanf(line, "%*s %7s %1s", action, extra) : 0;
+
+    if (field_count != 1 || strcasecmp(action, "reset") != 0) {
+        puts("usage: mesh reset");
+        return;
+    }
+    const esp_err_t error = od2_ble_request_mesh_reset();
+    if (error == ESP_OK) {
+        puts("mesh reset: accepted; Mesh leave runs asynchronously");
+    } else {
+        printf("mesh reset: rejected (%s)\r\n", esp_err_to_name(error));
+    }
+}
+
+static const od2_console_command_t s_mesh_console_command = {
+    .name = "mesh",
+    .help = "reset BLE Mesh network state only",
+    .handler = prv_handle_mesh_command,
+};
+
+/* 在终端启动前登记 Mesh 命令，保证通用终端只依赖命令表而不依赖 BLE 业务。 */
+esp_err_t od2_ble_register_console_commands(void)
+{
+    return od2_console_register_command(&s_mesh_console_command);
 }
 
 esp_err_t od2_ble_request_mesh_reset(void)
