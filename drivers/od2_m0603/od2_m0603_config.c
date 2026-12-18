@@ -11,7 +11,7 @@
 
 enum {
     M0603_CONFIG_MAGIC = 0x4D303643U,
-    M0603_CONFIG_VERSION = 11U,
+    M0603_CONFIG_VERSION = 12U,
 };
 
 typedef struct m0603_stored_config {
@@ -78,6 +78,35 @@ typedef struct m0603_stored_config_v3 {
     m0603_config_v3_t config;
 } m0603_stored_config_v3_t;
 
+/** 旧版 v7～v11 参数布局，仅用于迁移，禁止新增业务逻辑依赖。 */
+typedef struct m0603_config_v11 {
+    uint16_t assist_current_raw;
+    int32_t  assist_min_um;
+    int32_t  assist_max_um;
+    uint16_t assist_max_speed_rpm;
+    int16_t  limit_release_current_raw;
+    uint16_t limit_release_max_ms;
+    uint16_t limit_release_retry_ms;
+    uint16_t stall_clear_current_ma;
+    uint16_t stall_clear_hold_ms;
+    uint16_t speed_loop_stall_current_raw;
+    uint16_t outward_stall_confirm_ms;
+    uint16_t outward_stall_position_um;
+    uint8_t  limit_release_max_attempts;
+    uint8_t  acceleration_ms_per_rpm;
+    uint32_t speed_p_num[OD2_M0603_SPEED_PI_SEGMENTS];
+    uint16_t speed_i_num[OD2_M0603_SPEED_PI_SEGMENTS];
+    uint32_t user_modified_mask;
+} m0603_config_v11_t;
+
+typedef struct m0603_stored_config_v11 {
+    uint32_t          magic;
+    uint16_t          version;
+    uint16_t          size;
+    uint32_t          checksum;
+    m0603_config_v11_t config;
+} m0603_stored_config_v11_t;
+
 /* 计算参数表校验值，避免读取损坏或旧布局数据。 */
 static uint32_t config_checksum(const od2_m0603_config_t *config)
 {
@@ -114,6 +143,18 @@ static uint32_t config_checksum_v3(const m0603_config_v3_t *config)
     return hash;
 }
 
+/* 计算 v7～v11 参数表校验值，迁移时保持与原保存格式一致。 */
+static uint32_t config_checksum_v11(const m0603_config_v11_t *config)
+{
+    const uint8_t *data = (const uint8_t *)config;
+    uint32_t hash = 2166136261U;
+    for (size_t index = 0U; index < sizeof(*config); ++index) {
+        hash ^= data[index];
+        hash *= 16777619U;
+    }
+    return hash;
+}
+
 /* 将 v2 参数迁移到当前版本；旧 mA 阈值不能直接作为 Iq 原始阈值。 */
 static void upgrade_config_v2(const m0603_config_v2_t *source, od2_m0603_config_t *target)
 {
@@ -131,6 +172,8 @@ static void upgrade_config_v2(const m0603_config_v2_t *source, od2_m0603_config_
         .stall_clear_current_ma = source->stall_clear_current_ma,
         .stall_clear_hold_ms = source->stall_clear_hold_ms,
         .speed_loop_stall_current_raw = 6144U,
+        /* 旧配置没有母线遇阻参数，迁移时使用新默认阈值。 */
+        .speed_loop_stall_bus_current_raw = 1024U,
         .outward_stall_confirm_ms = 150U,
         .outward_stall_position_um = source->outward_stall_position_um,
         .limit_release_max_attempts = source->limit_release_max_attempts,
@@ -160,6 +203,8 @@ static void upgrade_config_v3(const m0603_config_v3_t *source, od2_m0603_config_
         .speed_loop_stall_current_raw = source->speed_loop_stall_current_raw == 16384U
                                             ? 6144U
                                             : source->speed_loop_stall_current_raw,
+        /* 旧配置没有母线遇阻参数，迁移时使用新默认阈值。 */
+        .speed_loop_stall_bus_current_raw = 1024U,
         .outward_stall_confirm_ms = source->outward_stall_confirm_ms == 500U
                                         ? 150U
                                         : source->outward_stall_confirm_ms,
@@ -167,6 +212,33 @@ static void upgrade_config_v3(const m0603_config_v3_t *source, od2_m0603_config_
         .limit_release_max_attempts = source->limit_release_max_attempts,
         .acceleration_ms_per_rpm = source->acceleration_ms_per_rpm,
         .user_modified_mask = UINT32_MAX,
+    };
+    memcpy(target->speed_p_num, source->speed_p_num, sizeof(target->speed_p_num));
+    memcpy(target->speed_i_num, source->speed_i_num, sizeof(target->speed_i_num));
+}
+
+/* 将 v7～v11 参数补齐为当前布局，新增母线阈值使用默认值。 */
+static void upgrade_config_v11(const m0603_config_v11_t *source, od2_m0603_config_t *target)
+{
+    memset(target, 0, sizeof(*target));
+    *target = (od2_m0603_config_t){
+        .assist_current_raw = source->assist_current_raw,
+        .assist_min_um = source->assist_min_um,
+        .assist_max_um = source->assist_max_um,
+        .assist_max_speed_rpm = source->assist_max_speed_rpm,
+        .limit_release_current_raw = source->limit_release_current_raw,
+        .limit_release_max_ms = source->limit_release_max_ms,
+        .limit_release_retry_ms = source->limit_release_retry_ms,
+        .stall_clear_current_ma = source->stall_clear_current_ma,
+        .stall_clear_hold_ms = source->stall_clear_hold_ms,
+        .speed_loop_stall_current_raw = source->speed_loop_stall_current_raw,
+        /* 旧版参数表没有母线遇阻阈值，迁移时用默认值补全。 */
+        .speed_loop_stall_bus_current_raw = 1024U,
+        .outward_stall_confirm_ms = source->outward_stall_confirm_ms,
+        .outward_stall_position_um = source->outward_stall_position_um,
+        .limit_release_max_attempts = source->limit_release_max_attempts,
+        .acceleration_ms_per_rpm = source->acceleration_ms_per_rpm,
+        .user_modified_mask = source->user_modified_mask,
     };
     memcpy(target->speed_p_num, source->speed_p_num, sizeof(target->speed_p_num));
     memcpy(target->speed_i_num, source->speed_i_num, sizeof(target->speed_i_num));
@@ -196,6 +268,8 @@ void od2_m0603_config_set_defaults(od2_m0603_config_t *config)
     config->stall_clear_current_ma      = 500U;
     config->stall_clear_hold_ms         = 350U;
     config->speed_loop_stall_current_raw = 6144U;
+    /* 母线遇阻初值按 CSV 基线 86 raw、硬阻力峰值 2000~3400 raw 取 1024 raw。 */
+    config->speed_loop_stall_bus_current_raw = 1024U;
     config->outward_stall_confirm_ms    = 150U;
     config->outward_stall_position_um   = 500U;
     memcpy(config->speed_p_num, speed_p, sizeof(speed_p));
@@ -217,6 +291,8 @@ bool od2_m0603_config_validate(const od2_m0603_config_t *config)
            config->stall_clear_current_ma <= 5000U && config->stall_clear_hold_ms <= 10000U &&
            config->speed_loop_stall_current_raw >= 1U &&
            config->speed_loop_stall_current_raw <= 32767U &&
+           config->speed_loop_stall_bus_current_raw >= 1U &&
+           config->speed_loop_stall_bus_current_raw <= 32767U &&
            config->outward_stall_confirm_ms <= 10000U &&
            config->outward_stall_position_um <= 10000U;
 }
@@ -274,15 +350,19 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             *config = stored.config;
             return ESP_OK;
         }
-        if (stored.magic == M0603_CONFIG_MAGIC &&
-            stored.version >= 7U && stored.version <= 10U &&
-            stored.size == sizeof(stored.config) &&
-            stored.checksum == config_checksum(&stored.config) &&
-            od2_m0603_config_validate(&stored.config)) {
-            od2_m0603_config_t upgraded = stored.config;
+    }
+    if (length == sizeof(m0603_stored_config_v11_t)) {
+        m0603_stored_config_v11_t stored_v11 = { 0 };
+        memcpy(&stored_v11, blob, sizeof(stored_v11));
+        od2_m0603_config_t upgraded = { 0 };
+        upgrade_config_v11(&stored_v11.config, &upgraded);
+        if (stored_v11.magic == M0603_CONFIG_MAGIC &&
+            stored_v11.version >= 7U && stored_v11.version <= 11U &&
+            stored_v11.size == sizeof(stored_v11.config) &&
+            stored_v11.checksum == config_checksum_v11(&stored_v11.config)) {
             const uint32_t modified_bit =
                 UINT32_C(1) << (uint32_t)OD2_M0603_PARAM_ASSIST_MAX_SPEED_RPM;
-            if (stored.version == 7U &&
+            if (stored_v11.version == 7U &&
                 (upgraded.user_modified_mask & modified_bit) == 0U) {
                 upgraded.assist_max_speed_rpm = 180U;
             }
@@ -299,9 +379,12 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
                 upgraded.speed_loop_stall_current_raw = 6144U;
             }
             upgrade_limit_release_defaults(&upgraded);
-            *config = upgraded;
-            (void)od2_m0603_config_save(&upgraded);
-            return ESP_OK;
+            /* 新参数在旧掩码中没有置位，升级后默认阈值不视为用户修改。 */
+            if (od2_m0603_config_validate(&upgraded)) {
+                *config = upgraded;
+                (void)od2_m0603_config_save(&upgraded);
+                return ESP_OK;
+            }
         }
     }
     if (length == sizeof(m0603_stored_config_v3_t)) {
@@ -433,6 +516,13 @@ bool od2_m0603_config_set_param(od2_m0603_config_t *config, od2_m0603_config_par
             return false;
         }
         next.speed_loop_stall_current_raw = (uint16_t)value;
+        break;
+    case OD2_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW:
+        if (value < 0 || value > UINT16_MAX) {
+            return false;
+        }
+        /* 母线遇阻阈值允许运行时调节，校验交给统一参数检查。 */
+        next.speed_loop_stall_bus_current_raw = (uint16_t)value;
         break;
     case OD2_M0603_PARAM_OUTWARD_STALL_CONFIRM_MS:
         if (value < 0 || value > UINT16_MAX) {

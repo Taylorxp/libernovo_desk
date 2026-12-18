@@ -118,6 +118,8 @@ typedef struct motor_comm {
     uint32_t         last_speed_telemetry_ms;
     uint32_t         last_motor_current_log_ms;
     uint32_t         iq_current_sequence;
+    /* 母线反馈序号每次收到新帧递增，供遇阻判据识别新鲜样本。 */
+    uint32_t         bus_current_sequence;
     uint32_t         id_done_ms;
     uint32_t         last_control_feedback_ms; /**< 最近一次控制反馈时刻，用于限位停稳确认。 */
     uint8_t          last_feedback_1_type;
@@ -467,6 +469,8 @@ static const char *speed_loop_stop_reason_text(drv_m0603b223_speed_loop_stop_rea
     switch (reason) {
     case DRV_M0603B223_SPEED_LOOP_STOP_IQ_CURRENT:
         return "speed loop Iq stall";
+    case DRV_M0603B223_SPEED_LOOP_STOP_BUS_CURRENT:
+        return "speed loop bus current stall";
     case DRV_M0603B223_SPEED_LOOP_STOP_PROGRESS:
         return "speed loop progress stall";
     case DRV_M0603B223_SPEED_LOOP_STOP_OUTWARD_LIMIT:
@@ -1414,6 +1418,8 @@ static void update_bus_current_sample(int16_t current_raw, uint32_t now_ms)
     motor_.telemetry.bus_current_ma    = current_raw_to_absolute_ma(current_raw);
     motor_.telemetry.bus_current_valid = true;
     motor_.comm.last_bus_current_ms    = now_ms;
+    /* 序号用于母线遇阻判据按新鲜样本连续确认，避免重复计数同一帧。 */
+    ++motor_.comm.bus_current_sequence;
     if (first_sample) {
         /* 首次收到串口母线电流时打印一次，确认协议反馈类型已生效。 */
         APP_LOGI(TAG, "Motor bus current feedback online: raw=%d ma=%u", current_raw,
@@ -2507,6 +2513,8 @@ bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *telemetry)
     telemetry->bus_current_valid = bus_current_feedback_fresh(now_ms);
     telemetry->iq_current_sampled_ms = motor_.comm.last_iq_current_ms;
     telemetry->iq_current_sequence   = motor_.comm.iq_current_sequence;
+    /* 透传母线采样序号，使上层可按新帧确认母线遇阻样本。 */
+    telemetry->bus_current_sequence  = motor_.comm.bus_current_sequence;
     /* 使用真实位置反馈时刻，不能以读取遥测的时间伪造新鲜度。 */
     telemetry->position_sampled_ms = motor_.comm.last_position_ms;
     return true;

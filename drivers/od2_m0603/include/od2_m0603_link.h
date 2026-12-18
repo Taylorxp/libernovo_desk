@@ -40,6 +40,7 @@ typedef struct od2_m0603_snapshot {
     bool homing_failed;
     bool outer_limit_reached;
     bool iq_current_valid; /**< Iq 反馈是否新鲜有效。 */
+    bool bus_current_valid; /**< 母线电流反馈是否新鲜有效。 */
     bool speed_loop_active; /**< 当前是否已确认处于速度环模式。 */
     bool current_loop_active; /**< 是否已稳定处于电流环。 */
     bool homing_active; /**< 是否处于回零流程。 */
@@ -54,6 +55,7 @@ typedef struct od2_m0603_snapshot {
     uint16_t speed_loop_stall_current_raw; /**< 当前速度环 Iq 遇阻阈值，绝对值与突变量共用。 */
     uint32_t iq_current_sampled_ms; /**< Iq 反馈采样时刻，单位 ms。 */
     uint32_t iq_current_sequence; /**< Iq 反馈序号，用于识别新样本。 */
+    uint32_t bus_current_sequence; /**< 母线电流反馈序号，用于识别新样本。 */
     uint8_t acceleration_ms_per_rpm;
     uint8_t fault_code;
     uint8_t homing_phase;

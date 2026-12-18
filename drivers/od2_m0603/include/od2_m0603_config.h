@@ -29,6 +29,7 @@ typedef enum od2_m0603_config_param {
     OD2_M0603_PARAM_STALL_CLEAR_CURRENT_MA,
     OD2_M0603_PARAM_STALL_CLEAR_HOLD_MS,
     OD2_M0603_PARAM_SPEED_LOOP_STALL_CURRENT_RAW,
+    OD2_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW,
     OD2_M0603_PARAM_OUTWARD_STALL_CONFIRM_MS,
     OD2_M0603_PARAM_OUTWARD_STALL_POSITION_UM,
     OD2_M0603_PARAM_COUNT,
@@ -52,6 +53,8 @@ typedef struct od2_m0603_config {
     uint16_t stall_clear_hold_ms; /**< 堵转锁存清除确认时间，单位 ms。 */
     /** 速度环 Iq 遇阻阈值，协议原始值；绝对幅值和相邻窗口突变量共用。 */
     uint16_t speed_loop_stall_current_raw;
+    /** 速度环母线电流遇阻阈值，协议原始值，外伸和收回方向共用。 */
+    uint16_t speed_loop_stall_bus_current_raw;
     uint16_t outward_stall_confirm_ms; /**< 外伸结构堵转确认时间，单位 ms。 */
     uint16_t outward_stall_position_um; /**< 外伸堵转位置稳定容差，单位 um。 */
     uint8_t  limit_release_max_attempts; /**< 旧版兼容字段，当前每次触发只释放一次。 */

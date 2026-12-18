@@ -260,6 +260,9 @@ static void prv_print_motor_config(const od2_m0603_config_t *config)
     printf("  stall_clear_hold_ms=%u\r\n", (unsigned int)config->stall_clear_hold_ms);
     printf("  speed_loop_stall_current_raw=%u\r\n",
            (unsigned int)config->speed_loop_stall_current_raw);
+    /* 输出母线遇阻阈值，便于实机标定外伸和收回方向的触发点。 */
+    printf("  speed_loop_stall_bus_current_raw=%u\r\n",
+           (unsigned int)config->speed_loop_stall_bus_current_raw);
     printf("  outward_stall_confirm_ms=%u\r\n", (unsigned int)config->outward_stall_confirm_ms);
     printf("  outward_stall_position_um=%u\r\n", (unsigned int)config->outward_stall_position_um);
     for (uint8_t segment = 0U; segment < OD2_M0603_SPEED_PI_SEGMENTS; ++segment) {
@@ -332,6 +335,8 @@ static bool prv_parse_config_param(const char *name, od2_m0603_config_param_t *p
         { "stall_clear_current", OD2_M0603_PARAM_STALL_CLEAR_CURRENT_MA },
         { "stall_clear_hold_ms", OD2_M0603_PARAM_STALL_CLEAR_HOLD_MS },
         { "speed_loop_stall_current", OD2_M0603_PARAM_SPEED_LOOP_STALL_CURRENT_RAW },
+        /* 母线遇阻阈值使用独立英文名称，与 Iq 阈值区分。 */
+        { "bus_stall_current", OD2_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW },
         { "outward_stall_confirm_ms", OD2_M0603_PARAM_OUTWARD_STALL_CONFIRM_MS },
         { "outward_stall_position_um", OD2_M0603_PARAM_OUTWARD_STALL_POSITION_UM },
     };

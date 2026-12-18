@@ -47,6 +47,7 @@ typedef struct drv_m0603b223_telemetry {
     bool     bus_current_valid; /**< 串口母线电流反馈是否新鲜有效。 */
     uint32_t iq_current_sampled_ms; /**< 最近一次 Iq 反馈采样时刻，单位 ms。 */
     uint32_t iq_current_sequence; /**< Iq 采样序号，用于识别新的反馈帧。 */
+    uint32_t bus_current_sequence; /**< 母线电流采样序号，用于识别新的母线反馈帧。 */
     uint32_t velocity_sampled_ms; /**< 最近一次实际速度反馈的时刻，单位 ms。 */
     uint32_t position_sampled_ms; /**< 最近一次实际位置反馈的时刻，单位 ms。 */
 } drv_m0603b223_telemetry_t;
@@ -54,6 +55,7 @@ typedef struct drv_m0603b223_telemetry {
 /** 速度环安全停车原因。 */
 typedef enum drv_m0603b223_speed_loop_stop_reason {
     DRV_M0603B223_SPEED_LOOP_STOP_IQ_CURRENT = 0,
+    DRV_M0603B223_SPEED_LOOP_STOP_BUS_CURRENT,
     DRV_M0603B223_SPEED_LOOP_STOP_PROGRESS,
     DRV_M0603B223_SPEED_LOOP_STOP_OUTWARD_LIMIT,
 } drv_m0603b223_speed_loop_stop_reason_t;
