@@ -24,4 +24,4 @@ BLE 状态固定上报三槽 TOF 距离和错误码，未安装或读取失败�
 
 `keyboard_motion: query` 会立即回执并触发一帧状态。`keyboard_stepper_clear_fault=true` 只在反馈安全且硬件无故障时清除软件故障锁存。
 
-小桌板遇阻灵敏度通过 `keyboard_speed_loop_stall_level` 按 1～3 档设置，一档最灵敏（5120 raw）、二档 6144 raw、三档最钝（6656 raw）；状态同时回读该字段，取值 0 表示当前阈值是现场自定义标定值、不属于任何档位。原始阈值字段 `keyboard_speed_loop_stall_current_raw` 继续保留用于精细标定，同帧同时出现时由 raw 字段优先生效。
+小桌板遇阻灵敏度通过 `keyboard_speed_loop_stall_level` 按 1～4 档设置，一档最灵敏（1000 raw）、二档 1400 raw（默认）、三档 1800 raw、四档最钝（2200 raw）；状态同时回读该字段，取值 0 表示当前阈值是现场自定义标定值、不属于任何档位。原始阈值字段 `keyboard_speed_loop_stall_current_raw` 继续保留用于精细标定（数值为母线电流阈值），同帧同时出现时由 raw 字段优先生效。
