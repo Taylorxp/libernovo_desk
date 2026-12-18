@@ -736,12 +736,26 @@ static bool is_manual_motion(od2_command_type_t type)
            type == OD2_CMD_KEYBOARD_EMERGENCY_STOP;
 }
 
-/* 仅允许取消当前活动档位的同一请求。 */
+/* 取消当前活动档位，并把最近终态档位的延迟取消按幂等成功处理。 */
 static esp_err_t cancel_gear_request(const char *action_id)
 {
-    if (!s_gear_operation.active || action_id == NULL || action_id[0] == '\0' ||
-        strcmp(action_id, s_gear_operation.action_id) != 0) {
+    if (action_id == NULL || action_id[0] == '\0') {
         APP_LOGW(TAG, "Gear cancel ignored request_id=%s", action_id != NULL ? action_id : "");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!s_gear_operation.active) {
+        /* 同一最近终态动作的延迟取消返回成功，避免客户端保留已停止目标。 */
+        if (s_gear_operation.result != OD2_GEAR_ACTION_IDLE &&
+            strcmp(action_id, s_gear_operation.action_id) == 0) {
+            APP_LOGI(TAG, "Gear cancel already satisfied request_id=%s status=%u", action_id,
+                     (unsigned)s_gear_operation.result);
+            return ESP_OK;
+        }
+        APP_LOGW(TAG, "Gear cancel ignored request_id=%s", action_id);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (strcmp(action_id, s_gear_operation.action_id) != 0) {
+        APP_LOGW(TAG, "Gear cancel ignored request_id=%s", action_id);
         return ESP_ERR_INVALID_STATE;
     }
     cancel_gear_sequence();
