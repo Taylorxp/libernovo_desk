@@ -1,10 +1,38 @@
+# 上位机与网页移除防撞增量入口（2026-12-18，已修改待验证）
+
+- 需求：上位机和网页端不再需要“防撞增量”设置与显示；固件 `0x11` 命令本身已不支持，状态帧偏移 39 固定为 0。
+- 修改文件：
+  - `od_studio/src/embedded_studio/ui/panels/controls.py`：`_build_collision()` 删除“防撞增量”输入行及设置按钮。
+  - `od_studio/src/embedded_studio/domain/od2_commands.py`：`TELEMETRY_FIELDS` 删除 `keyboard_collision_margin`，`NUMERIC_COMMANDS` 删除 `KEYBOARD_COLLISION_MARGIN`。
+  - `od_studio/prototypes/desk_html_studio/index.html`、`src/ui/components/tray-controls.js`、`src/domain/commands.js`：删除防撞增量控件、按钮事件、遥测字段和命令范围入口。
+  - `od2_ble_test/index.html`：删除小桌板防撞增量行、遥测“防撞增量”指标、电流读数中的增量和按钮事件监听；保留偏移 39 解码与 `0x11` 兼容常量。
+  - `od_studio/tests/test_od2_commands.py`：遥测字段数量断言 26→25，删除 `keyboard_collision_margin` 字段断言。
+- 保持不变：固件协议帧偏移 39 及 `0x11` 兼容处理、上位机协议偏移 39 解析、CSV 列 `keyboard_collision_margin` 和协议文档中的兼容字段说明，用于兼容旧日志和旧帧。
+- 验证情况：源码已修改，未执行测试和实机验证；待用户运行 `od_studio` 测试并打开桌面端、网页原型与根目录网页确认界面不再出现防撞增量入口。
+
+# 母线电流遇阻阈值四档与上位机/网页同步（2026-12-18，已修改待编译验证）
+
+- 需求：不再上报 Iq 阈值，状态帧与设置命令统一改为母线电流阈值；母线阈值分四档 1000/1400/1800/2200 raw（一档最灵敏、四档最钝，默认二档 1400 raw）；上位机和网页端同步四档与母线阈值显示。
+- 固件修改：
+  - `applications/od2_contracts/include/od2_contracts.h`、`src/od2_contracts.c`：`OD2_KEYBOARD_STALL_LEVEL_MIN/MAX` 改为 1/4，四档阈值 1000/1400/1800/2200 raw；`od2_keyboard_stall_level_raw()`/`_from_raw()` 支持四档；契约快照字段改为 `speed_loop_stall_bus_current_raw`，驱动回调改为 `set_speed_loop_stall_bus_current_raw`。
+  - `drivers/od2_m0603/include/od2_m0603_config.h`、`od2_m0603_config.c`：`speed_loop_stall_bus_current_raw` 默认值改为 1400 raw；配置版本 v12 升 v13，新增 v12 未修改的 1024 raw 旧默认值迁移到 1400 raw；v7～v11 迁移默认值改为 1400 raw。
+  - `drivers/od2_m0603/include/od2_m0603_link.h`、`od2_m0603_link.c`、`drv_m0603b223_motor.c`、`main/od2_m0603_driver_adapter.c`：快照/设置接口改为母线阈值，adapter 按母线阈值反查四档档位；启动日志改为 `stall_bus_raw`。
+  - `applications/od2_keyboard/src/od2_keyboard.c`、`applications/od2_control/src/od2_control_console.c`、`applications/od2_serial_protocol/src/od2_serial_protocol.c`、`applications/od2_ble/src/od2_ble_protocol.c`：`0x10`/`keyboard stall-current` 写入并上报母线阈值，`0x12`/`keyboard stall-level` 支持 1..4 档；状态帧偏移 27 上报母线阈值，偏移 38 上报由母线阈值反查的四档档位（0 自定义）；BLE 字段名保持兼容但数值改为母线阈值。
+  - `od2_ble_test/index.html`：小桌板遇阻档位下拉改为四档，阈值标签改为母线防撞阈值、默认 1400，图表参考线和文案同步改为母线防撞阈值。
+- 上位机与网页修改（`od_studio`）：
+  - 桌面端 `src/embedded_studio/domain/od2_commands.py`、`ui/panels/controls.py`、`ui/panels/trend_area.py`、`ui/panels/firmware_console.py`、`infra/csv_report_template.py`、`domain/od2_protocol.py`：四档档位 1000/1400/1800/2200 raw，文案改为母线防撞档位/母线防撞阈值，默认阈值 1400；电流图 `right_axis_channels` 改为 `(1, 2)` 让母线与阈值共用右轴；固件调试档位范围改为 1..4。
+  - 网页原型 `prototypes/desk_html_studio/index.html`、`src/domain/commands.js`、`src/ui/charts/current-chart.js`、`src/ui/components/trend-area.js`、`src/ui/components/firmware-console.js`、`src/infra/demo-device.js`、`src/infra/csv-report.js`：同步四档、母线防撞阈值文案和默认值 1400。
+  - `od_studio/tests/test_od2_commands.py`、`tests/test_od2_firmware_console.py`、`docs/protocol/od2_binary_protocol_v2.zh.md`、`docs/development/libernovo_desk_debug.zh.md`：同步四档映射、范围与协议说明。
+- 影响范围：状态帧偏移 27 语义从 Iq 阈值改为母线阈值（字段名 `keyboard_collision_limit` 保持不变以兼容 CSV/旧上位机解析）；偏移 38 取值扩展为 1..4；Iq 原始值仍保留在偏移 23 遥测；遇阻判定仍由母线电流、位置进度看门狗和电机 0x08 故障位负责。
+- 验证情况：源码与文档已修改，按项目规则未执行编译、烧录和测试；待用户执行 ESP-IDF 编译、od_studio 测试，并实机验证四档切换、串口 `0x10`/`0x12`、状态帧偏移 27/38、BLE、桌面端/网页端图表和旧配置 v12 迁移。
+
 # M0603 移除 Iq 电流遇阻判据（2026-12-18，已修改待编译验证）
 
 - 需求：遇阻判定不再依赖 Iq 电流，只保留母线电流判据、位置进度看门狗和电机 0x08 故障位。
 - 修改文件与函数：
   - `drivers/od2_m0603/od2_m0603_link.c`：删除 `detect_iq_jump()`、`detect_iq_absolute_stall()`、`iq_stall_sample_ready()`、`reset_iq_jump_tracking()`、`reset_iq_absolute_tracking()`、`reset_iq_stall_tracking()` 及对应 Iq 窗口/计数/速度参考常量；`PROGRESS_STALL_DECEL_MARGIN_MM` 仅由位置进度看门狗使用；`update_outward_stall()` 改为仅接收母线触发与电机故障位；`update_generic_speed_loop_stall()` 改为仅接收母线触发且只检查 `bus_current_valid`；`link_task()` 只调用 `detect_bus_stall()`、`update_outward_stall()`、`update_generic_speed_loop_stall()` 和 `update_speed_loop_progress_stall()`；所有停车/回零/目标入口统一调用 `reset_bus_stall_tracking()`；位置进度日志改为输出母线字段。
   - `drivers/od2_m0603/README.md`、`docs/压力膜/防撞逻辑说明.md`：同步遇阻判据改为母线、位置看门狗、电机故障位三条路径，Iq 仅保留遥测兼容。
-  - 保留未改：Iq 串口解析、快照 Iq 字段、`speed_loop_stall_current_raw` 配置项、`keyboard stall-current`/`stall-level` 命令、状态帧偏移 23/27 及上位机代码，避免协议和上位机兼容性变化。
+  - Iq 串口解析和快照 Iq 原始值继续保留；Iq 阈值不再作为遇阻上报，状态帧偏移 27、`keyboard stall-current`/`stall-level` 命令随后已在四档母线阈值改动中改为母线阈值。
 - 影响范围：M0603 外伸和收回遇阻不再被 Iq 阈值或 Iq 样本有效性影响；外伸母线触发锁存外端，收回母线触发上报 `BLOCKED` 且不锁存外端；回零仍由位置进度看门狗保护。
 - 验证情况：源码与文档已修改，未执行编译和实机测试；待用户编译烧录后验证空载双向、外伸/收回施阻、硬撞击响应时间、低母线堵转由看门狗兜底、回零、旧配置迁移及两个 30 s 资源日志周期。
 
@@ -16,7 +44,7 @@
   - `drivers/od2_m0603/include/drv_m0603b223_motor.h`：遥测增加 `bus_current_sequence`，停车原因枚举增加 `DRV_M0603B223_SPEED_LOOP_STOP_BUS_CURRENT`。
   - `drivers/od2_m0603/include/od2_m0603_link.h`：快照增加 `bus_current_valid`、`bus_current_sequence`。
   - `drivers/od2_m0603/od2_m0603_link.c`：`update_snapshot()` 复制母线有效性和序号；新增 `reset_bus_stall_tracking()`、`detect_bus_stall()`；`detect_bus_stall()` 要求速度环运动、原点有效、母线反馈新鲜、目标与位置差大于 0.5 mm，连续 3 个新鲜母线样本达到阈值即确认，不判断速度；`update_outward_stall()` 外伸母线触发立即停车、上报 `OUTER_BLOCKED` 并锁存外端；`update_generic_speed_loop_stall()` 收回母线触发按 `BLOCKED` 停车且不锁存外端；`link_task()` 接入母线判定，`reset_iq_stall_tracking()` 同步清零母线计数。
-  - `drivers/od2_m0603/include/od2_m0603_config.h`、`od2_m0603_config.c`：新增参数 `OD2_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW` 与字段 `speed_loop_stall_bus_current_raw`，默认 1024 raw、校验范围 1..32767；配置版本 v11 升 v12，新增 v7～v11 旧布局迁移并补默认值 1024 raw。
+  - `drivers/od2_m0603/include/od2_m0603_config.h`、`od2_m0603_config.c`：新增参数 `OD2_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW` 与字段 `speed_loop_stall_bus_current_raw`，校验范围 1..32767；默认值及配置版本随后在四档改动中更新为 1400 raw/v13。
   - `main/od2_m0603_driver_adapter.c`：`prv_print_motor_config()` 输出新阈值，`prv_parse_config_param()` 增加 `bus_stall_current` 名称映射。
   - `drivers/od2_m0603/README.md`、`docs/压力膜/防撞逻辑说明.md`：同步遇阻判据和参数版本说明。
 - 影响范围：仅固件端 M0603 速度环遇阻判定、配置表与调试参数；状态帧协议偏移未改，上位机“防撞阈值”仍显示 Iq 阈值；回零过程不参与母线判据；Iq 突变、Iq 绝对值和位置进度看门狗继续作为兜底。
