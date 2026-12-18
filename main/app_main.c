@@ -63,6 +63,7 @@ void app_main(void)
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_control_start());
     od2_supervisor_record(OD2_COMPONENT_HAND_CONTROLLER, od2_hand_controller_start());
     od2_supervisor_record(OD2_COMPONENT_BLE, od2_ble_start());
+    od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_ble_register_console_commands());
     /* TOF 在 UI、终端和控制链就绪后初始化，失败只关闭自动跟随输入。 */
     od2_supervisor_record(OD2_COMPONENT_TOF, od2_tof_service_start());
     /* 协议默认关闭，只注册 proto 命令；需要时在终端执行 proto on。 */

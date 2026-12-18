@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -35,6 +36,7 @@
 #include "desk_ble_frame.h"
 #include "od2_ble_internal.h"
 #include "od2_ble_ota_internal.h"
+#include "od2_console.h"
 #include "od2_supervisor.h"
 
 void ble_store_config_init(void);
@@ -48,10 +50,12 @@ enum {
     BLE_FRAME_LIMIT = 509U,
     BLE_IDENTITY_LIMIT = 512U,
     BLE_MTU_RETRY_MS = 500U,
+    /* 直连广播请求功率，实际生效值由控制器能力决定，单位 dBm。 */
+    BLE_DIRECT_ADV_TX_POWER_DBM = 12,
 #if CONFIG_APP_ENABLE_BLE_MESH
-    /* 共存时将直连广播间隔限制为 200～250 ms，单位为 0.625 ms。 */
-    BLE_DIRECT_ADV_INTERVAL_MIN = 320U,
-    BLE_DIRECT_ADV_INTERVAL_MAX = 400U,
+    /* 共存时以 60～100 ms 随机间隔增强直连曝光，单位为 0.625 ms。 */
+    BLE_DIRECT_ADV_INTERVAL_MIN = 96U,
+    BLE_DIRECT_ADV_INTERVAL_MAX = 160U,
 #else
     BLE_DIRECT_ADV_INTERVAL_MIN = 0U,
     BLE_DIRECT_ADV_INTERVAL_MAX = 0U,
@@ -349,6 +353,7 @@ static int start_advertising(void)
     int result = 0;
     if (!s_advertising_configured) {
         uint8_t address_type = 0U;
+        int8_t selected_tx_power = 0;
         if (ble_hs_id_infer_auto(0, &address_type) != 0) {
             return BLE_HS_EUNKNOWN;
         }
@@ -359,11 +364,15 @@ static int start_advertising(void)
             .own_addr_type = address_type,
             .primary_phy = BLE_HCI_LE_PHY_1M,
             .secondary_phy = BLE_HCI_LE_PHY_1M,
+            /* 只提升直连广播发射功率，Mesh 仍使用控制器默认功率。 */
+            .tx_power = (int8_t)BLE_DIRECT_ADV_TX_POWER_DBM,
             .itvl_min = BLE_DIRECT_ADV_INTERVAL_MIN,
             .itvl_max = BLE_DIRECT_ADV_INTERVAL_MAX,
         };
-        result = ble_gap_ext_adv_configure(BLE_ADV_INSTANCE, &params, NULL, gap_event, NULL);
+        result = ble_gap_ext_adv_configure(BLE_ADV_INSTANCE, &params, &selected_tx_power, gap_event, NULL);
         if (result == 0) {
+            ESP_LOGI(TAG, "BLE direct advertising power requested=%d selected=%d",
+                     BLE_DIRECT_ADV_TX_POWER_DBM, (int)selected_tx_power);
             result = set_advertising_data(false);
         }
         if (result == 0) {
@@ -961,6 +970,37 @@ void od2_ble_stop(void)
     /* 停止后清除成功提示，重新启动必须由新会话重新完成删除。 */
     s_unpair_success_pending = false;
     ESP_LOGD(TAG, "BLE unpair state stopped phase=%u", (unsigned)od2_ble_unpair_phase(NULL));
+}
+
+/* 同步输出调试命令受理结果，实际退网由 BLE 协议任务异步完成。 */
+static void prv_handle_mesh_command(char *line)
+{
+    char action[8] = { 0 };
+    char extra[2] = { 0 };
+    const int field_count = line != NULL ? sscanf(line, "%*s %7s %1s", action, extra) : 0;
+
+    if (field_count != 1 || strcasecmp(action, "reset") != 0) {
+        puts("usage: mesh reset");
+        return;
+    }
+    const esp_err_t error = od2_ble_request_mesh_reset();
+    if (error == ESP_OK) {
+        puts("mesh reset: accepted; Mesh leave runs asynchronously");
+    } else {
+        printf("mesh reset: rejected (%s)\r\n", esp_err_to_name(error));
+    }
+}
+
+static const od2_console_command_t s_mesh_console_command = {
+    .name = "mesh",
+    .help = "reset BLE Mesh network state only",
+    .handler = prv_handle_mesh_command,
+};
+
+/* 在终端启动前登记 Mesh 命令，保证通用终端只依赖命令表而不依赖 BLE 业务。 */
+esp_err_t od2_ble_register_console_commands(void)
+{
+    return od2_console_register_command(&s_mesh_console_command);
 }
 
 esp_err_t od2_ble_request_mesh_reset(void)

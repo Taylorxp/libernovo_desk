@@ -11,6 +11,12 @@
 
 esp_err_t od2_ble_start(void);
 void od2_ble_stop(void);
+/**
+ * @brief 向 USB 文本终端注册只在当前节点执行的 Mesh 退网命令。
+ * @return 注册成功返回 `ESP_OK`，命令表无容量返回对应错误。
+ * @note 必须在 `od2_console_start()` 前调用。
+ */
+esp_err_t od2_ble_register_console_commands(void);
 /** 异步提交 Mesh 退网请求；清理完成后恢复未配网广播。 */
 esp_err_t od2_ble_request_mesh_reset(void);
 /** 原子消费一次 Mesh 退网完成提示。 */

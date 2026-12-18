@@ -55,9 +55,12 @@ keyboard stall-current <1..32767>
 pressure level <1..3>
 pressure calibrate a
 pressure calibrate b
+mesh reset
 ```
 
 普通小桌板目标虽可输入到 230 mm，物理控制目标最高为 225 mm；用户显式输入 `keyboard 0` 才会执行物理回零。230 mm 只由外伸堵转事件认定为结构极限。
+
+`mesh reset` 只执行当前节点的 BLE Mesh 本地退网，清除 Mesh 网络密钥、AppKey、节点地址和模型绑定，不清直连 BLE 配对及业务 NVS。
 
 每个应用、驱动、平台和协议模块均维护独立 `README.md`，记录职责、接口、资源、线程安全和验证要求。
 
