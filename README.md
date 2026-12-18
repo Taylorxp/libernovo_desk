@@ -16,7 +16,7 @@
 - BLE OTA、NVS 四档参数持久化。
 - USB Serial/JTAG 文本调试终端。
 - GN1650 三数码管和六按键手控器，三数码管按变精度显示桌高（不足 100 cm 显示 0.1 cm）；升+降长按 3 秒切换本地童锁。
-- 压力膜双路防撞：GPIO16/GPIO15 采集、空载基准、越限急停和桌面回升；GPIO16 固定用作压力膜 A 路，M0603 电流采样关闭。
+- 压力膜双路防撞：GPIO16/GPIO15 采集、空载基准、越限急停和桌面回升；GPIO16 固定用作压力膜 A 路，M0603 电机电流全部来自串口反馈解析。
 - 组件初始化失败降级、日志记录和 OS 错误事件上报。
 - 采用 `od2_sys_notify` 固定消息池和组件自有队列，订阅回调在订阅组件任务中执行。
 
@@ -50,6 +50,11 @@ keyboard <0..230>
 keyboard stop
 keyboard follow on
 keyboard follow off
+keyboard stall-level <1..3>
+keyboard stall-current <1..32767>
+pressure level <1..3>
+pressure calibrate a
+pressure calibrate b
 mesh reset
 ```
 

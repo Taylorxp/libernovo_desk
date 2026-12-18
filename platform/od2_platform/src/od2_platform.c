@@ -23,6 +23,9 @@ static bool s_limit_ready;
 static bool s_bridge_ready;
 static bool s_pressure_ready;
 static adc_oneshot_unit_handle_t s_adc_handle;
+/* 记录两路上一次压力膜均值，用于捕获高位跌落的跳变沿。 */
+static int32_t s_last_pressure_raw_a = -1;
+static int32_t s_last_pressure_raw_b = -1;
 
 typedef struct uart_install_config {
     uart_port_t port;
@@ -100,8 +103,10 @@ void od2_platform_tray_bridge_safe(void)
 enum {
     PRESSURE_FILM_ADC_CHANNEL_A = ADC_CHANNEL_5,
     PRESSURE_FILM_ADC_CHANNEL_B = ADC_CHANNEL_4,
-    PRESSURE_FILM_SAMPLE_COUNT = 16U,
+    PRESSURE_FILM_SAMPLE_COUNT = 32U,
+    PRESSURE_FILM_SAMPLE_TRIM_COUNT = 4U, /**< 32 次采样排序后去掉最高和最低各 4 个，剩余 24 个求均值。 */
     PRESSURE_FILM_RAW_MAX = 4095,
+    PRESSURE_FILM_DIP_DIAG_RAW = 4000, /**< 高位跌落下拉诊断阈值，单位 ADC 计数。 */
 };
 
 /* 初始化压力膜双路 ADC；两路共用 ADC2，固定 12 bit、12 dB 衰减。 */
@@ -128,9 +133,12 @@ static bool init_pressure_film_adc(void)
     return true;
 }
 
-/* 读取一路 16 次成功转换的均值；饱和保留 4095，失败返回 false。 */
+/* 读取一路 32 次成功转换，去最高最低各 4 个后取均值；饱和保留 4095，失败返回 false；高位跌落沿输出诊断日志。 */
 static bool prv_read_pressure_channel(adc_channel_t channel, int32_t *raw, bool *saturated)
 {
+    const bool is_channel_a = channel == (adc_channel_t)PRESSURE_FILM_ADC_CHANNEL_A;
+    int32_t *last_raw = is_channel_a ? &s_last_pressure_raw_a : &s_last_pressure_raw_b;
+    int samples[PRESSURE_FILM_SAMPLE_COUNT];
     uint32_t sum_raw = 0U;
     uint8_t successful_samples = 0U;
     bool retried = false;
@@ -147,14 +155,40 @@ static bool prv_read_pressure_channel(adc_channel_t channel, int32_t *raw, bool 
             continue;
         }
         if (sample >= PRESSURE_FILM_RAW_MAX) {
+            *last_raw = PRESSURE_FILM_RAW_MAX;
             *raw = PRESSURE_FILM_RAW_MAX;
             *saturated = true;
             return false;
         }
-        sum_raw += (uint32_t)sample;
+        samples[successful_samples] = sample;
         ++successful_samples;
     }
-    *raw = (int32_t)((sum_raw + PRESSURE_FILM_SAMPLE_COUNT / 2U) / PRESSURE_FILM_SAMPLE_COUNT);
+
+    /* 插入排序后剔除头尾各 4 个极值，降低突发窄脉冲对均值的影响。 */
+    for (size_t i = 1U; i < PRESSURE_FILM_SAMPLE_COUNT; ++i) {
+        const int current = samples[i];
+        size_t j = i;
+        while (j > 0U && samples[j - 1U] > current) {
+            samples[j] = samples[j - 1U];
+            --j;
+        }
+        samples[j] = current;
+    }
+    for (size_t i = PRESSURE_FILM_SAMPLE_TRIM_COUNT;
+         i < PRESSURE_FILM_SAMPLE_COUNT - PRESSURE_FILM_SAMPLE_TRIM_COUNT; ++i) {
+        sum_raw += (uint32_t)samples[i];
+    }
+    const uint32_t retained_count = PRESSURE_FILM_SAMPLE_COUNT - 2U * PRESSURE_FILM_SAMPLE_TRIM_COUNT;
+    const int32_t average_raw = (int32_t)((sum_raw + retained_count / 2U) / retained_count);
+
+    /* 只在从高位跌入下拉时打印一次，用 min/max 与 avg 区分整体电压跌落和局部毛刺。 */
+    if (*last_raw >= PRESSURE_FILM_DIP_DIAG_RAW && average_raw < PRESSURE_FILM_DIP_DIAG_RAW) {
+        APP_LOGW(TAG, "Pressure ADC step down ch=%c avg=%ld min=%d max=%d prev=%ld",
+                 is_channel_a ? 'A' : 'B', (long)average_raw, samples[0],
+                 samples[PRESSURE_FILM_SAMPLE_COUNT - 1U], (long)*last_raw);
+    }
+    *last_raw = average_raw;
+    *raw = average_raw;
     return true;
 }
 
@@ -287,7 +321,7 @@ bool bsp_tray_limit_active_from_isr(void)
 
 bool bsp_tray_m0603b223_init(void)
 {
-    /* GPIO16 固定用于压力膜 A 路，电机启动只要求 UART 和供电桥就绪。 */
+    /* 电机电流全部来自串口反馈，启动只要求 UART 和供电桥就绪，GPIO16 仅归压力膜。 */
     if (!s_tray_uart_ready || !s_bridge_ready) {
         return false;
     }
@@ -350,11 +384,4 @@ bool bsp_tray_m0603b223_read(uint8_t *data, size_t capacity, size_t *size)
     }
     *size = (size_t)received;
     return true;
-}
-
-bool bsp_tray_m0603b223_read_current(bsp_tray_m0603b223_current_t *current)
-{
-    /* GPIO16 已被压力膜 A 路占用，电流采样不可用，禁止把压力膜电压当作电流。 */
-    (void)current;
-    return false;
 }

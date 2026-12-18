@@ -11,18 +11,16 @@
 #include <string.h>
 #include <strings.h>
 
-#include "driver/usb_serial_jtag.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "od2_serial_port.h"
 
 enum {
     CONSOLE_LINE_BYTES = 128U,
     CONSOLE_MAX_COMMANDS = 20U,
-    CONSOLE_RX_BYTES = 256U,
-    CONSOLE_TX_BYTES = 512U,
     CONSOLE_TASK_STACK_BYTES = 4096U,
     CONSOLE_TASK_PRIORITY = 5U,
 };
@@ -36,7 +34,6 @@ static StaticTask_t s_task_control;
 static StackType_t s_task_stack[CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_task;
 static bool s_started;
-static bool s_installed;
 
 /* 输出提示符并立即刷新，便于串口工具稳定显示。 */
 static void print_prompt(void)
@@ -166,7 +163,7 @@ static void console_task(void *context)
     print_help();
     print_prompt();
     while (s_started) {
-        const int received = usb_serial_jtag_read_bytes(&value, 1U, pdMS_TO_TICKS(100U));
+        const int received = od2_serial_port_read_bytes(&value, 1U, pdMS_TO_TICKS(100U));
         if (received <= 0) {
             continue;
         }
@@ -243,25 +240,15 @@ esp_err_t od2_console_start(void)
     if (s_started) {
         return ESP_OK;
     }
-    if (!usb_serial_jtag_is_driver_installed()) {
-        usb_serial_jtag_driver_config_t config = {
-            .tx_buffer_size = CONSOLE_TX_BYTES,
-            .rx_buffer_size = CONSOLE_RX_BYTES,
-        };
-        if (usb_serial_jtag_driver_install(&config) != ESP_OK) {
-            return ESP_FAIL;
-        }
-        s_installed = true;
+    if (od2_serial_port_start() != ESP_OK) {
+        return ESP_FAIL;
     }
     s_started = true;
     s_task = xTaskCreateStatic(console_task, "usb_console", CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t), NULL,
                                CONSOLE_TASK_PRIORITY, s_task_stack, &s_task_control);
     if (s_task == NULL) {
         s_started = false;
-        if (s_installed) {
-            (void)usb_serial_jtag_driver_uninstall();
-            s_installed = false;
-        }
+        od2_serial_port_stop();
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -275,8 +262,5 @@ void od2_console_stop(void)
     s_started = false;
     vTaskDelete(s_task);
     s_task = NULL;
-    if (s_installed) {
-        (void)usb_serial_jtag_driver_uninstall();
-        s_installed = false;
-    }
+    od2_serial_port_stop();
 }

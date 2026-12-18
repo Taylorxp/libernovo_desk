@@ -7,3 +7,5 @@
 `od2_control_snapshot_t` 统一发布档位数组、档位阶段、档位 Action 终态和手控器童锁状态，供 BLE 协议层和串口读取。事件载荷不得超过 128 字节；`od2_command_t` 和 `od2_operation_outcome_t` 使用编译期断言约束。模块间不得自行复制这组类型或修改枚举数值。
 
 本组件不创建任务、不访问硬件，也不许可动态分配。
+
+`src/od2_contracts.c` 只放跨模块共用的纯换算函数：遇阻档位与母线电流遇阻阈值原始值之间的双向映射（`od2_keyboard_stall_level_raw()`、`od2_keyboard_stall_level_from_raw()`）。档位表第一档 1000 raw、第二档 1400 raw、第三档 1800 raw、第四档 2200 raw，一档最灵敏；阈值不在档位表内（现场自定义标定）时反查结果为 0。同文件还提供压力膜防撞档位与触发偏差的双向映射（`od2_pressure_level_delta_raw()`、`od2_pressure_level_from_delta_raw()`）：一档 200、二档 400、三档 800，一档最灵敏，偏差不在档位表内时反查为 0。

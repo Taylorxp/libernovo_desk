@@ -21,6 +21,7 @@
 #include "od2_events.h"
 #include "od2_follow_service.h"
 #include "od2_keyboard.h"
+#include "od2_pressure_guard.h"
 #include "od2_supervisor.h"
 #include "od2_sys_notify_bridge.h"
 #include "sys_notify.h"
@@ -192,12 +193,27 @@ static void handle_keyboard_command(char *line)
         if (!parse_integer(current_text, &current_raw) ||
             current_raw < (long)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW ||
             current_raw > (long)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW) {
-            puts("keyboard stall-current: range must be 1..32767");
+            puts("keyboard stall-current: range must be 1..32767 (bus current raw)");
             return;
         }
         command.type = OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT;
         command.int_value = (int32_t)current_raw;
         print_command_result("keyboard stall-current", publish_console_command(&command));
+        return;
+    }
+    if (operation != NULL && strcasecmp(operation, "stall-level") == 0) {
+        /* 档位命令只是 raw 阈值的语义化封装，范围与协议定义保持一致。 */
+        const char *level_text = next_token(&cursor);
+        long level = 0;
+        if (!parse_integer(level_text, &level) ||
+            level < (long)OD2_KEYBOARD_STALL_LEVEL_MIN ||
+            level > (long)OD2_KEYBOARD_STALL_LEVEL_MAX) {
+            puts("keyboard stall-level: range must be 1..4 (1 most sensitive)");
+            return;
+        }
+        command.type = OD2_CMD_KEYBOARD_STALL_LEVEL;
+        command.int_value = (int32_t)level;
+        print_command_result("keyboard stall-level", publish_console_command(&command));
         return;
     }
     long position = 0;
@@ -209,6 +225,41 @@ static void handle_keyboard_command(char *line)
     command.float_value = (float)position;
     command.bool_value = true;
     print_command_result("keyboard", publish_console_command(&command));
+}
+
+/* pressure 子命令：level <1..3> 设置档位；calibrate a|b 校准对应通道空载基准。 */
+static void handle_pressure_command(char *line)
+{
+    const char *operation = next_token(&line);
+    od2_command_t command = { .source = OD2_SOURCE_USB_CONSOLE };
+
+    if (operation != NULL && strcasecmp(operation, "level") == 0) {
+        const char *level_text = next_token(&line);
+        long level = 0;
+        if (!parse_integer(level_text, &level) ||
+            level < (long)OD2_PRESSURE_LEVEL_MIN ||
+            level > (long)OD2_PRESSURE_LEVEL_MAX) {
+            puts("pressure level: range must be 1..3 (1 most sensitive)");
+            return;
+        }
+        command.type = OD2_CMD_PRESSURE_LEVEL;
+        command.int_value = (int32_t)level;
+        print_command_result("pressure level", publish_console_command(&command));
+        return;
+    }
+    if (operation != NULL && strcasecmp(operation, "calibrate") == 0) {
+        const char *channel_text = next_token(&line);
+        if (channel_text == NULL ||
+            (strcasecmp(channel_text, "a") != 0 && strcasecmp(channel_text, "b") != 0)) {
+            puts("pressure calibrate: channel must be a or b");
+            return;
+        }
+        command.type = strcasecmp(channel_text, "a") == 0 ? OD2_CMD_PRESSURE_CALIBRATE_A
+                                                           : OD2_CMD_PRESSURE_CALIBRATE_B;
+        print_command_result("pressure calibrate", publish_console_command(&command));
+        return;
+    }
+    puts("usage: pressure level <1..3> | pressure calibrate a|b");
 }
 
 
@@ -239,11 +290,19 @@ static void handle_status_command(char *line)
            keyboard.outer_limit_reached, (double)keyboard.position_mm, (double)keyboard.target_mm,
            (double)keyboard.velocity_rpm, keyboard.current_ma, keyboard.speed_loop_active,
            keyboard.current_loop_active, keyboard.fault_code);
-    printf("keyboard_protection: iq_raw=%d iq_valid=%u stall_current_raw=%u "
+    printf("keyboard_protection: iq_raw=%d iq_valid=%u stall_bus_current_raw=%u stall_level=%u "
            "fault_latched=%u mode_failed=%u\r\n",
            keyboard.iq_current_raw, keyboard.iq_current_valid,
-           keyboard.speed_loop_stall_current_raw, keyboard.fault_latched,
-           keyboard.mode_failed);
+           keyboard.speed_loop_stall_bus_current_raw, (unsigned)keyboard.speed_loop_stall_level,
+           keyboard.fault_latched, keyboard.mode_failed);
+    /* 压力膜遥测：原始值、滤波值、基准与档位来源于保护组件快照。 */
+    od2_pressure_guard_snapshot_t pressure = { 0 };
+    od2_pressure_guard_snapshot(&pressure);
+    printf("pressure_protection: raw_a=%d raw_b=%d filtered_a=%d filtered_b=%d base_a=%d base_b=%d "
+           "delta=%u level=%u\r\n",
+           pressure.raw_a, pressure.raw_b, pressure.filtered_a_raw, pressure.filtered_b_raw,
+           pressure.baseline_a_raw, pressure.baseline_b_raw, (unsigned)pressure.delta_raw,
+           (unsigned)od2_pressure_level_from_delta_raw(pressure.delta_raw));
     printf("follow: state=%u enabled=%u delta=%umm cycle=%u\r\n",
            (unsigned)follow.state, follow.follow_enabled,
            (unsigned)follow.follow_height_delta_mm, (unsigned)follow.cycle_active);
@@ -266,7 +325,8 @@ static void handle_status_command(char *line)
 static const od2_console_command_t s_console_commands[] = {
     { "height", "move desk to height in mm", handle_height_command },
     { "desk", "desk stop, retreat or gear run|save", handle_desk_command },
-    { "keyboard", "position, stop, follow, follow-delta", handle_keyboard_command },
+    { "keyboard", "position, stop, follow, follow-delta, stall-current, stall-level", handle_keyboard_command },
+    { "pressure", "level <1..3>, calibrate a|b pressure anti-collision", handle_pressure_command },
     { "status", "show desk, keyboard, follow and resources", handle_status_command },
 };
 

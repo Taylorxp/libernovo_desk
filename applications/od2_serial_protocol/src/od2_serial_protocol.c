@@ -3,14 +3,13 @@
  * @brief 在 USB Serial/JTAG 上收发 D2 二进制帧，并复用 console 的字节读取通道。
  *
  * 帧格式：`AA 55 | LEN | CMD | PAYLOAD | CRC16(小端)`，CRC 覆盖 LEN 到 PAYLOAD。
- * 文本日志与二进制帧共用 stdout，写入使用 stdio 锁串行化。
+ * 文本日志走 stdout，二进制帧走 od2_serial_port 原始字节接口，避免行尾转换改写帧内容。
  */
 #include "od2_serial_protocol.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "app_log.h"
@@ -22,6 +21,8 @@
 #include "od2_desk_service.h"
 #include "od2_events.h"
 #include "od2_keyboard.h"
+#include "od2_pressure_guard.h"
+#include "od2_serial_port.h"
 #include "od2_sys_notify_bridge.h"
 #include "od2_tof_service.h"
 #include "sys_notify.h"
@@ -31,9 +32,13 @@ enum {
     PROTOCOL_TASK_PRIORITY = 3U,
     PROTOCOL_PERIOD_MS = 20U,
     FRAME_MAX_BYTES = 64U,
-    STATE_PAYLOAD_BYTES = 43U,
+    /* 43 字节基础状态 + 15 字节压力膜遥测（43..57），总长 58。 */
+    STATE_PAYLOAD_BYTES = 58U,
     FRAME_HEADER_BYTES = 2U,
     FRAME_CRC_BYTES = 2U,
+    FRAME_PREFIX_BYTES = 2U,
+    FRAME_WRITE_TIMEOUT_MS = 10U,
+    WRITE_ERROR_LOG_INTERVAL_US = 1000000,
 };
 
 #define FRAME_HEAD_0        0xAAU
@@ -46,6 +51,13 @@ enum {
 /* 0x10 设置 Iq 绝对阈值；0x11 为 Iq 突变阈值，本分支未接入，保留编号仅用于回不支持。 */
 #define COMMAND_ID_COLLISION_THRESHOLD 0x10U
 #define COMMAND_ID_COLLISION_DELTA 0x11U
+/* 0x12 用一档/二档/三档语义设置 Iq 绝对阈值，避免上位机记忆原始值。 */
+#define COMMAND_ID_STALL_LEVEL 0x12U
+/* 0x13 用一档/二档/三档语义设置压力膜防撞触发偏差。 */
+#define COMMAND_ID_PRESSURE_LEVEL 0x13U
+/* 0x14/0x15 分别重新采集压力膜 A/B 路空载基准。 */
+#define COMMAND_ID_PRESSURE_CALIBRATE_A 0x14U
+#define COMMAND_ID_PRESSURE_CALIBRATE_B 0x15U
 
 static const char *TAG = "od2_protocol";
 static StaticTask_t s_task_control;
@@ -54,6 +66,9 @@ static volatile TaskHandle_t s_task;
 static volatile bool s_running;
 static uint32_t s_sequence;
 static portMUX_TYPE s_sequence_lock = portMUX_INITIALIZER_UNLOCKED;
+static int64_t s_last_write_error_log_us;
+/* 记录是否已打印过母线电流字段上线日志，避免 50 Hz 周期重复打印。 */
+static bool s_bus_current_logged;
 
 typedef enum receive_state {
     RECEIVE_HEAD_0 = 0,
@@ -104,28 +119,43 @@ static int32_t millimeters_to_micrometers(float millimeters)
     return (int32_t)(millimeters * 1000.0F + (millimeters >= 0.0F ? 0.5F : -0.5F));
 }
 
-/* 发送一帧；payload 最大 58 字节，帧总长不超过 64 字节。 */
+/* 写入失败限频告警，避免主机不读串口时每个周期都打印日志。 */
+static void log_write_failure(esp_err_t error)
+{
+    const int64_t now_us = esp_timer_get_time();
+    if (s_last_write_error_log_us != 0 &&
+        now_us - s_last_write_error_log_us < (int64_t)WRITE_ERROR_LOG_INTERVAL_US) {
+        return;
+    }
+    s_last_write_error_log_us = now_us;
+    APP_LOGW(TAG, "Binary frame write failed: error=%d", (int)error);
+}
+
+/* 发送一帧；帧前补 CRLF 以保持行首同步，整帧通过二进制接口一次写出。 */
 static void send_frame(uint8_t command, const uint8_t *payload, size_t payload_length)
 {
     const size_t length = 1U + payload_length;
     if (length > FRAME_MAX_BYTES - FRAME_HEADER_BYTES - 1U - FRAME_CRC_BYTES) {
         return;
     }
-    uint8_t frame[FRAME_MAX_BYTES];
-    frame[0] = FRAME_HEAD_0;
-    frame[1] = FRAME_HEAD_1;
-    frame[2] = (uint8_t)length;
-    frame[3] = command;
+    uint8_t line[FRAME_MAX_BYTES + FRAME_PREFIX_BYTES];
+    line[0] = '\r';
+    line[1] = '\n';
+    line[FRAME_PREFIX_BYTES] = FRAME_HEAD_0;
+    line[FRAME_PREFIX_BYTES + 1U] = FRAME_HEAD_1;
+    line[FRAME_PREFIX_BYTES + 2U] = (uint8_t)length;
+    line[FRAME_PREFIX_BYTES + 3U] = command;
     if (payload_length > 0U && payload != NULL) {
-        memcpy(&frame[4], payload, payload_length);
+        memcpy(&line[FRAME_PREFIX_BYTES + 4U], payload, payload_length);
     }
-    const uint16_t crc = crc16_ccitt_false(&frame[2], 1U + length);
-    frame[4U + payload_length] = (uint8_t)(crc & 0xFFU);
-    frame[5U + payload_length] = (uint8_t)(crc >> 8);
-    /* 帧前补 CRLF，让接收端在行首识别帧头，避免日志中的 0xAA 被误判。 */
-    (void)fwrite("\r\n", 1U, 2U, stdout);
-    (void)fwrite(frame, 1U, 6U + payload_length, stdout);
-    fflush(stdout);
+    const uint16_t crc = crc16_ccitt_false(&line[FRAME_PREFIX_BYTES + 2U], 1U + length);
+    line[FRAME_PREFIX_BYTES + 4U + payload_length] = (uint8_t)(crc & 0xFFU);
+    line[FRAME_PREFIX_BYTES + 5U + payload_length] = (uint8_t)(crc >> 8);
+    const esp_err_t result = od2_serial_port_write_binary(
+        line, FRAME_PREFIX_BYTES + 6U + payload_length, pdMS_TO_TICKS(FRAME_WRITE_TIMEOUT_MS));
+    if (result != ESP_OK) {
+        log_write_failure(result);
+    }
 }
 
 /* 回复命令已受理。 */
@@ -187,18 +217,37 @@ static void publish_state(void)
     put_u32(payload, 17U, (uint32_t)millimeters_to_micrometers(keyboard.target_mm));
     put_u16(payload, 21U, (uint16_t)(int16_t)(speed_tenths >= 0.0F ? speed_tenths + 0.5F : speed_tenths - 0.5F));
     put_u16(payload, 23U, (uint16_t)(int16_t)keyboard.iq_current_raw);
-    /* 偏移 25 的 Iq 增量来自防撞改动，当前分支没有数据源，固定输出 0。 */
-    put_u16(payload, 25U, 0U);
-    put_u32(payload, 27U, (uint32_t)keyboard.speed_loop_stall_current_raw);
+    /* 偏移 25 复用为母线电流原始值，当前分支原 Iq 增量字段没有数据源。 */
+    put_u16(payload, 25U, (uint16_t)(int16_t)keyboard.bus_current_raw);
+    /* 首次收到非零母线原始值时打印一次，确认状态帧母线字段已上线。 */
+    if (!s_bus_current_logged && keyboard.bus_current_raw != 0) {
+        s_bus_current_logged = true;
+        APP_LOGI(TAG, "State frame bus current online raw=%d", (int)keyboard.bus_current_raw);
+    }
+    /* 偏移 27 上报当前母线电流遇阻阈值，不再上报已停用的 Iq 阈值。 */
+    put_u32(payload, 27U, (uint32_t)keyboard.speed_loop_stall_bus_current_raw);
     /* 偏移 31 的电机温度当前分支没有数据源，固定输出 0。 */
     payload[31] = 0U;
     payload[32] = keyboard.fault_code;
     put_u16(payload, 33U, keyboard_flags);
     put_u16(payload, 35U, (uint16_t)(int16_t)tof_mm);
     payload[37] = tof_flags;
-    payload[38] = 0U;
+    /* 偏移 38 原为保留字节，现上报遇阻档位 0～3；0 表示阈值不在档位表中。 */
+    payload[38] = keyboard.speed_loop_stall_level;
     /* 偏移 39 的 Iq 突变阈值来自防撞改动，当前分支没有数据源，固定输出 0。 */
     put_u32(payload, 39U, 0U);
+    /* 偏移 43..53 上报压力膜遥测：A/B 滤波值、基准、触发偏差与档位。 */
+    od2_pressure_guard_snapshot_t pressure = { 0 };
+    od2_pressure_guard_snapshot(&pressure);
+    put_u16(payload, 43U, (uint16_t)pressure.filtered_a_raw);
+    put_u16(payload, 45U, (uint16_t)pressure.filtered_b_raw);
+    put_u16(payload, 47U, (uint16_t)pressure.baseline_a_raw);
+    put_u16(payload, 49U, (uint16_t)pressure.baseline_b_raw);
+    put_u16(payload, 51U, pressure.delta_raw);
+    payload[53] = od2_pressure_level_from_delta_raw(pressure.delta_raw);
+    /* 偏移 54..57 追加压力膜 A/B 原始 ADC 计数；-1 表示尚未取得或无效。 */
+    put_u16(payload, 54U, (uint16_t)pressure.raw_a);
+    put_u16(payload, 56U, (uint16_t)pressure.raw_b);
     send_frame(FRAME_CMD_STATE, payload, sizeof(payload));
 }
 
@@ -381,6 +430,18 @@ static void handle_command_frame(const uint8_t *body, size_t body_length)
         APP_LOGW(TAG, "Command 0x11 collision delta unsupported on this build");
         send_error(command_id, 1U);
         break;
+    case COMMAND_ID_STALL_LEVEL:
+        handle_int_command(command_id, body, body_length, OD2_CMD_KEYBOARD_STALL_LEVEL);
+        break;
+    case COMMAND_ID_PRESSURE_LEVEL:
+        handle_int_command(command_id, body, body_length, OD2_CMD_PRESSURE_LEVEL);
+        break;
+    case COMMAND_ID_PRESSURE_CALIBRATE_A:
+        handle_empty_command(command_id, OD2_CMD_PRESSURE_CALIBRATE_A);
+        break;
+    case COMMAND_ID_PRESSURE_CALIBRATE_B:
+        handle_empty_command(command_id, OD2_CMD_PRESSURE_CALIBRATE_B);
+        break;
     default:
         send_error(command_id, 1U);
         break;
@@ -497,6 +558,8 @@ esp_err_t od2_serial_protocol_start(void)
     }
     s_receive_state = RECEIVE_HEAD_0;
     s_at_line_start = true;
+    /* 每次重新开启协议时重置母线字段上线日志标志，便于重新确认数据源。 */
+    s_bus_current_logged = false;
     od2_console_set_byte_handler(protocol_byte_handler);
     s_running = true;
     s_task = xTaskCreateStatic(protocol_task, "od2_protocol",
