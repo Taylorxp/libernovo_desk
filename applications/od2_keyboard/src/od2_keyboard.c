@@ -46,9 +46,13 @@ static void refresh_snapshot(uint32_t now_ms)
         return;
     }
     if (next.outer_limit_reached) {
+        /* 外端锁存期间保留驱动真实位置和目标，手动推拉时上位机可持续刷新。 */
+        if (s_state != KEYBOARD_APP_OUTER_LIMIT) {
+            APP_LOGW(TAG, "Keyboard outer limit active: position_mm=%.3f target_mm=%.3f",
+                     (double)next.position_mm, (double)next.target_mm);
+        }
         s_state = KEYBOARD_APP_OUTER_LIMIT;
         next.state = OD2_KEYBOARD_OUTER_LIMIT;
-        next.position_mm = s_driver->structural_max_mm;
         portENTER_CRITICAL(&s_snapshot_lock);
         s_snapshot = next;
         portEXIT_CRITICAL(&s_snapshot_lock);
@@ -86,6 +90,11 @@ static void refresh_snapshot(uint32_t now_ms)
     }
     if (s_state == KEYBOARD_APP_FAULT) {
         s_state = next.origin_valid ? KEYBOARD_APP_READY : KEYBOARD_APP_HOMING;
+    }
+    if (s_state == KEYBOARD_APP_OUTER_LIMIT) {
+        /* 驱动锁存解除后恢复正常状态，避免状态滞留在外端极限。 */
+        s_state = next.moving ? KEYBOARD_APP_MOVING : KEYBOARD_APP_READY;
+        APP_LOGI(TAG, "Keyboard outer limit state cleared: moving=%u", (unsigned int)next.moving);
     }
     if (!next.origin_valid && s_state != KEYBOARD_APP_HOMING && s_state != KEYBOARD_APP_WAIT_READY) {
         s_state = KEYBOARD_APP_HOMING;
@@ -200,9 +209,10 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
                 APP_LOGW(TAG, "Keyboard position rejected: origin not valid");
                 return ESP_ERR_INVALID_STATE;
             }
-            if (s_state == KEYBOARD_APP_OUTER_LIMIT && command->float_value > current.position_mm) {
-                APP_LOGW(TAG, "Keyboard position rejected: outward from structural limit");
-                return ESP_ERR_INVALID_STATE;
+            /* 外端锁存期间的新位置命令允许任意方向，驱动受理后解除锁存重新控制。 */
+            if (s_state == KEYBOARD_APP_OUTER_LIMIT) {
+                APP_LOGI(TAG, "Keyboard position accepted while outer limit active: target_mm=%.3f",
+                         (double)command->float_value);
             }
         }
         {
@@ -235,10 +245,28 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
             command->int_value > (int32_t)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW) {
             return ESP_ERR_INVALID_ARG;
         }
-        return s_driver->ops->set_speed_loop_stall_current_raw != NULL
-                   ? s_driver->ops->set_speed_loop_stall_current_raw(
+        return s_driver->ops->set_speed_loop_stall_bus_current_raw != NULL
+                   ? s_driver->ops->set_speed_loop_stall_bus_current_raw(
                          s_driver->context, (uint16_t)command->int_value)
                    : ESP_ERR_NOT_SUPPORTED;
+    case OD2_CMD_KEYBOARD_STALL_LEVEL:
+        {
+            /* 档位只换算为母线电流遇阻阈值，复用既有 raw 阈值驱动接口与 NVS 持久化。 */
+            if (command->int_value < (int32_t)OD2_KEYBOARD_STALL_LEVEL_MIN ||
+                command->int_value > (int32_t)OD2_KEYBOARD_STALL_LEVEL_MAX) {
+                return ESP_ERR_INVALID_ARG;
+            }
+            const uint8_t level = (uint8_t)command->int_value;
+            const uint16_t level_raw = od2_keyboard_stall_level_raw(level);
+            if (level_raw == 0U || s_driver->ops->set_speed_loop_stall_bus_current_raw == NULL) {
+                return ESP_ERR_NOT_SUPPORTED;
+            }
+            const esp_err_t level_error =
+                s_driver->ops->set_speed_loop_stall_bus_current_raw(s_driver->context, level_raw);
+            APP_LOGI(TAG, "Keyboard stall level applied: level=%u current_raw=%u result=%s",
+                     (unsigned int)level, (unsigned int)level_raw, esp_err_to_name(level_error));
+            return level_error;
+        }
     case OD2_CMD_KEYBOARD_CLEAR_FAULT:
         return od2_keyboard_clear_fault();
     default:

@@ -25,7 +25,6 @@
 #define MODE_FAILED_RETRY_MS         500U
 #define ID_SETTLE_MS                 50U
 #define VERSION_QUERY_MS             5000U
-#define CURRENT_SAMPLE_MS            20U
 #define ONLINE_TIMEOUT_MS            1500U
 #define POSITION_TIMEOUT_MS          300U
 #define CONTROL_RETRY_MS             300U
@@ -67,8 +66,9 @@
 #define SPEED_PI_START_DELAY_MS      1000U
 #define SPEED_PI_CONFIG_RETRY_MS     200U
 #define SPEED_PI_CONFIG_RETRY_MAX    3U
-#define IQ_CURRENT_FEEDBACK_TIMEOUT_MS 100U
-#define BUS_CURRENT_FEEDBACK_TIMEOUT_MS 100U
+/* 次反馈槽交替请求 Iq/位置与母线电流，刷新周期约为原两倍，超时放宽到 250 ms。 */
+#define IQ_CURRENT_FEEDBACK_TIMEOUT_MS 250U
+#define BUS_CURRENT_FEEDBACK_TIMEOUT_MS 250U
 #define SPEED_LOOP_TELEMETRY_KEEPALIVE_MS 50U
 #define MOTOR_CURRENT_LOG_INTERVAL_MS 1000U
 #define MOTOR_CURRENT_RAW_FULL_SCALE 32767.0
@@ -113,13 +113,13 @@ typedef struct motor_comm {
     uint32_t         last_mode_query_ms;
     uint32_t         last_version_query_ms;
     uint32_t         last_zero_control_ms;
-    uint32_t         last_current_sample_ms;
-    uint32_t         last_current_log_ms;
     uint32_t         last_iq_current_ms;
     uint32_t         last_bus_current_ms;
     uint32_t         last_speed_telemetry_ms;
     uint32_t         last_motor_current_log_ms;
     uint32_t         iq_current_sequence;
+    /* 母线反馈序号每次收到新帧递增，供遇阻判据识别新鲜样本。 */
+    uint32_t         bus_current_sequence;
     uint32_t         id_done_ms;
     uint32_t         last_control_feedback_ms; /**< 最近一次控制反馈时刻，用于限位停稳确认。 */
     uint8_t          last_feedback_1_type;
@@ -229,6 +229,7 @@ typedef struct motor_position {
     bool     has_last_position; /**< 是否存在可连续解卷的上一帧位置。 */
     bool     raw_valid;         /**< 是否已取得原始位置反馈。 */
     bool     origin_valid;      /**< 是否已由机械限位建立逻辑零点。 */
+    bool     limit_zero_latched; /**< 本次限位触发是否已完成立即清零，释放后重新武装。 */
 } motor_position_t;
 
 typedef struct motor_state {
@@ -343,13 +344,23 @@ static bool enqueue_speed_pi_config(const m0603b223_speed_pi_config_t *request)
     return m0603b223_proto_build_speed_pi_config(request, frame) && enqueue_frame(frame);
 }
 
+/* 控制帧只有两个反馈槽：速度槽固定，次槽在 Iq/位置与串口母线电流之间交替请求。 */
+static uint8_t next_control_secondary_feedback_type(void)
+{
+    if (motor_.control.desired_mode == MOTOR_LOOP_MODE_CURRENT) {
+        return motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_POSITION
+                   ? M0603B223_PROTO_FEEDBACK_BUS_CURRENT
+                   : M0603B223_PROTO_FEEDBACK_POSITION;
+    }
+    return motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_IQ_CURRENT
+               ? M0603B223_PROTO_FEEDBACK_BUS_CURRENT
+               : M0603B223_PROTO_FEEDBACK_IQ_CURRENT;
+}
+
 /** @brief 更新待发送控制给定并合并同周期旧给定。 */
 static bool enqueue_control(int16_t setpoint, bool brake)
 {
-    const uint8_t secondary_type =
-        motor_.control.desired_mode == MOTOR_LOOP_MODE_CURRENT
-            ? M0603B223_PROTO_FEEDBACK_POSITION
-            : M0603B223_PROTO_FEEDBACK_IQ_CURRENT;
+    const uint8_t secondary_type = next_control_secondary_feedback_type();
     const m0603b223_control_request_t request = {
         .motor_id = MOTOR_ID,
         .setpoint = setpoint,
@@ -459,6 +470,8 @@ static const char *speed_loop_stop_reason_text(drv_m0603b223_speed_loop_stop_rea
     switch (reason) {
     case DRV_M0603B223_SPEED_LOOP_STOP_IQ_CURRENT:
         return "speed loop Iq stall";
+    case DRV_M0603B223_SPEED_LOOP_STOP_BUS_CURRENT:
+        return "speed loop bus current stall";
     case DRV_M0603B223_SPEED_LOOP_STOP_PROGRESS:
         return "speed loop progress stall";
     case DRV_M0603B223_SPEED_LOOP_STOP_OUTWARD_LIMIT:
@@ -720,12 +733,19 @@ static bool is_stall_only_fault(uint8_t fault_code)
     return (fault_code & M0603_STALL_FAULT_CODE) != 0U && non_stall_bits == 0U;
 }
 
-/** @brief 判断供电电流是否有效且低于堵转恢复阈值。 */
+/** @brief 判断串口母线电流是否有效且低于堵转恢复阈值。 */
 static bool is_bus_current_low(void)
 {
-    /* 电流采样已由压力膜占用，本判据恒为 false，堵转恢复需显式清故障。 */
+    /* 母线电流全部来自串口解析，仅新鲜有效样本参与低电流堵转恢复判定。 */
     return motor_.telemetry.bus_current_valid &&
            motor_.telemetry.bus_current_ma < motor_.config.stall_clear_current_ma;
+}
+
+/* 判断串口母线电流反馈是否仍在有效期内。 */
+static bool bus_current_feedback_fresh(uint32_t now_ms)
+{
+    return motor_.comm.last_bus_current_ms != 0U &&
+           now_ms - motor_.comm.last_bus_current_ms < BUS_CURRENT_FEEDBACK_TIMEOUT_MS;
 }
 
 /** @brief 判断低电流恢复期间是否应忽略旧堵转状态。 */
@@ -801,6 +821,37 @@ static bool prv_limit_confirmed(uint32_t now_ms)
     return !motor_.homing.limit_read_failed && motor_.homing.limit_candidate_active &&
            motor_.homing.limit_stable_active &&
            elapsed(now_ms, motor_.homing.limit_candidate_since_ms + HOMING_LIMIT_DEBOUNCE_MS);
+}
+
+/* 限位去抖确认后立即将当前位置重新锚定为机械零点，每次触发只清零一次。 */
+static void prv_zero_position_at_limit(uint32_t now_ms)
+{
+    if (!prv_limit_confirmed(now_ms)) {
+        /* 只有限位真实释放后才解除锁存，避免持续触发或向外脱离过程中重复清零。 */
+        if (!motor_.homing.limit_read_failed && !motor_.homing.limit_candidate_active &&
+            !motor_.homing.limit_stable_active) {
+            motor_.position.limit_zero_latched = false;
+        }
+        return;
+    }
+    if (motor_.position.limit_zero_latched) {
+        return;
+    }
+    if (!motor_.position.origin_valid) {
+        /* 原点尚未建立时由回零停稳确认流程建立零点，这里只锁存本次触发。 */
+        motor_.position.limit_zero_latched = true;
+        return;
+    }
+    if (!motor_.position.raw_valid ||
+        now_ms - motor_.comm.last_position_ms >= POSITION_TIMEOUT_MS) {
+        return;
+    }
+    const int32_t previous_position_um = motor_.telemetry.position_um;
+    motor_.position.origin_ticks = motor_.position.raw_ticks;
+    motor_.telemetry.position_um = 0;
+    motor_.position.limit_zero_latched = true;
+    APP_LOGI(TAG, "Position zeroed at GPIO41 limit: raw_ticks=%lld previous_position_um=%ld",
+             (long long)motor_.position.raw_ticks, (long)previous_position_um);
 }
 
 /* 回零失败后只发送失能动作，未确认失能时按固定间隔重试。 */
@@ -1131,28 +1182,7 @@ static void process_homing(uint32_t now_ms)
     }
 }
 
-/** @brief 按固定周期采样供电桥电流并更新遥测有效性。 */
-static void sample_bus_current(uint32_t now_ms)
-{
-    if (!elapsed(now_ms, motor_.comm.last_current_sample_ms + CURRENT_SAMPLE_MS)) {
-        return;
-    }
-    motor_.comm.last_current_sample_ms   = now_ms;
-    bsp_tray_m0603b223_current_t current = { 0 };
-    motor_.telemetry.bus_current_valid   = bsp_tray_m0603b223_read_current(&current);
-    if (motor_.telemetry.bus_current_valid) {
-        motor_.telemetry.bus_current_ma = current.current_ma;
-    }
-    if (elapsed(now_ms, motor_.comm.last_current_log_ms + 1000U)) {
-        motor_.comm.last_current_log_ms = now_ms;
-        if (!motor_.telemetry.bus_current_valid) {
-            /* GPIO16 固定用于压力膜 A 路，电流遥测关闭，避免每秒重复告警。 */
-            APP_LOGD(TAG, "Bus current unavailable: pressure film owns GPIO16");
-        }
-    }
-}
-
-/** @brief 在堵转后供电电流持续低于阈值时清除软件锁存。 */
+/** @brief 在堵转后母线电流持续低于阈值时清除软件锁存。 */
 static void update_stall_clear_state(uint32_t now_ms)
 {
     if (!is_bus_current_low()) {
@@ -1401,11 +1431,32 @@ static void update_iq_current_sample(int16_t current_raw, uint32_t now_ms)
     ++motor_.comm.iq_current_sequence;
 }
 
-/* 记录新的母线总电流样本和采样时刻。 */
+/* 把有符号原始电流换算为四舍五入后的无符号绝对值 mA。 */
+static uint16_t current_raw_to_absolute_ma(int16_t current_raw)
+{
+    double ma = current_raw_to_ma(current_raw);
+    if (ma < 0.0) {
+        ma = -ma;
+    }
+    ma += 0.5;
+    return ma > (double)UINT16_MAX ? UINT16_MAX : (uint16_t)ma;
+}
+
+/* 记录新的串口母线电流样本、换算 mA 并刷新采样时刻。 */
 static void update_bus_current_sample(int16_t current_raw, uint32_t now_ms)
 {
-    motor_.telemetry.bus_current_raw = current_raw;
-    motor_.comm.last_bus_current_ms  = now_ms;
+    const bool first_sample = motor_.comm.last_bus_current_ms == 0U;
+    motor_.telemetry.bus_current_raw   = current_raw;
+    motor_.telemetry.bus_current_ma    = current_raw_to_absolute_ma(current_raw);
+    motor_.telemetry.bus_current_valid = true;
+    motor_.comm.last_bus_current_ms    = now_ms;
+    /* 序号用于母线遇阻判据按新鲜样本连续确认，避免重复计数同一帧。 */
+    ++motor_.comm.bus_current_sequence;
+    if (first_sample) {
+        /* 首次收到串口母线电流时打印一次，确认协议反馈类型已生效。 */
+        APP_LOGI(TAG, "Motor bus current feedback online: raw=%d ma=%u", current_raw,
+                 (unsigned int)motor_.telemetry.bus_current_ma);
+    }
 }
 
 /* 任一电流反馈新鲜时，每 1 s 独立打印可用样本。 */
@@ -1414,9 +1465,7 @@ static void log_motor_current_feedback(uint32_t now_ms)
     const bool iq_fresh =
         motor_.comm.last_iq_current_ms != 0U &&
         now_ms - motor_.comm.last_iq_current_ms < IQ_CURRENT_FEEDBACK_TIMEOUT_MS;
-    const bool bus_fresh =
-        motor_.comm.last_bus_current_ms != 0U &&
-        now_ms - motor_.comm.last_bus_current_ms < BUS_CURRENT_FEEDBACK_TIMEOUT_MS;
+    const bool bus_fresh = bus_current_feedback_fresh(now_ms);
     if ((!iq_fresh && !bus_fresh) ||
         !elapsed(now_ms, motor_.comm.last_motor_current_log_ms + MOTOR_CURRENT_LOG_INTERVAL_MS)) {
         return;
@@ -1999,9 +2048,9 @@ bool drv_m0603b223_motor_init(void)
     if (config_error != ESP_OK) {
         APP_LOGW(TAG, "Motor config not loaded, using defaults: %s", esp_err_to_name(config_error));
     }
-    /* 打印生效的 Iq 遇阻阈值，便于核对 NVS 迁移和实机标定结果。 */
-    APP_LOGI(TAG, "Motor config ready: stall_raw=%u acceleration_ms_per_rpm=%u",
-             (unsigned int)motor_.config.speed_loop_stall_current_raw,
+    /* 打印生效的母线电流遇阻阈值，便于核对 NVS 迁移和实机标定结果。 */
+    APP_LOGI(TAG, "Motor config ready: stall_bus_raw=%u acceleration_ms_per_rpm=%u",
+             (unsigned int)motor_.config.speed_loop_stall_bus_current_raw,
              (unsigned int)motor_.config.acceleration_ms_per_rpm);
     motor_.initialized                 = true;
     motor_.control.desired_mode        = MOTOR_LOOP_MODE_SPEED;
@@ -2016,8 +2065,6 @@ bool drv_m0603b223_motor_init(void)
     motor_.comm.last_position_query_ms = now_ms - POSITION_QUERY_MS;
     motor_.comm.last_mode_query_ms     = now_ms - MODE_QUERY_MS;
     motor_.comm.last_version_query_ms  = now_ms - VERSION_QUERY_MS;
-    motor_.comm.last_current_sample_ms = now_ms - CURRENT_SAMPLE_MS;
-    motor_.comm.last_current_log_ms    = now_ms - 1000U;
     motor_.comm.last_motor_current_log_ms = now_ms - MOTOR_CURRENT_LOG_INTERVAL_MS;
     if (!id_setup_started_this_boot_ && !start_id_setup()) {
         bsp_tray_m0603b223_deinit();
@@ -2052,7 +2099,10 @@ void drv_m0603b223_motor_poll(void)
     (void)receive_bytes(now_ms);
     log_motor_current_feedback(now_ms);
     sample_limit(now_ms);
-    sample_bus_current(now_ms);
+    /* 手动推拉或自动内收触发 GPIO41 限位后，立即把当前位置清零并重新锚定原点。 */
+    prv_zero_position_at_limit(now_ms);
+    /* 母线电流有效性跟随串口反馈新鲜度，不再读取 GPIO16 ADC。 */
+    motor_.telemetry.bus_current_valid = bus_current_feedback_fresh(now_ms);
     update_stall_clear_state(now_ms);
     if (motor_.telemetry.online && now_ms - motor_.comm.last_response_ms >= ONLINE_TIMEOUT_MS) {
         if (motor_.motion.moving)
@@ -2084,6 +2134,10 @@ void drv_m0603b223_motor_poll(void)
         if (elapsed(now_ms, motor_.comm.last_mode_query_ms + mode_query_ms) &&
             enqueue_query(M0603B223_PROTO_CMD_QUERY_MODE)) {
             motor_.comm.last_mode_query_ms = now_ms;
+            /* 诊断日志：仅记录模式就绪后的 1 Hz 查询时刻，用于对齐压力膜周期下拉。 */
+            if (motor_.telemetry.mode_ready) {
+                APP_LOGI(TAG, "Motor mode query sent t=%lu", (unsigned long)now_ms);
+            }
         }
         if (elapsed(now_ms, motor_.comm.last_position_query_ms + POSITION_QUERY_MS) &&
             enqueue_query(M0603B223_PROTO_CMD_FEEDBACK)) {
@@ -2489,8 +2543,12 @@ bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *telemetry)
     telemetry->iq_current_valid =
         motor_.comm.last_iq_current_ms != 0U &&
         now_ms - motor_.comm.last_iq_current_ms < IQ_CURRENT_FEEDBACK_TIMEOUT_MS;
+    /* 快照有效性按真实串口反馈时刻计算，避免把过期母线电流当作有效值。 */
+    telemetry->bus_current_valid = bus_current_feedback_fresh(now_ms);
     telemetry->iq_current_sampled_ms = motor_.comm.last_iq_current_ms;
     telemetry->iq_current_sequence   = motor_.comm.iq_current_sequence;
+    /* 透传母线采样序号，使上层可按新帧确认母线遇阻样本。 */
+    telemetry->bus_current_sequence  = motor_.comm.bus_current_sequence;
     /* 使用真实位置反馈时刻，不能以读取遥测的时间伪造新鲜度。 */
     telemetry->position_sampled_ms = motor_.comm.last_position_ms;
     return true;

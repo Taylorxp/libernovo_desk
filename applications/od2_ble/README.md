@@ -29,3 +29,5 @@ BLE 状态固定上报三槽 TOF 距离和错误码，未安装或读取失败�
 多来源配置命令受理后，BLE 立即订阅 `OD2_EVENT_STATE_CHANGED` 并发送一帧全量状态；原有 500 ms 周期状态继续作为断线或丢包兜底。状态同时上报 `keyboard_speed_loop_active`、`keyboard_current_loop_active`、`keyboard_fault_latched` 和 `keyboard_control_mode_failed`，用于区分速度环、电流环、软件故障锁存与模式握手失败。
 
 `keyboard_motion: query` 会立即回执并触发一帧状态。`keyboard_stepper_clear_fault=true` 只在反馈安全且硬件无故障时清除软件故障锁存。
+
+小桌板遇阻灵敏度通过 `keyboard_speed_loop_stall_level` 按 1～4 档设置，一档最灵敏（1000 raw）、二档 1400 raw（默认）、三档 1800 raw、四档最钝（2200 raw）；状态同时回读该字段，取值 0 表示当前阈值是现场自定义标定值、不属于任何档位。原始阈值字段 `keyboard_speed_loop_stall_current_raw` 继续保留用于精细标定（数值为母线电流阈值），同帧同时出现时由 raw 字段优先生效。

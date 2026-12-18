@@ -16,15 +16,58 @@
 #define OD2_KEYBOARD_DEFAULT_SPEED_RPM 40U
 #define OD2_KEYBOARD_MAX_SPEED_RPM 210U
 #define OD2_KEYBOARD_MAX_ACCELERATION_MS_PER_RPM 255U
-#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_DEFAULT_RAW 8192U /**< 速度环 Iq 遇阻实验初值，对应约 1 A。 */
-#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW 1U /**< 速度环 Iq 遇阻最小阈值。 */
-#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW 32767U /**< 速度环 Iq 遇阻最大阈值。 */
+#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_DEFAULT_RAW 1400U /**< 速度环母线电流遇阻默认阈值，对应二档。 */
+#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW 1U /**< 速度环母线电流遇阻最小阈值。 */
+#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW 32767U /**< 速度环母线电流遇阻最大阈值。 */
+#define OD2_KEYBOARD_STALL_LEVEL_MIN 1U /**< 遇阻档位下限，一档最灵敏。 */
+#define OD2_KEYBOARD_STALL_LEVEL_MAX 4U /**< 遇阻档位上限，四档最钝。 */
+#define OD2_KEYBOARD_STALL_LEVEL_1_RAW 1000U /**< 一档母线电流遇阻阈值原始值，最灵敏。 */
+#define OD2_KEYBOARD_STALL_LEVEL_2_RAW 1400U /**< 二档母线电流遇阻阈值原始值，与驱动默认值一致。 */
+#define OD2_KEYBOARD_STALL_LEVEL_3_RAW 1800U /**< 三档母线电流遇阻阈值原始值。 */
+#define OD2_KEYBOARD_STALL_LEVEL_4_RAW 2200U /**< 四档母线电流遇阻阈值原始值，最钝。 */
+
+#define OD2_PRESSURE_LEVEL_MIN 1U /**< 压力膜防撞档位下限，一档最灵敏。 */
+#define OD2_PRESSURE_LEVEL_MAX 3U /**< 压力膜防撞档位上限，三档最钝。 */
+#define OD2_PRESSURE_DELTA_MIN_RAW 1U    /**< 压力膜触发偏差下限，单位 ADC 计数。 */
+#define OD2_PRESSURE_DELTA_MAX_RAW 2000U /**< 压力膜触发偏差上限，单位 ADC 计数，沿用参考工程设计范围。 */
+#define OD2_PRESSURE_LEVEL_1_DELTA_RAW 200U /**< 一档触发偏差，最灵敏；暂定值需实机标定。 */
+#define OD2_PRESSURE_LEVEL_2_DELTA_RAW 400U /**< 二档触发偏差，出厂默认，与参考工程一致。 */
+#define OD2_PRESSURE_LEVEL_3_DELTA_RAW 800U /**< 三档触发偏差，最钝；暂定值需实机标定。 */
+
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM 15U
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM 50U
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM 30U
 #define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM 10U
 #define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM 800U
 #define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_DEFAULT_MM 20U
+
+/**
+ * @brief 把遇阻档位换算为母线电流遇阻阈值原始值。
+ * @param[in] level 档位，有效范围 OD2_KEYBOARD_STALL_LEVEL_MIN～OD2_KEYBOARD_STALL_LEVEL_MAX。
+ * @return 对应档位的阈值原始值；档位越界时返回 0，调用方必须按非法参数处理。
+ */
+uint16_t od2_keyboard_stall_level_raw(uint8_t level);
+
+/**
+ * @brief 由母线电流遇阻阈值原始值反查遇阻档位，供状态上报使用。
+ * @param[in] current_raw 当前阈值原始值。
+ * @return 匹配的档位；阈值不在档位表中（现场自定义标定值）时返回 0。
+ */
+uint8_t od2_keyboard_stall_level_from_raw(uint16_t current_raw);
+
+/**
+ * @brief 把压力膜防撞档位换算为触发偏差原始值。
+ * @param[in] level 档位，有效范围 OD2_PRESSURE_LEVEL_MIN～OD2_PRESSURE_LEVEL_MAX。
+ * @return 对应档位的触发偏差；档位越界时返回 0，调用方必须按非法参数处理。
+ */
+uint16_t od2_pressure_level_delta_raw(uint8_t level);
+
+/**
+ * @brief 由压力膜触发偏差原始值反查防撞档位，供状态上报使用。
+ * @param[in] delta_raw 当前触发偏差原始值。
+ * @return 匹配的档位；偏差不在档位表中（现场自定义标定值）时返回 0。
+ */
+uint8_t od2_pressure_level_from_delta_raw(uint16_t delta_raw);
 
 /** 事件归属组件。 */
 typedef enum od2_component {
@@ -89,6 +132,10 @@ typedef enum od2_command_type {
     OD2_CMD_FOLLOW_HEIGHT_DELTA,
     OD2_CMD_STATE_QUERY,
     OD2_CMD_MESH_RESET,
+    OD2_CMD_KEYBOARD_STALL_LEVEL, /**< 按 1～4 档选择母线电流遇阻阈值，int_value 为档位；追加在末尾以免位移既有数值。 */
+    OD2_CMD_PRESSURE_LEVEL, /**< 按 1～3 档选择压力膜防撞触发偏差，int_value 为档位；追加在末尾以免位移既有数值。 */
+    OD2_CMD_PRESSURE_CALIBRATE_A, /**< 重新采集压力膜 A 路空载基准（无参数）；追加在末尾以免位移既有数值。 */
+    OD2_CMD_PRESSURE_CALIBRATE_B, /**< 重新采集压力膜 B 路空载基准（无参数）；追加在末尾以免位移既有数值。 */
 } od2_command_type_t;
 
 /** 统一命令对象，尺寸固定以便跨队列和系统通知传递。 */
@@ -128,6 +175,7 @@ typedef struct od2_desk_snapshot {
     bool online;
     bool moving;
     bool moving_down; /**< 最近受理的桌面运动方向为下降；用于压力膜防撞判定。 */
+    bool moving_up;   /**< 最近受理的桌面运动方向为上升；用于压力膜上顶防撞判定。 */
     bool height_valid;
     bool target_valid; /**< target_mm 是否已由显式定高命令建立。 */
     bool error_valid;
@@ -230,8 +278,10 @@ typedef struct od2_keyboard_snapshot {
     float velocity_rpm;
     uint16_t current_ma;
     int16_t iq_current_raw; /**< 电机反馈 Iq 电流原始值，不转换为 mA。 */
+    int16_t bus_current_raw; /**< 电机反馈母线电流原始值，供 D2 状态帧偏移 25 复用上报，不转换为 mA。 */
     bool iq_current_valid; /**< Iq 反馈是否新鲜有效。 */
-    uint16_t speed_loop_stall_current_raw; /**< 当前速度环 Iq 遇阻阈值。 */
+    uint16_t speed_loop_stall_bus_current_raw; /**< 当前速度环母线电流遇阻阈值。 */
+    uint8_t speed_loop_stall_level; /**< 由母线阈值反查的遇阻档位 1..4，0 表示现场自定义阈值。 */
     uint32_t iq_current_sampled_ms; /**< Iq 反馈采样时刻，单位 ms。 */
     uint32_t iq_current_sequence; /**< Iq 反馈序号，用于识别新样本。 */
     uint8_t acceleration_ms_per_rpm;
@@ -253,7 +303,7 @@ typedef struct od2_keyboard_driver_ops {
     esp_err_t (*set_motion)(void *context, const od2_keyboard_motion_request_t *request);
     esp_err_t (*set_speed_rpm)(void *context, uint16_t speed_rpm);
     esp_err_t (*set_acceleration_ms_per_rpm)(void *context, uint8_t acceleration_ms_per_rpm);
-    esp_err_t (*set_speed_loop_stall_current_raw)(void *context, uint16_t current_raw);
+    esp_err_t (*set_speed_loop_stall_bus_current_raw)(void *context, uint16_t current_raw);
     esp_err_t (*home)(void *context);
     esp_err_t (*stop_motion)(void *context);
     esp_err_t (*emergency_stop)(void *context);

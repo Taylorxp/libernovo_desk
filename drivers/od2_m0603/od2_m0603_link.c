@@ -22,20 +22,18 @@ enum {
 };
 
 enum {
-    /* Iq 突变窗口样本数约等于 30 ms 控制反馈；连续命中两次才确认撞停。 */
-    IQ_JUMP_WINDOW_SAMPLES = 3U,
-    IQ_JUMP_CONFIRM_HITS = 2U,
-    /* 慢速顶住时电流爬升，连续 3 个新鲜样本超阈值后才做速度确认。 */
-    IQ_STALL_CONFIRM_SAMPLES = 3U,
-    /* 绝对电流判据要求速度确实被拖低：下降至少 8 rpm，或已低于 5 rpm。 */
-    IQ_STALL_SPEED_DROP_RPM = 8,
-    IQ_STALL_SPEED_NEAR_ZERO_RPM = 5,
-    /* 普通定位最后 20 mm 会正常减速，该区间不按绝对电流判停。 */
-    IQ_STALL_DECEL_MARGIN_MM = 20,
+    /* 母线遇阻只看电流本身，连续 3 个新鲜母线样本超阈值即确认。 */
+    BUS_STALL_CONFIRM_SAMPLES = 3U,
+    /* 普通定位最后 20 mm 进入减速区，仍需确认位置是否真的停滞。 */
+    PROGRESS_STALL_DECEL_MARGIN_MM = 20,
     PROGRESS_STALL_CONFIRM_MS = 120U,
     PROGRESS_STALL_START_GRACE_MS = 200U,
+    /* 普通定位近目标仍要触发看门狗，缩短确认时间避免持续外顶。 */
+    NEAR_TARGET_PROGRESS_STALL_CONFIRM_MS = 300U,
     FOLLOW_PROGRESS_STALL_CONFIRM_MS = 700U,
     PROGRESS_MOTION_MIN_TICKS = 16,
+    /* 外端锁存期间位置上报日志限频间隔，避免手动推拉时刷屏。 */
+    OUTER_LIMIT_REPORT_LOG_INTERVAL_MS = 1000U,
 };
 
 typedef enum link_command_type {
@@ -82,17 +80,9 @@ static uint32_t s_motion_deceleration_um;
 static float s_stall_reference_mm;
 static uint32_t s_stall_started_ms;
 static bool s_stall_tracking;
-/* Iq 突变窗口保存最近几个新鲜样本；用窗口跳变量识别撞击瞬间，而不是绝对电流。 */
-static int16_t s_iq_jump_window_raw[IQ_JUMP_WINDOW_SAMPLES];
-static uint8_t s_iq_jump_window_index;
-static uint8_t s_iq_jump_window_count;
-static uint8_t s_iq_jump_hit_count;
-static uint32_t s_iq_jump_sequence;
-/* 绝对电流判据的连续样本计数；慢速顶住时电流是爬升而不是突变。 */
-static uint8_t s_iq_stall_sample_count;
-static uint32_t s_iq_stall_sequence;
-/* 连续超阈值窗口起点的速度，用于区分负载变大和真正被拖停。 */
-static float s_iq_stall_speed_reference_rpm;
+/* 母线遇阻判据按新鲜母线样本计数，不依赖速度变化。 */
+static uint8_t s_bus_stall_sample_count;
+static uint32_t s_bus_stall_sequence;
 static bool s_progress_tracking;
 static bool s_progress_seen_motion;
 static bool s_progress_raw_tracking;
@@ -101,8 +91,12 @@ static float s_progress_reference_mm;
 static int64_t s_progress_reference_ticks;
 static uint32_t s_progress_since_ms;
 static bool s_config_save_pending;
+/* 记录外端锁存期间实时位置上报日志的上次时刻。 */
+static uint32_t s_outer_limit_report_log_ms;
 
 static const float s_progress_motion_threshold_mm = 0.05F;
+/* 近目标位置推进需达到 0.5 mm 才重置停滞计时，防止微小爬行无限续命。 */
+static const float s_near_target_progress_threshold_mm = 0.5F;
 
 /* 按电机反馈的 4 A / 32767 满量程把原始电流转换为 mA。 */
 static double raw_current_to_ma(int16_t current_raw)
@@ -130,6 +124,8 @@ static void update_snapshot(void)
         .homing_failed = telemetry.homing_failed,
         .outer_limit_reached = false,
         .iq_current_valid = telemetry.iq_current_valid,
+        /* 母线有效性和序号透传到快照，供双向母线遇阻判据使用。 */
+        .bus_current_valid = telemetry.bus_current_valid,
         .speed_loop_active = telemetry.speed_loop_active,
         .current_loop_active = telemetry.current_loop_active,
         .homing_active = telemetry.homing_active,
@@ -141,9 +137,10 @@ static void update_snapshot(void)
         .current_ma = telemetry.bus_current_ma,
         .iq_current_raw = telemetry.iq_current_raw,
         .bus_current_raw = telemetry.bus_current_raw,
-        .speed_loop_stall_current_raw = config.speed_loop_stall_current_raw,
+        .speed_loop_stall_bus_current_raw = config.speed_loop_stall_bus_current_raw,
         .iq_current_sampled_ms = telemetry.iq_current_sampled_ms,
         .iq_current_sequence = telemetry.iq_current_sequence,
+        .bus_current_sequence = telemetry.bus_current_sequence,
         .acceleration_ms_per_rpm = config.acceleration_ms_per_rpm,
         .fault_code = telemetry.fault_code,
         .homing_phase = telemetry.origin_valid ? 2U : 1U,
@@ -156,15 +153,25 @@ static void update_snapshot(void)
     snapshot.velocity_sampled_ms = telemetry.velocity_sampled_ms;
     snapshot.motion_cycle_id = s_snapshot.motion_cycle_id;
     snapshot.motion_failure = s_snapshot.motion_failure;
+    bool log_outer_limit_position = false;
     if (outer_limit) {
+        /* 外端锁存期间位置与目标保持真实值，供上位机实时刷新。 */
         snapshot.outer_limit_reached = true;
-        snapshot.position_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
-        snapshot.target_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
         snapshot.fault = false;
+        /* 手动推拉使位置变化达到 1 mm 时按 1 s 限频记录，便于核对实时上报。 */
+        if (fabsf(snapshot.position_mm - s_snapshot.position_mm) >= 1.0F &&
+            snapshot.sampled_ms - s_outer_limit_report_log_ms >= OUTER_LIMIT_REPORT_LOG_INTERVAL_MS) {
+            s_outer_limit_report_log_ms = snapshot.sampled_ms;
+            log_outer_limit_position = true;
+        }
     }
     s_snapshot = snapshot;
     s_config_snapshot = config;
     portEXIT_CRITICAL(&s_lock);
+    if (log_outer_limit_position) {
+        APP_LOGI(TAG, "Outer limit live report: position_mm=%.3f target_mm=%.3f",
+                 (double)snapshot.position_mm, (double)snapshot.target_mm);
+    }
 }
 
 /* 在通信任务内记录当前周期终态；失败后同周期请求不再执行。 */
@@ -182,176 +189,69 @@ static void prv_record_motion_failure(od2_m0603_motion_failure_t failure)
     }
 }
 
-/* 清空 Iq 突变窗口；新目标、停车、回零和判定条件失效时复用。 */
-static void reset_iq_jump_tracking(void)
+/* 清空母线遇阻样本计数，供新命令、停止和条件失效时复用。 */
+static void reset_bus_stall_tracking(void)
 {
-    s_iq_jump_window_index = 0U;
-    s_iq_jump_window_count = 0U;
-    s_iq_jump_hit_count    = 0U;
-    s_iq_jump_sequence     = 0U;
-}
-
-/* 清空绝对电流连续样本计数；与突变窗口一起在新命令和条件失效时复用。 */
-static void reset_iq_absolute_tracking(void)
-{
-    s_iq_stall_sample_count        = 0U;
-    s_iq_stall_sequence            = 0U;
-    s_iq_stall_speed_reference_rpm = 0.0F;
-}
-
-/* 同时清空突变窗口和绝对电流计数。 */
-static void reset_iq_stall_tracking(void)
-{
-    reset_iq_jump_tracking();
-    reset_iq_absolute_tracking();
-}
-
-/* 突变和绝对电流判定共用门禁：只有速度环真实运动且反馈新鲜时才累计样本。 */
-static bool iq_stall_sample_ready(const od2_m0603_snapshot_t *snapshot)
-{
-    return snapshot->speed_loop_active && snapshot->moving && !snapshot->homing_active &&
-           !snapshot->fault && !snapshot->outer_limit_reached && snapshot->iq_current_valid &&
-           snapshot->position_mm >= 0.0F;
+    s_bus_stall_sample_count = 0U;
+    s_bus_stall_sequence     = 0U;
 }
 
 /**
- * @brief 用相邻新鲜 Iq 样本的窗口跳变量判断是否发生瞬时撞停。
+ * @brief 用连续新鲜母线电流样本判断运动受阻，外伸和收回方向共用。
  *
- * @retval true 本样本确认突变量达到阈值，且连续命中次数满足要求。
- * @note 仅由通信任务调用；判定条件失效或收到新命令时清空窗口。
+ * @retval true 本样本确认母线超阈值，且连续样本数满足要求。
+ * @note 母线只反映阻力大小，不参与方向判断；速度变化不作为本判据前提条件。
  */
-static bool detect_iq_jump(void)
+static bool detect_bus_stall(void)
 {
     od2_m0603_snapshot_t snapshot;
     uint16_t             threshold_raw;
     portENTER_CRITICAL(&s_lock);
     snapshot      = s_snapshot;
-    threshold_raw = s_config_snapshot.speed_loop_stall_current_raw;
+    threshold_raw = s_config_snapshot.speed_loop_stall_bus_current_raw;
     portEXIT_CRITICAL(&s_lock);
     if (threshold_raw == 0U) {
-        reset_iq_jump_tracking();
+        reset_bus_stall_tracking();
         return false;
     }
-    if (!iq_stall_sample_ready(&snapshot)) {
-        reset_iq_jump_tracking();
+    if (!snapshot.speed_loop_active || !snapshot.moving || !snapshot.origin_valid ||
+        snapshot.homing_active || snapshot.fault || snapshot.outer_limit_reached ||
+        !snapshot.bus_current_valid || snapshot.position_mm < 0.0F ||
+        fabsf(snapshot.target_mm - snapshot.position_mm) <= 0.5F) {
+        reset_bus_stall_tracking();
         return false;
     }
-    if (snapshot.iq_current_sequence == s_iq_jump_sequence) {
+    if (snapshot.bus_current_sequence == s_bus_stall_sequence) {
         return false;
     }
-    s_iq_jump_sequence = snapshot.iq_current_sequence;
-    if (s_iq_jump_window_count < IQ_JUMP_WINDOW_SAMPLES) {
-        s_iq_jump_window_raw[s_iq_jump_window_index] = snapshot.iq_current_raw;
-        s_iq_jump_window_index = (uint8_t)((s_iq_jump_window_index + 1U) % IQ_JUMP_WINDOW_SAMPLES);
-        ++s_iq_jump_window_count;
-        return false;
-    }
-    const int16_t previous_raw   = s_iq_jump_window_raw[s_iq_jump_window_index];
-    const int32_t jump_raw       = (int32_t)snapshot.iq_current_raw - (int32_t)previous_raw;
-    const int32_t jump_magnitude = jump_raw < 0 ? -jump_raw : jump_raw;
-    const int32_t previous_magnitude = previous_raw < 0 ? -(int32_t)previous_raw : previous_raw;
-    const int32_t current_magnitude =
-        snapshot.iq_current_raw < 0 ? -(int32_t)snapshot.iq_current_raw : snapshot.iq_current_raw;
-    /* 用新样本覆盖最老样本，使每次比较都保持固定窗口宽度。 */
-    s_iq_jump_window_raw[s_iq_jump_window_index] = snapshot.iq_current_raw;
-    s_iq_jump_window_index = (uint8_t)((s_iq_jump_window_index + 1U) % IQ_JUMP_WINDOW_SAMPLES);
-    /* 只认电流幅值突增；停车减速和释放负载造成的电流回落不能当成撞停。 */
-    if (current_magnitude <= previous_magnitude || jump_magnitude < (int32_t)threshold_raw) {
-        s_iq_jump_hit_count = 0U;
-        return false;
-    }
-    if (s_iq_jump_hit_count < UINT8_MAX) {
-        ++s_iq_jump_hit_count;
-    }
-    if (s_iq_jump_hit_count < IQ_JUMP_CONFIRM_HITS) {
-        return false;
-    }
-    APP_LOGW(TAG, "Iq jump detected: prev_raw=%d now_raw=%d jump_raw=%ld threshold_raw=%u",
-             previous_raw, snapshot.iq_current_raw, (long)jump_magnitude, (unsigned int)threshold_raw);
-    reset_iq_jump_tracking();
-    return true;
-}
-
-/**
- * @brief 用连续新鲜 Iq 样本的绝对幅值判断慢速顶住造成的堵转。
- *
- * @retval true 连续 IQ_STALL_CONFIRM_SAMPLES 个新鲜样本达到绝对阈值。
- * @note 人手或障碍缓慢顶住时电流是爬升，突变判据可能漏检；该路径不要求位置停止。
- */
-static bool detect_iq_absolute_stall(void)
-{
-    od2_m0603_snapshot_t snapshot;
-    uint16_t             threshold_raw;
-    portENTER_CRITICAL(&s_lock);
-    snapshot      = s_snapshot;
-    threshold_raw = s_config_snapshot.speed_loop_stall_current_raw;
-    portEXIT_CRITICAL(&s_lock);
-    if (threshold_raw == 0U) {
-        reset_iq_absolute_tracking();
-        return false;
-    }
-    if (!iq_stall_sample_ready(&snapshot)) {
-        reset_iq_absolute_tracking();
-        return false;
-    }
-    /* 绝对电流判据只用于外伸方向；内收加速电流本身可能超过阈值，不能据此停车。 */
-    if (snapshot.target_mm <= snapshot.position_mm + 0.5F) {
-        reset_iq_absolute_tracking();
-        return false;
-    }
-    /* 接近目标时速度会按定位曲线正常下降，不能当成被障碍拖慢。 */
-    const float remaining_mm = snapshot.target_mm - snapshot.position_mm;
-    const float decel_margin_mm = s_motion_deceleration_um > 0U
-                                      ? (float)s_motion_deceleration_um / 1000.0F
-                                      : (float)IQ_STALL_DECEL_MARGIN_MM;
-    if (remaining_mm <= decel_margin_mm) {
-        reset_iq_absolute_tracking();
-        return false;
-    }
-    if (snapshot.iq_current_sequence == s_iq_stall_sequence) {
-        return false;
-    }
-    s_iq_stall_sequence = snapshot.iq_current_sequence;
+    /* 只对新到达的母线反馈样本计数，重复状态帧不能重复累计。 */
+    s_bus_stall_sequence = snapshot.bus_current_sequence;
     const int32_t magnitude =
-        snapshot.iq_current_raw < 0 ? -(int32_t)snapshot.iq_current_raw : snapshot.iq_current_raw;
+        snapshot.bus_current_raw < 0 ? -(int32_t)snapshot.bus_current_raw
+                                     : (int32_t)snapshot.bus_current_raw;
     if (magnitude < (int32_t)threshold_raw) {
-        s_iq_stall_sample_count        = 0U;
-        s_iq_stall_speed_reference_rpm = 0.0F;
+        s_bus_stall_sample_count = 0U;
         return false;
     }
-    const float speed_rpm = fabsf(snapshot.velocity_rpm);
-    if (s_iq_stall_sample_count == 0U) {
-        /* 记录连续超阈值窗口起点的速度，后两个样本必须看到速度被拖低。 */
-        s_iq_stall_speed_reference_rpm = speed_rpm;
-        s_iq_stall_sample_count        = 1U;
+    if (s_bus_stall_sample_count < UINT8_MAX) {
+        ++s_bus_stall_sample_count;
+    }
+    if (s_bus_stall_sample_count < BUS_STALL_CONFIRM_SAMPLES) {
         return false;
     }
-    if (s_iq_stall_sample_count < UINT8_MAX) {
-        ++s_iq_stall_sample_count;
-    }
-    if (s_iq_stall_sample_count < IQ_STALL_CONFIRM_SAMPLES) {
-        return false;
-    }
-    /* 负载变大但仍在加速或匀速时不停车；必须看到速度下降或接近停转。 */
-    const bool speed_dropped =
-        speed_rpm + (float)IQ_STALL_SPEED_DROP_RPM <= s_iq_stall_speed_reference_rpm;
-    const bool speed_near_zero = speed_rpm <= (float)IQ_STALL_SPEED_NEAR_ZERO_RPM;
-    if (!speed_dropped && !speed_near_zero) {
-        /* 负载变大但速度仍然稳定：保留窗口继续等速度下降，不能重复计数或清零。 */
-        return false;
-    }
-    const float speed_reference_rpm = s_iq_stall_speed_reference_rpm;
-    s_iq_stall_sample_count        = 0U;
-    s_iq_stall_speed_reference_rpm = 0.0F;
-    APP_LOGW(TAG, "Iq outward absolute stall detected: iq_raw=%d threshold_raw=%u position_mm=%.3f "
-                   "speed_ref_rpm=%.1f speed_now_rpm=%.1f",
-             snapshot.iq_current_raw, (unsigned int)threshold_raw, (double)snapshot.position_mm,
-             (double)speed_reference_rpm, (double)speed_rpm);
+    s_bus_stall_sample_count = 0U;
+    APP_LOGW(TAG,
+             "Bus stall detected: bus_raw=%d bus_ma=%.1f threshold_raw=%u iq_raw=%d "
+             "position_mm=%.3f target_mm=%.3f speed_rpm=%.1f",
+             snapshot.bus_current_raw, raw_current_to_ma(snapshot.bus_current_raw),
+             (unsigned int)threshold_raw, snapshot.iq_current_raw,
+             (double)snapshot.position_mm, (double)snapshot.target_mm,
+             (double)snapshot.velocity_rpm);
     return true;
 }
 
-/* 外伸方向确认 Iq 突变、绝对电流超限或电机堵转故障后立即停车并锁存结构上限。 */
-static void update_outward_stall(uint32_t now_ms, bool iq_stall_detected)
+/* 外伸方向确认母线超限或电机堵转故障后立即停车并锁存结构上限。 */
+static void update_outward_stall(uint32_t now_ms, bool bus_stall_detected)
 {
     if (s_speed_recovery_requested) {
         s_stall_tracking = false;
@@ -368,12 +268,12 @@ static void update_outward_stall(uint32_t now_ms, bool iq_stall_detected)
     const bool outward = snapshot.origin_valid && !snapshot.homing_active &&
                          (snapshot.speed_loop_active || motor_stall) && !target_near &&
                          snapshot.target_mm > snapshot.position_mm + 0.5F;
-    if (!outward || (!iq_stall_detected && !motor_stall)) {
+    if (!outward || (!bus_stall_detected && !motor_stall)) {
         s_stall_tracking = false;
         return;
     }
-    /* Iq 判据确认后立即停车；仅电机故障位时保留位置稳定确认，避免瞬时负载误判。 */
-    if (!iq_stall_detected) {
+    /* 母线确认后立即停车；仅电机故障位时保留位置稳定确认，避免瞬时负载误判。 */
+    if (!bus_stall_detected) {
         if (!s_stall_tracking) {
             s_stall_tracking = true;
             s_stall_reference_mm = snapshot.position_mm;
@@ -387,7 +287,11 @@ static void update_outward_stall(uint32_t now_ms, bool iq_stall_detected)
             return;
         }
     }
-    if (!drv_m0603b223_motor_speed_loop_stall_stop(DRV_M0603B223_SPEED_LOOP_STOP_OUTWARD_LIMIT)) {
+    /* 母线触发时用母线停车原因，电机故障位仍保留外端极限原因。 */
+    const drv_m0603b223_speed_loop_stop_reason_t stop_reason =
+        bus_stall_detected ? DRV_M0603B223_SPEED_LOOP_STOP_BUS_CURRENT
+                           : DRV_M0603B223_SPEED_LOOP_STOP_OUTWARD_LIMIT;
+    if (!drv_m0603b223_motor_speed_loop_stall_stop(stop_reason)) {
         APP_LOGE(TAG, "Outward stall stop rejected: iq_raw=%d iq_ma=%.1f total_raw=%d total_ma=%.1f",
                  snapshot.iq_current_raw, raw_current_to_ma(snapshot.iq_current_raw),
                  snapshot.bus_current_raw, raw_current_to_ma(snapshot.bus_current_raw));
@@ -397,14 +301,14 @@ static void update_outward_stall(uint32_t now_ms, bool iq_stall_detected)
     s_stall_tracking = false;
     s_speed_recovery_requested = true;
     portENTER_CRITICAL(&s_lock);
+    /* 仅锁存外伸限制，位置和目标保留真实值，后续由快照持续刷新。 */
     s_snapshot.outer_limit_reached = true;
-    s_snapshot.position_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
-    s_snapshot.target_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
     s_snapshot.fault = false;
     portEXIT_CRITICAL(&s_lock);
     APP_LOGW(TAG,
-             "Outward stall classified as structural limit 230 mm: iq_raw=%d iq_ma=%.1f "
+             "Outward stall classified as structural limit 230 mm: trigger=%s iq_raw=%d iq_ma=%.1f "
              "total_raw=%d total_ma=%.1f",
+             bus_stall_detected ? "bus" : "motor_fault",
              snapshot.iq_current_raw, raw_current_to_ma(snapshot.iq_current_raw),
              snapshot.bus_current_raw, raw_current_to_ma(snapshot.bus_current_raw));
 }
@@ -426,10 +330,10 @@ static bool speed_loop_motion_expected(const od2_m0603_snapshot_t *snapshot)
            fabsf(snapshot->target_mm - snapshot->position_mm) > 0.5F;
 }
 
-/* 非外伸速度环确认 Iq 突变或绝对电流超限后停车并切回电流环。 */
-static void update_generic_speed_loop_stall(bool iq_stall_detected)
+/* 非外伸速度环确认母线遇阻后停车并切回电流环。 */
+static void update_generic_speed_loop_stall(bool bus_stall_detected)
 {
-    if (s_speed_recovery_requested || !iq_stall_detected) {
+    if (s_speed_recovery_requested || !bus_stall_detected) {
         return;
     }
     od2_m0603_snapshot_t snapshot;
@@ -439,12 +343,13 @@ static void update_generic_speed_loop_stall(bool iq_stall_detected)
     const bool outward_normal_motion =
         snapshot.origin_valid && !snapshot.homing_active &&
         snapshot.target_mm > snapshot.position_mm + 0.5F;
-    if (!snapshot.speed_loop_active || !snapshot.iq_current_valid || snapshot.fault ||
+    /* 母线触发只要求母线反馈新鲜，不再依赖 Iq 有效性。 */
+    if (!snapshot.speed_loop_active || !snapshot.bus_current_valid || snapshot.fault ||
         snapshot.homing_active || snapshot.outer_limit_reached || outward_normal_motion ||
         !speed_loop_motion_expected(&snapshot)) {
         return;
     }
-    if (!drv_m0603b223_motor_speed_loop_stall_stop(DRV_M0603B223_SPEED_LOOP_STOP_IQ_CURRENT)) {
+    if (!drv_m0603b223_motor_speed_loop_stall_stop(DRV_M0603B223_SPEED_LOOP_STOP_BUS_CURRENT)) {
         APP_LOGE(TAG, "Speed-loop stall stop rejected: iq_raw=%d iq_ma=%.1f total_raw=%d total_ma=%.1f",
                  snapshot.iq_current_raw, raw_current_to_ma(snapshot.iq_current_raw),
                  snapshot.bus_current_raw, raw_current_to_ma(snapshot.bus_current_raw));
@@ -453,10 +358,12 @@ static void update_generic_speed_loop_stall(bool iq_stall_detected)
     prv_record_motion_failure(OD2_M0603_MOTION_BLOCKED);
     s_speed_recovery_requested = true;
     APP_LOGW(TAG,
-             "Speed-loop stall detected: iq_raw=%d iq_ma=%.1f total_raw=%d total_ma=%.1f "
-             "position_mm=%.3f homing=%u",
+             "Speed-loop stall detected: trigger=bus iq_raw=%d iq_ma=%.1f iq_valid=%u "
+             "total_raw=%d total_ma=%.1f bus_valid=%u position_mm=%.3f homing=%u",
              snapshot.iq_current_raw, raw_current_to_ma(snapshot.iq_current_raw),
+             (unsigned int)snapshot.iq_current_valid,
              snapshot.bus_current_raw, raw_current_to_ma(snapshot.bus_current_raw),
+             (unsigned int)snapshot.bus_current_valid,
              (double)snapshot.position_mm, (unsigned int)snapshot.homing_active);
 }
 
@@ -468,7 +375,7 @@ static void reset_progress_tracking(void)
     s_progress_raw_tracking = false;
 }
 
-/* 在 Iq 缺失或阈值未触发时，用目标未推进超时兜底切回电流环。 */
+/* 在母线判据未触发时，用目标未推进超时兜底切回电流环。 */
 static void update_speed_loop_progress_stall(uint32_t now_ms)
 {
     od2_m0603_snapshot_t snapshot;
@@ -513,6 +420,16 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
         s_progress_since_ms = now_ms;
         return;
     }
+    /* 最低 0.1 rpm 时推进 0.05 mm 约需 263 ms；随动减速 700 ms 覆盖两倍推进时间与余量。 */
+    const float remaining_mm = fabsf(snapshot.target_mm - snapshot.position_mm);
+    const float decel_margin_mm = s_motion_deceleration_um > 0U
+                                      ? (float)s_motion_deceleration_um / 1000.0F
+                                      : (float)PROGRESS_STALL_DECEL_MARGIN_MM;
+    const bool near_target = !use_raw_position && s_motion_deceleration_um == 0U &&
+                             remaining_mm <= decel_margin_mm;
+    const float progress_threshold_mm = (near_target && s_progress_seen_motion)
+                                            ? s_near_target_progress_threshold_mm
+                                            : s_progress_motion_threshold_mm;
     bool position_advanced = false;
     if (use_raw_position) {
         int64_t movement = snapshot.raw_position_ticks - s_progress_reference_ticks;
@@ -525,7 +442,7 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
         }
     } else {
         position_advanced = fabsf(snapshot.position_mm - s_progress_reference_mm) >
-                            s_progress_motion_threshold_mm;
+                            progress_threshold_mm;
         if (position_advanced) {
             s_progress_reference_mm = snapshot.position_mm;
         }
@@ -534,17 +451,16 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
         s_progress_since_ms = now_ms;
         s_progress_seen_motion = true;
     }
-    /* 最低 0.1 rpm 时推进 0.05 mm 约需 263 ms；700 ms 覆盖两倍推进时间与回帧余量。 */
-    const float remaining_mm = fabsf(snapshot.target_mm - snapshot.position_mm);
-    const float decel_margin_mm = s_motion_deceleration_um > 0U
-                                      ? (float)s_motion_deceleration_um / 1000.0F
-                                      : (float)IQ_STALL_DECEL_MARGIN_MM;
-    /* 接近目标时速度按定位曲线正常降低，推进窗口必须放宽到 700 ms。 */
-    const bool near_target = !use_raw_position && remaining_mm <= decel_margin_mm;
-    const uint32_t confirm_ms = (s_motion_deceleration_um > 0U || near_target)
-                                    ? FOLLOW_PROGRESS_STALL_CONFIRM_MS
-                                    : s_progress_seen_motion ? PROGRESS_STALL_CONFIRM_MS
-                                                             : PROGRESS_STALL_START_GRACE_MS;
+    /* 普通定位近目标缩短确认窗口；随动减速窗口仍需保持 700 ms。 */
+    uint32_t confirm_ms;
+    if (s_motion_deceleration_um > 0U) {
+        confirm_ms = FOLLOW_PROGRESS_STALL_CONFIRM_MS;
+    } else if (near_target) {
+        confirm_ms = s_progress_seen_motion ? NEAR_TARGET_PROGRESS_STALL_CONFIRM_MS
+                                            : PROGRESS_STALL_START_GRACE_MS;
+    } else {
+        confirm_ms = s_progress_seen_motion ? PROGRESS_STALL_CONFIRM_MS : PROGRESS_STALL_START_GRACE_MS;
+    }
     if (now_ms - s_progress_since_ms < confirm_ms) {
         return;
     }
@@ -559,19 +475,20 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
     s_speed_recovery_requested = true;
     if (outward_stall) {
         portENTER_CRITICAL(&s_lock);
+        /* 仅锁存外伸限制，位置和目标保留真实值，后续由快照持续刷新。 */
         s_snapshot.outer_limit_reached = true;
-        s_snapshot.position_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
-        s_snapshot.target_mm = OD2_TRAY_STRUCTURAL_MAX_MM;
         s_snapshot.fault = false;
         portEXIT_CRITICAL(&s_lock);
     }
     APP_LOGW(TAG,
              "Speed-loop progress stall: target_mm=%.3f position_mm=%.3f "
-             "raw_ticks=%lld velocity_rpm=%.1f iq_raw=%d iq_valid=%u outward=%u homing=%u",
+             "raw_ticks=%lld velocity_rpm=%.1f bus_raw=%d bus_valid=%u outward=%u homing=%u "
+             "near_target=%u",
              (double)snapshot.target_mm, (double)snapshot.position_mm,
              (long long)snapshot.raw_position_ticks, (double)snapshot.velocity_rpm,
-             snapshot.iq_current_raw, (unsigned int)snapshot.iq_current_valid,
-             (unsigned int)outward_stall, (unsigned int)snapshot.homing_active);
+             snapshot.bus_current_raw, (unsigned int)snapshot.bus_current_valid,
+             (unsigned int)outward_stall, (unsigned int)snapshot.homing_active,
+             (unsigned int)near_target);
 }
 
 /* 整体受理一轮随动目标；外端锁存按真实驱动位置判断方向。 */
@@ -590,8 +507,7 @@ static void prv_execute_motion(const od2_m0603_motion_request_t *request)
         return;
     }
     drv_m0603b223_telemetry_t telemetry = { 0 };
-    if (!drv_m0603b223_motor_get_telemetry(&telemetry) ||
-        (outer_limit && request->target_um >= telemetry.position_um)) {
+    if (!drv_m0603b223_motor_get_telemetry(&telemetry)) {
         prv_record_motion_failure(OD2_M0603_MOTION_REJECTED);
         return;
     }
@@ -606,13 +522,16 @@ static void prv_execute_motion(const od2_m0603_motion_request_t *request)
         return;
     }
     portENTER_CRITICAL(&s_lock);
-    if (outer_limit && request->target_um < telemetry.position_um) {
-        s_snapshot.outer_limit_reached = false;
-    }
+    /* 新随动周期受理后解除外端锁存，遇阻只终止上一周期。 */
+    s_snapshot.outer_limit_reached = false;
     portEXIT_CRITICAL(&s_lock);
+    if (outer_limit) {
+        APP_LOGI(TAG, "Outer limit cleared by follow target: target_um=%ld",
+                 (long)request->target_um);
+    }
     s_last_command_target_mm = (float)request->target_um / 1000.0F;
     s_motion_deceleration_um = request->deceleration_um;
-    /* 连续随动目标刷新很密集，不能在这里清空突变窗口，否则永远无法累计确认。 */
+    /* 连续随动目标刷新很密集，不能在这里清空母线计数，否则永远无法累计确认。 */
     if (!s_progress_tracking) {
         s_progress_tracking = true;
         s_progress_seen_motion = false;
@@ -646,19 +565,17 @@ static void execute_command(const link_command_t *command)
         outer_limit = s_snapshot.outer_limit_reached;
         current_position_mm = s_snapshot.position_mm;
         portEXIT_CRITICAL(&s_lock);
-        if (outer_limit && target_mm > current_position_mm) {
-            return;
-        }
-        if (target_mm < current_position_mm) {
-            portENTER_CRITICAL(&s_lock);
-            s_snapshot.outer_limit_reached = false;
-            portEXIT_CRITICAL(&s_lock);
-        }
+        /* 新位置命令允许任意方向，驱动受理后解除外端锁存并重新控制。 */
         if (drv_m0603b223_motor_set_target((int32_t)(target_mm * 1000.0F))) {
             portENTER_CRITICAL(&s_lock);
+            s_snapshot.outer_limit_reached = false;
             s_snapshot.motion_cycle_id = 0U;
             s_snapshot.motion_failure = OD2_M0603_MOTION_OK;
             portEXIT_CRITICAL(&s_lock);
+            if (outer_limit) {
+                APP_LOGI(TAG, "Outer limit cleared by position target: target_mm=%.3f position_mm=%.3f",
+                         (double)target_mm, (double)current_position_mm);
+            }
             s_last_command_target_mm = target_mm;
             s_motion_deceleration_um = 0U;
             s_stall_tracking = false;
@@ -686,7 +603,7 @@ static void execute_command(const link_command_t *command)
         s_snapshot.motion_failure = OD2_M0603_MOTION_OK;
         portEXIT_CRITICAL(&s_lock);
         s_stall_tracking = false;
-        reset_iq_stall_tracking();
+        reset_bus_stall_tracking();
         reset_progress_tracking();
         s_speed_recovery_requested = false;
         (void)drv_m0603b223_motor_start_homing();
@@ -696,7 +613,7 @@ static void execute_command(const link_command_t *command)
         s_last_command_target_mm = s_snapshot.position_mm;
         portEXIT_CRITICAL(&s_lock);
         reset_progress_tracking();
-        reset_iq_stall_tracking();
+        reset_bus_stall_tracking();
         s_speed_recovery_requested = false;
         s_stall_tracking = false;
         (void)drv_m0603b223_motor_stop();
@@ -706,7 +623,7 @@ static void execute_command(const link_command_t *command)
         s_last_command_target_mm = s_snapshot.position_mm;
         portEXIT_CRITICAL(&s_lock);
         reset_progress_tracking();
-        reset_iq_stall_tracking();
+        reset_bus_stall_tracking();
         s_speed_recovery_requested = false;
         s_stall_tracking = false;
         (void)drv_m0603b223_motor_stop();
@@ -779,12 +696,10 @@ static void link_task(void *context)
             s_config_save_pending = false;
         }
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-        /* 绝对电流只用于外伸；突变判据两个方向都可用。 */
-        const bool jump_detected     = detect_iq_jump();
-        const bool outward_absolute  = detect_iq_absolute_stall();
-        const bool outward_stall     = jump_detected || outward_absolute;
-        update_outward_stall(now_ms, outward_stall);
-        update_generic_speed_loop_stall(jump_detected);
+        /* 遇阻只由母线电流判据、位置进度看门狗和电机故障位负责。 */
+        const bool bus_stall = detect_bus_stall();
+        update_outward_stall(now_ms, bus_stall);
+        update_generic_speed_loop_stall(bus_stall);
         update_speed_loop_progress_stall(now_ms);
         /* 新增快照和邮箱字段后保留内部堆与通信任务栈余量证据。 */
         if (last_resource_ms == 0U || now_ms - last_resource_ms >= 30000U) {
@@ -837,7 +752,7 @@ esp_err_t od2_m0603_link_start(void)
     s_snapshot = (od2_m0603_snapshot_t){ .position_mm = -1.0F };
     portEXIT_CRITICAL(&s_lock);
     reset_progress_tracking();
-    reset_iq_stall_tracking();
+    reset_bus_stall_tracking();
     s_speed_recovery_requested = false;
     s_stall_tracking = false;
     s_last_command_target_mm = 0.0F;
@@ -873,7 +788,7 @@ void od2_m0603_link_stop(void)
     s_snapshot.motion_cycle_id = 0U;
     s_snapshot.motion_failure = OD2_M0603_MOTION_OK;
     portEXIT_CRITICAL(&s_lock);
-    reset_iq_stall_tracking();
+    reset_bus_stall_tracking();
     APP_LOGI(TAG, "Motion mailbox cleared on stop");
     s_config_save_pending = false;
     drv_m0603b223_motor_deinit();
@@ -914,12 +829,13 @@ esp_err_t od2_m0603_link_set_acceleration_ms_per_rpm(uint8_t acceleration_ms_per
     return submit_command(&command, false);
 }
 
-esp_err_t od2_m0603_link_set_speed_loop_stall_current_raw(uint16_t current_raw)
+esp_err_t od2_m0603_link_set_speed_loop_stall_bus_current_raw(uint16_t current_raw)
 {
     const link_command_t command = {
         .type = LINK_COMMAND_CONFIG_SET,
         .signed_value = current_raw,
-        .index = (uint8_t)OD2_M0603_PARAM_SPEED_LOOP_STALL_CURRENT_RAW,
+        /* 遇阻阈值统一写母线电流参数，Iq 阈值仅保留历史配置兼容。 */
+        .index = (uint8_t)OD2_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW,
         .flag = true,
     };
     return submit_command(&command, false);

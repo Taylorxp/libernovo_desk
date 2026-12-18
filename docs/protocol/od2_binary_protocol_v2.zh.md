@@ -3,9 +3,16 @@
 版本：D2。整理日期：2026-12-10。移植日期：2026-12-11。
 
 本文是 `od2` 固件与上位机之间的二进制调试接口，取代 D1 文本行协议。
-当前移植分支未合入 Iq 突变防撞改动：状态帧偏移 25、31、39 和 `kb_flags` bit8 恒为 0，
-命令 `0x11` 回 `ERROR` 码 `1`，其余字段和命令不变。
-普通文本日志与二进制帧共用 USB Serial/JTAG，`od2_console` 的文本命令继续可用。
+状态帧偏移 31、39 和 `kb_flags` bit8 恒为 0；偏移 25 上报母线电流原始值 `kb_bus_raw`，
+偏移 27 上报当前母线电流防撞阈值（不再上报 Iq 阈值），命令 `0x11` 回 `ERROR` 码 `1`。
+状态帧偏移 38 上报由母线阈值反查的小桌板遇阻档位（1～4 档，0 表示现场自定义阈值）；
+命令 `0x12` 按四档设置母线遇阻灵敏度，命令 `0x10` 可写入任意原始母线阈值用于精细标定。
+状态帧扩展到 58 字节：偏移 43～53 上报压力膜 A/B 滤波值、空载基准、触发偏差与防撞档位，
+偏移 54～57 追加 A/B 原始 ADC 计数（`-1` 无效）；触发上下限由上位机按「空载基准 ± 触发偏差」计算；
+命令 `0x13` 按一档/二档/三档设置压力膜防撞灵敏度，写入 NVS 断电保持；
+命令 `0x14` / `0x15` 分别重新采集压力膜 A/B 路空载基准（仅内存生效，不写 NVS）。
+普通文本日志与二进制帧共用 USB Serial/JTAG，文本日志走 `stdout`，二进制帧走 `od2_serial_port`
+原始字节接口，`od2_console` 的文本命令继续可用。
 
 ## 启用方式
 
@@ -53,7 +60,7 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 
 错误码：`0` BAD_ARG、`1` UNSUPPORTED、`2` REJECTED、`3` BAD_FRAME。
 
-## 3. 状态 payload（43 字节）
+## 3. 状态 payload（58 字节）
 
 | 偏移 | 类型 | 字段 | 说明 |
 |---|---|---|---|
@@ -66,21 +73,32 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 | 17 | i32 | `kb_target_um` | 小桌板目标，微米 |
 | 21 | i16 | `kb_speed_raw` | 速度，0.1 rpm |
 | 23 | i16 | `kb_iq_raw` | Iq 电流原始值 |
-| 25 | i16 | `kb_iq_delta_raw` | 当前 Iq 相对运行基线的增量，当前分支无数据源，恒为 0 |
-| 27 | i32 | `kb_collision_limit` | Iq 绝对碰撞阈值原始值 |
+| 25 | i16 | `kb_bus_raw` | 母线电流原始值（有符号 i16），来自 M0603 串口 `0x02` 反馈解析，不换算 mA；原 Iq 增量字段在当前分支无数据源，已复用为母线电流 |
+| 27 | i32 | `kb_collision_limit` | 母线电流防撞阈值原始值，与 `kb_bus_raw` 同量纲 |
 | 31 | i8 | `kb_temp_c` | 电机温度，当前分支无数据源，恒为 0 |
 | 32 | u8 | `kb_fault` | 故障码，`0x80` 为 Iq 碰撞 |
 | 33 | u16 | `kb_flags` | bit0 online、1 origin、2 limit、3 moving、4 homing_failed、5 outer_limit、6 fault、7 collision、8 enabled（当前分支无数据源，恒为 0） |
 | 35 | i16 | `tof_mm` | TOF 距离，`-1` 无效 |
 | 37 | u8 | `tof_flags` | bit0 ready、1 sampled、2 valid、3 too_close、4 error |
-| 38 | u8 | `reserved` | 固定 0 |
+| 38 | u8 | `kb_stall_level` | 小桌板母线遇阻档位，1 一档最灵敏、2 二档默认、3 三档、4 四档最钝；0 表示阈值不属于任何档位（现场自定义标定），旧固件固定为 0 |
 | 39 | i32 | `kb_collision_delta` | Iq 突变碰撞阈值原始值，当前分支无数据源，恒为 0 |
+| 43 | i16 | `pressure_filtered_a` | 压力膜 A 路滤波值，ADC 计数，`-1` 尚未取得 |
+| 45 | i16 | `pressure_filtered_b` | 压力膜 B 路滤波值，ADC 计数，`-1` 尚未取得 |
+| 47 | i16 | `pressure_baseline_a` | 压力膜 A 路空载基准，ADC 计数，`-1` 尚未建立或 A 路校准中 |
+| 49 | i16 | `pressure_baseline_b` | 压力膜 B 路空载基准，ADC 计数，`-1` 尚未建立或 B 路校准中 |
+| 51 | u16 | `pressure_delta` | 压力膜触发偏差，ADC 计数 |
+| 53 | u8 | `pressure_level` | 压力膜防撞档位，1 一档最灵敏、2 二档、3 三档最钝；0 表示偏差不属于任何档位 |
+| 54 | i16 | `pressure_raw_a` | 压力膜 A 路原始 ADC 计数（未滤波），`-1` 尚未取得或无效 |
+| 56 | i16 | `pressure_raw_b` | 压力膜 B 路原始 ADC 计数（未滤波），`-1` 尚未取得或无效 |
 
-帧总长 49 字节；50 Hz 约 2.45 KB/s。旧版 39 字节状态帧仍可解析，此时 `kb_collision_delta` 视为无效。
+帧总长 64 字节（恰好用满 D2 帧长上限，`LEN = 59`）；50 Hz 约 3.2 KB/s。
+旧版 39/43 字节状态帧仍可解析，此时压力膜字段视为无效；旧版 54 字节帧缺少原始段，
+偏移 54～57 归一为无效，仍可绘制滤波曲线与基准/触发上下限。
 
-当前分支（`binary-protocol`）未合入 Iq 突变防撞改动，因此偏移 25、31、39 与 `kb_flags` bit8
-恒为 0；`kb_pos_um`、`kb_target_um`、`kb_speed_raw` 由当前契约的浮点毫米和 rpm 换算。
-线格式保持不变，后续合入防撞改动时只需恢复这三处取值。
+当前分支（`binary-protocol`）未合入 Iq 突变防撞改动，偏移 31、39 与 `kb_flags` bit8
+恒为 0；偏移 25 已复用为母线电流原始值 `kb_bus_raw`。`kb_pos_um`、`kb_target_um`、`kb_speed_raw`
+由当前契约的浮点毫米和 rpm 换算。线格式保持不变；后续如合入防撞改动，Iq 增量需另行安排字段。
+偏移 38 已由保留字节改为 `kb_stall_level`，旧上位机忽略该字节即可，不影响已有字段。
 
 ## 4. 命令帧
 
@@ -106,8 +124,12 @@ ACK 只表示已受理，动作结果以状态帧为准。
 | `0x0C` | `KEYBOARD_HOME` | 无 | - |
 | `0x0D` | `KEYBOARD_CLEAR_FAULT` | 无 | - |
 | `0x0E` | `STATE_GET` | 无 | - |
-| `0x10` | `KEYBOARD_COLLISION_LIMIT` | i32 Iq 绝对阈值 | 1..32767 |
+| `0x10` | `KEYBOARD_COLLISION_LIMIT` | i32 母线电流阈值 | 1..32767；BLE `keyboard_speed_loop_stall_current_raw`、USB `keyboard stall-current` 为同一参数 |
 | `0x11` | `KEYBOARD_COLLISION_DELTA` | i32 Iq 突变阈值 | 当前分支不支持，回 `ERROR` 码 `1` |
+| `0x12` | `KEYBOARD_STALL_LEVEL` | i32 母线遇阻档位 | 1..4；一档 1000、二档 1400、三档 1800、四档 2200 raw |
+| `0x13` | `PRESSURE_LEVEL` | i32 压力膜防撞档位 | 1..3；一档 200、二档 400、三档 800 delta |
+| `0x14` | `PRESSURE_CALIBRATE_A` | 无 | 重新采集压力膜 A 路空载基准，不写 NVS |
+| `0x15` | `PRESSURE_CALIBRATE_B` | 无 | 重新采集压力膜 B 路空载基准，不写 NVS |
 
 ### 4.2 桌子命令
 
@@ -240,13 +262,13 @@ AA 55 02 10 0D 22 70
 
 #### `0x10` KEYBOARD_COLLISION_LIMIT
 
-- 设置 Iq 绝对碰撞阈值，单位为协议 Iq 电流原始值，范围 1..32767。
-- 当前分支只用该绝对阈值参与外伸堵转判定；Iq 突变判据随防撞改动后续合入。
+- 设置小桌板母线电流防撞阈值，单位为协议母线电流原始值，范围 1..32767。
+- 当前分支由母线电流阈值参与外伸和收回双向遇阻判定，不再依赖 Iq 电流判据。
 - 与 BLE、键盘共用同一参数；变更后自动写入 ESP32 NVS，运动期间延迟到空闲保存。
 - 固件映射：`OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT`。
 
 ```text
-8192            AA 55 06 10 10 00 20 00 00 ...
+1400            AA 55 06 10 10 78 05 00 00 ...
 ```
 
 #### `0x11` KEYBOARD_COLLISION_DELTA
@@ -260,6 +282,66 @@ AA 55 02 10 0D 22 70
 
 ```text
 2048            AA 55 06 10 11 00 08 00 00 ...
+```
+
+#### `0x12` KEYBOARD_STALL_LEVEL
+
+- 用一档/二档/三档/四档语义设置母线遇阻阈值，避免上位机记忆原始电流值。
+- 档位与阈值映射（母线电流原始值）：一档 `1000` raw（最灵敏）、二档 `1400` raw（出厂默认）、三档 `1800` raw、四档 `2200` raw（最钝）。
+- 档位只写入 `0x10` 所用的同一个母线电流阈值参数，因此断电后随参数表一起恢复；状态帧偏移 38 回读当前档位。
+- 档位取值 `1..4` 之外（含 `0`、`5`）回 `ERROR` 码 `0`（BAD_ARG），阈值保持不变。
+- 现场用 `0x10` 或 USB `keyboard stall-current` 改成档位表以外的值后，偏移 38 上报 `0`（自定义），
+  再用 `0x12` 可随时回到任一档位。
+- 与 BLE `keyboard_speed_loop_stall_level`、USB `keyboard stall-level` 共用同一参数；
+  档位只改变母线电流遇阻阈值，外伸 230 mm 结构极限与收回普通遇阻语义均不变。
+- 固件映射：`OD2_CMD_KEYBOARD_STALL_LEVEL`。
+
+```text
+一档            AA 55 06 10 12 01 00 00 00 ...
+二档            AA 55 06 10 12 02 00 00 00 ...
+三档            AA 55 06 10 12 03 00 00 00 ...
+四档            AA 55 06 10 12 04 00 00 00 ...
+```
+
+#### `0x13` PRESSURE_LEVEL
+
+- 用一档/二档/三档语义设置压力膜防撞触发偏差，避免上位机记忆 ADC 原始计数。
+- 档位与偏差映射：一档 `200`（最灵敏）、二档 `400`（出厂默认）、三档 `800`（最钝）；暂定值需实机标定。
+- 档位写入 NVS（命名空间 `od2_press`），断电后保持；上电无记录或数值越界时回退二档。
+- 档位取值 `1..3` 之外（含 `0`、`4`）回 `ERROR` 码 `0`（BAD_ARG），偏差保持不变；NVS 写入失败同样回执失败且不生效。
+- 状态帧偏移 51 回读当前偏差，偏移 53 回读档位；当前只有档位命令，无原始偏差精调命令，偏移 53 理论上不会出现 `0`，保留 `0` 语义给现场自定义场景。
+- 与 USB `pressure level` 共用同一参数；档位只改变触发偏差，采样、滤波、空载基准和回退逻辑均不变。
+- 固件映射：`OD2_CMD_PRESSURE_LEVEL`。
+
+```text
+一档            AA 55 06 10 13 01 00 00 00 ...
+二档            AA 55 06 10 13 02 00 00 00 ...
+三档            AA 55 06 10 13 03 00 00 00 ...
+```
+
+#### `0x14` PRESSURE_CALIBRATE_A
+
+- 重新采集压力膜 A 路空载基准（无参数），成功后替换旧基准，新基准可高于或低于旧值；B 路不受影响。
+- 仅压力保护处于空闲时受理；校准窗口要求空载、桌面与小桌板静止、控制空闲、反馈有效且样本不饱和，
+  约 200 ms 完成，2 s 超时或中途运动失败并保留旧基准。
+- ACK 只表示命令已受理；校准期间状态帧偏移 47 `pressure_baseline_a` 上报 `-1`，
+  成功后上报新基准，失败或超时恢复旧基准。
+- 基准只在内存中生效，不写入 NVS；断电后按现有自动学习重新建立。
+- 该命令不是运动命令，保护事务进行中由保护组件拒绝并记录日志。
+- 与 USB `pressure calibrate a` 共用同一逻辑；固件映射：`OD2_CMD_PRESSURE_CALIBRATE_A`。
+
+```text
+校准 A          AA 55 02 10 14 ...
+```
+
+#### `0x15` PRESSURE_CALIBRATE_B
+
+- 重新采集压力膜 B 路空载基准（无参数），行为与 `0x14` 对称，只影响状态帧偏移 49 `pressure_baseline_b`。
+- 基准只在内存中生效，不写入 NVS；与 USB `pressure calibrate b` 共用同一逻辑。
+- 固件映射：`OD2_CMD_PRESSURE_CALIBRATE_B`。
+
+```text
+校准 B          AA 55 02 10 15 ...
 ```
 
 ### 4.4 通用命令
@@ -298,6 +380,10 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | `DESK_SPEED_LIMIT/RUN_SPEED` | 速度上限/运行速度设置 | 速度上限设置 |
 | `KEYBOARD_POSITION` | 目标距离 + 滑块 | 目标距离 + 滑块 + 0/50/100/150/200/225 快捷按钮 |
 | `KEYBOARD_SPEED/ACCELERATION` | 速度、加速度设置 | 同左 |
+| `KEYBOARD_COLLISION_LIMIT` | 母线防撞阈值输入（原始值） | 母线防撞阈值输入 |
+| `KEYBOARD_STALL_LEVEL` | 母线防撞档位 1～4 下拉 | 母线防撞档位 1～4 下拉 |
+| `PRESSURE_LEVEL` | 压力膜防撞档位 1～3 下拉 | 压力膜防撞档位 1～3 下拉 |
+| `PRESSURE_CALIBRATE_A/B` | 压力膜分组“校准 A 路”“校准 B 路”按钮；固件调试“压力校准 A/B”文本入口 | 压力膜分组“校准 A 路”“校准 B 路”按钮；固件调试同名文本入口 |
 | `KEYBOARD_STOP/EMERGENCY_STOP` | 停止/急停 | 同左 |
 | `KEYBOARD_HOME` | 回零 | 回零 / 快捷 0 mm |
 | `KEYBOARD_CLEAR_FAULT` | 清障 | 清障 |
@@ -308,7 +394,8 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 - `od2_console` 读取 USB 字节时先交给二进制帧状态机；返回 true 的帧字节不回显、不进入文本行。
 - 上行状态帧、ACK、ERROR 发送前补 `CRLF`；上位机命令帧发送前也补 `CRLF`，确保对端在行首识别帧头。
 - 非帧字节仍按原逻辑处理，`help`、`status`、`motorcfg`、`keyboard` 等文本命令保持不变。
-- 二进制帧与日志都写同一条 stdout，使用同一把 stdio 锁，避免帧被日志截断。
+- 二进制帧通过 `od2_serial_port` 原始字节接口整帧写入，不经过 `stdout` 的 `LF → CRLF` 行尾转换；
+  文本日志继续走 `stdout`，两者共用 USB Serial/JTAG 驱动发送队列，避免帧被日志截断或帧内 `0x0A` 被改写。
 - `STATE_GET` 立即补发一帧状态并回 ACK。
 
 ## 6. 波形对应
@@ -319,13 +406,20 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | 小桌板位置 | `kb_pos_um / 1000` |
 | TOF 距离 | `tof_mm` |
 | 小桌板速度 | `kb_speed_raw / 10` rpm |
-| 电流与阈值 | `kb_iq_raw`、`kb_iq_delta_raw`、`kb_collision_limit`、`kb_collision_delta` |
+| 电流与阈值 | `kb_iq_raw`、`kb_bus_raw`、`kb_collision_limit`、`kb_collision_delta` |
+| 遇阻档位 | `kb_stall_level`（1～4，0 表示自定义阈值） |
+| 压力膜 A/B 路计数 | 各自独立单轴图：原始值 `pressure_raw_a/b` 细线、滤波值 `pressure_filtered_a/b` 实线、基准 `pressure_baseline_a/b` 虚线、触发上下限 `pressure_baseline_a/b ± pressure_delta` 点划线 |
+| 压力膜 A/B 路电压 | 各自独立单轴图（mV）：原始值与滤波值按 `raw × 3300 / 4095` 换算（12 bit ADC、12 dB 衰减），阈值参考线同比例换算，避免与计数混用双 Y 轴 |
+| 压力膜档位 | `pressure_level`（1～3，0 表示自定义偏差） |
 | 碰撞触发 | `kb_flags` bit7 或 `kb_fault == 0x80` |
 
 ## 7. 浏览器上位机
 
 浏览器版位于固件工程根目录 `od2_ble/index.html`，使用 Web Serial 连接同一 COM 口，
-解析 D2 帧、绘制五张波形并提供快捷控制。需要通过 `localhost` 打开：
+解析 D2 帧、绘制九张波形并提供快捷控制，其中电机电流图同时绘制 `kb_iq_raw` 与偏移 25 的
+母线电流 `kb_bus_raw`；小桌板卡片提供“遇阻档位”下拉（1～4 档，1000/1400/1800/2200 raw）
+与母线防撞阈值输入，压力膜提供“压力档位”下拉（1～3 档）、“校准 A 路/校准 B 路”按钮
+与 A/B 计数、A/B 电压四张独立波形。需要通过 `localhost` 打开：
 
 ```bash
 cd od2_ble

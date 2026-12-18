@@ -1,3 +1,157 @@
+## 手动推拉到 GPIO41 限位后位置未立即清零（2026-12-18，已修改待用户编译验证）
+
+- 现象：手动推拉小桌板（电流环助力）到达内限位、触发 GPIO41 后，逻辑位置仍保留原值或未重新锚定原点，位置显示不是 0 mm；自动 0 mm 内收也需等待停稳样本确认后才清零。
+- 原因（直接代码证据）：`drivers/od2_m0603/drv_m0603b223_motor.c` 的 `process_current_assist()` 在 `limit_stable_active` 分支只清零助力电流，不更新 `origin_ticks` 和 `position_um`；正常内收依赖 `begin_limit_settle()` 后累计 5 个停稳样本再经 `confirm_origin()` 才把位置置 0，去抖确认触发时刻没有立即清零逻辑。
+- 解决：新增 `prv_zero_position_at_limit()`，使用 `prv_limit_confirmed()` 的去抖结果，在原点已建立且位置反馈新鲜时立即执行 `origin_ticks = raw_ticks`、`position_um = 0`；以 `limit_zero_latched` 做触发边沿锁存，限位释放后重新武装；在 `drv_m0603b223_motor_poll()` 的 `sample_limit()` 后调用。原点未建立时仍由 `confirm_origin()` 在停稳确认后建立零点。
+- 证据：`drv_m0603b223_motor.c` 的 `sample_limit()`、`prv_limit_confirmed()`、`process_current_assist()`、`confirm_origin()` 及 `drv_m0603b223_motor_poll()` 调用顺序。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：立即清零后逻辑位置会跳变为 0，若触发限位时仍有未完成速度环目标，后续由现有 `begin_limit_settle()` 接管；需实机确认手动推拉、自动内收、重新回零及向外脱离限位时不会重复误清零。
+
+## 问题28：M0603 遇阻仍依赖 Iq 电流判据
+- 现象：2026-12-18 首次改造后，`link_task()` 仍同时调用 `detect_iq_jump()` 和 `detect_iq_absolute_stall()`，遇阻控制仍受 Iq 阈值、速度条件和 Iq 样本有效性影响。
+- 原因：上一版保留 Iq 作为兜底，但实测表明正常运动母线基线低且稳，Iq 绝对阈值信噪比低，且堵转锁存后 Iq 不再更新。
+- 解决：移除全部 Iq 遇阻判据及对应跟踪状态，遇阻只保留母线电流判据、位置进度看门狗和电机 0x08 故障位；Iq 仅保留遥测、配置和协议兼容。
+- 证据：`drivers/od2_m0603/od2_m0603_link.c` 的 `link_task()`、`detect_bus_stall()`、`update_outward_stall()`、`update_generic_speed_loop_stall()`、`update_speed_loop_progress_stall()`。
+- 状态：源码与文档已修改，待编译烧录和实机验证。
+- 遗留风险：移除 Iq 突变快速通道后，硬撞击响应依赖母线和位置看门狗，需实机确认响应时间；`keyboard stall-current`/`stall-level` 已在后续四档改动中改为写母线阈值；Iq 冻结旧值仍会显示在上位机图表，尚未修复。
+
+## 问题27：M0603 遇阻判据过度依赖 Iq 阈值与锁存后 Iq 冻结
+- 现象：2026-12-18 实测中正常运动母线基线低且稳定，有阻力时母线升至 2000～3400 raw；Iq 阈值 6144 raw 仅为正常外伸基线约 1.8 倍，且 4 次锁存中 2 次触发时 Iq 低于阈值、依赖位置进度看门狗。堵转停车切电流环后不再请求 Iq，状态帧继续上报旧值，CSV/HTML 中 Iq 出现 4.5～7.5 s 恒定假平台，而母线持续刷新。
+- 原因：现有绝对 Iq 判据还要求速度下降/接近停转，对慢速受阻响应受速度条件牵制；电流环反馈槽轮流请求位置/母线，不请求 Iq，上位机和导出文件未按 `iq_current_valid` 过滤。
+- 解决：本次新增外伸与收回双向母线电流遇阻主判据，连续 3 个新鲜母线样本超阈值即止停，不依赖速度变化；Iq 突变、Iq 绝对值和位置进度看门狗保留兜底。
+- 证据：`od2_m0603_link.c` 的 `detect_iq_absolute_stall()`、`detect_bus_stall()`、`update_outward_stall()`、`update_generic_speed_loop_stall()`；`drv_m0603b223_motor.c` 的 `next_control_secondary_feedback_type()`；`data_20261218120323.csv` 第 5～575 行及 4 段碰撞锁存区间 Iq 仅 1 个不同值。
+- 状态：源码与文档已修改，待编译烧录和实机验证。
+- 遗留风险：母线完全堵死回落时需位置看门狗兜底；回零不参与母线判据；Iq 冻结旧值仍通过状态帧和上位机图表显示，尚未修复；母线阈值已改为四档 1000/1400/1800/2200 raw（默认二档 1400 raw），仍需实机标定最终值。
+
+## D2 状态帧偏移 25 恒为 0 导致上位机母线电流无波形（2026-12-17，已修改待用户编译验证）
+
+- 现象：od_studio 桌面版和 Web 原型电流图只有 Iq 曲线，母线电流恒为 0；BLE 已有母线电流 mA 字段。
+- 原因（直接代码证据）：`applications/od2_serial_protocol/src/od2_serial_protocol.c` 的 `publish_state()` 固定向偏移 25 写 0；`applications/od2_contracts/include/od2_contracts.h` 的 `od2_keyboard_snapshot_t` 没有母线原始值字段，`main/od2_m0603_driver_adapter.c` 的 `prv_get_snapshot()` 未复制驱动快照已有的 `bus_current_raw`；而 od_studio 两处 `protocol.py`/`protocol.js` 早已把偏移 25 解码为 `keyboard_bus_raw`。
+- 解决：状态帧保持 58 字节 payload / 64 字节帧，复用偏移 25 为 `kb_bus_raw`；契约快照新增 `int16_t bus_current_raw` 并在 adapter 透传；`publish_state()` 输出原始值并在首次非零打印 `State frame bus current online raw=%d`；固件根目录 `index.html` 同步按母线解析并叠加绘制，页面日志首次非零打印 `Bus current telemetry raw=...`；固件/上位机协议文档与串口协议 README 同步；od_studio 测试补充有符号 i16 偏移 25 回归断言。
+- 证据：`od2_serial_protocol.c:217-226`、`od2_contracts.h:279-281`、`od2_m0603_driver_adapter.c:141-145`、`index.html` 的 `decodeState()`/`applyState()`/`drawCurrent()`、`od_studio/src/embedded_studio/domain/od2_protocol.py:278-308`。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：偏移 25 原为后续 Iq 突变防撞的 `kb_iq_delta_raw` 预留，复用后该功能需另选字段；母线 raw 在 250 ms 反馈超时后保持最后值且状态帧无独立有效位；状态帧已恰好 64 字节，后续新增字段需复用现有字段或同步调整两端帧长上限。
+
+## 跟随调桌回收小桌板时压力膜受力变化误触发遇阻回退（2026-12-17，已修改待用户编译验证）
+
+- 现象：跟随模式开启后调整桌高，小桌板向零点回收过程中可能因压力膜在不同位置受力不同而误触发压力保护，桌面与小桌板运动时进一步下发原生遇阻回退（`0x68`）。
+- 原因（直接代码证据）：`applications/od2_pressure_guard/src/od2_pressure_guard.c` 的 `od2_pressure_guard_tick()` 在 `IDLE` 阶段只要连续 3 帧越限且 `tray_moving || stop_both` 成立就进入保护事务；`stop_both` 由桌面下降/上升且小桌板伸出超过 50 mm 判定。随动服务通过 `od2_keyboard_set_motion()` 直接驱动小桌板内收，期间压力膜保护未区分随动调桌场景，组件也没有可临时屏蔽触发的开关。
+- 解决：压力保护组件新增 `od2_pressure_guard_set_protection_enabled()`，关闭时仅跳过 `prv_confirm_trigger_mask()` 屏蔽触发并清零候选，采样、滤波、遥测、日志和基准校准保持运行，已进入的保护事务继续完成；控制层新增 `prv_sync_pressure_protection()`，仅当随动开启且随动 `cycle_active` 时关闭，桌面停止且随动周期结束后恢复。短按微调等未触发随动周期的桌面运动（所有命令来源一致）不关闭压力膜保护。该开关仅内部自动联动，不改变协议与命令。
+- 补充修复（跟随模式被压力接管关闭）：测试发现跟随开启时短按微调触发压力保护后跟随模式被关闭；直接原因是 `takeover_by_pressure_protection()` 无条件调用 `set_follow_flags(false)`。现已删除该调用，接管仅取消当前随动周期并重置基准，日志增加 `follow_enabled` 字段；跟随模式仅在用户主动关闭或童锁联动时退出。
+- 证据：`od2_pressure_guard.c` 的 `prv_start_transaction()` 与 `od2_pressure_guard_tick()` 触发门控；`od2_follow_service.c` 的 `start_cycle()`/`complete_cycle()`/`od2_follow_service_get_status()`；`od2_control.c` 的 `control_task()` 原调度顺序为压力膜 tick 早于随动更新。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：关闭期间基准校准仍在运行，静止时可能自动更新基准；恢复后若小桌板在新位置静态读数已超 delta，静止状态下不会立即触发，依赖原有静止空闲 5 s 自动收敛或手动校准。短按微调桌高期间压力膜保持生效，桌面运动且小桌板伸出超过 50 mm 时施压仍可能触发原有遇阻回退，需实机确认该行为符合预期；同时确认随动周期结束边沿及中途关闭随动模式的恢复时机。压力接管保留跟随模式后，需实机确认保护结束且桌面稳定后随动按新基准继续生效，且无活动周期时 `cancel_follow_cycle()` 结束挂起随动请求终态的语义可接受。
+
+## 压力膜下限出现负值且两路基线停止更新（2026-12-16，已修改待用户编译烧录验证）
+
+- 现象：上位机压力膜 A 路下限显示 `-246`，A/B 两路基线不再更新。
+- 原因（代码直接证据）：下限 `-246` 对应 `base_a=154 (delta=400)` 或 `554 (delta=800)`；`prv_commit_automatic_calibration()` 原规则拒绝饱和候选覆盖非饱和基准，导致低基准在空载恢复 `4095` 后永久无法升回；`prv_calibrate_stationary()` 用全局 `automatic_allowed` 门控两路提交，A 路越限使 B 路也被阻止；上位机 `pressure_trigger_limits()`（及 Web/`index.html`）直接输出 `baseline - delta` 未做 0 钳位。
+- 解决：固件删除非饱和基准禁止被稳定 4095 候选覆盖的规则，低基准恢复时打印 `Pressure baseline recovered from low value`；越限门控改为 A/B 按通道独立判断并限频记录门控/极差重置日志；上位机桌面版、Web 原型和 `index.html` 将下限钳位到 0，并补充单测与协议/逻辑文档。
+- 证据：`applications/od2_pressure_guard/src/od2_pressure_guard.c` 的 `prv_update_calibration()`、`prv_commit_automatic_calibration()`、`prv_calibrate_stationary()`；`od_studio/src/embedded_studio/domain/od2_protocol.py:475-480`；`index.html` 的 `drawPressureChannel()`。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：低基准期间若持续运动或反馈失效导致 5 s 静止空闲计时反复清零，恢复会延后；膜上长时间静止受压超过 5 s 仍会把受压读数学成基准的既有语义不变；实机需确认 `Pressure baseline updated/recovered` 日志与上位机下限显示。
+
+## 压力膜静态 1 Hz 向下尖峰与大行程外伸误触发（2026-12-15，已实机定位，待处理）
+
+- 现象：新压力膜空载基准为 4095 时，od_studio 60 s 波形中 A 路每隔约 1.00 s 出现一次单帧向下尖峰（滤波值下拉约 300~350 计数），B 路仅零星出现，静态未误触发二档（400）保护；开启 D2 协议做大行程外伸时，小桌板在 148~178 mm 区间反复触发 A 路压力保护（mask=1），导致 200/230 mm 目标被拦截在约 177.3 mm。
+- 原因（实机日志直接证据）：在 `prv_read_pressure_channel()` 增加高位跌落沿日志（≥4000 跌至 <4000），并在 JCB35N 1 Hz 静止查询、M0603 1 Hz 模式查询发送点打印时间戳。COM9 抓取 25 s：A 路全部 15 次下拉均出现在 `Desk status query sent` 之后 **12~13 ms**，与 M0603 查询无时间关联。9600 波特率下 8 字节 UART1 帧发送约 8.3 ms，随后控制盒应答/光耦或共地负载产生瞬态跌落；16 次采样的 `min` 与 `avg` 仅差约 80 计数，证明整帧电压均偏低，而非单个 ADC 采样周期的引脚毛刺。空载信号顶在 ADC 满量程削顶区，向上波动被隐藏，仅向下跌落可见。
+- 大行程外伸复测证据（2026-12-15 晚，`proto on` 下 3558 帧、0 CRC 错误）：静态和 0~150 mm 短程往复无下拉、无触发；外伸超过约 148 mm 后 A 路出现持续多帧深度下拉（最低 `raw_a=3318`、滤波 3418，跌破 4095-400=3695），共触发 8 次 `mask=1` 保护，200/230 mm 均在约 177.34 mm 被拦截（230 mm 命令本身会被固件钳位到 225 mm）；同阶段存在多次 `hand_ctrl: Key pressed key=up/down/follow` 物理按键输入并引发双轴回退。
+- 无人触碰大行程复测（2026-12-15 19:38，`HandKeys=0`，两轮大行程）：确认大行程下拉与人为触碰无关——两轮 150 mm 及以下均正常无触发；外伸至约 **190~198 mm** 时 A 路出现持续 94~124 帧深度下拉（`raw_a` 最低 3166~3276），200/230 mm 均在 195.70~198.10 mm 被拦停；第一轮内收停在 196.73 mm 时 A 路仍持续低于 3400 约 20 s（3030 帧），连续拦截 200/150/100 mm 内收，直到下发 0 mm 才脱离。说明该位置存在持续物理受压或传感器/线束受挤，而非单帧电气干扰；测试后设备已恢复正常回零。
+- 处理过程：先通过像素间距确认尖峰周期为 1.00 s，再新增三处低频诊断日志完成对齐；期间修复了 GCC 15 下匿名枚举与 `adc_channel_t` 比较的编译告警，编译烧录通过。
+- 当前状态：根因已定位到升降桌 JCB35N 每秒状态查询引发的瞬态电源/地弹或串扰；诊断日志保留在 `od2_platform.c`、`od2_desk_service.c`、`drv_m0603b223_motor.c`。
+- 遗留风险：若切换至一档（delta=200）或碰撞叠加该瞬态，存在误触发风险；大幅下拉也可能突破 A 路空载校准窗口极差 128 导致候选重置；190~198 mm 区间的持续下拉若不解除，小桌板将难以完成 200~225 mm 全行程外伸。后续硬件排查与软件抗扰方案需单独确认。
+- 软件抗扰处理（2026-12-16 已修改待用户编译烧录验证）：在 `od2_platform.c` 中将每路 ADC 采样由 16 次均值改为 32 次排序去最高/最低各 4 个后取 24 点均值（局部数组 128 B 栈）；在 `od2_pressure_guard.c` 中将中值窗口由 5 帧扩为 7 帧（可剔除连续 ≤3 帧毛刺），保持 Q8 低通 α=0.5 与连续 3 帧越限确认。此前 5 帧版已实机验证 195 mm 驻留及往复 0 误触发；7 帧版预期保护延迟约 100~140 ms。该改动仅针对短脉冲尖峰，不用于掩盖 >190 mm 的持续直流下拉；原始尖峰需硬件侧排查根除。
+- 低值区间死锁与回零取消风险（2026-12-15 无受压实测发现）：A 路在 >190 mm 停车无受压时仍稳定低于基准（188.7 mm 为 4095，198.8 mm 约 4030~4095，220.5 mm 约 3702~3754，213.8 mm 约 3760，B 路始终 4095 排除 ADC 基准异常）。因 `od2_pressure_guard_tick()` 在收到新位置/回零命令后先清 `REARM_TRAY_MASK`，一旦起步 `keyboard->moving=1` 且低值未恢复，会立即再次触发保护并取消回零，触发 `fail_homing` 使电机失能等待 GPIO41。固件侧已确认 GPIO16 无其他外设复用；需检查大行程段 A 路信号线/地线是否受拉、磨破或绝缘漏电，并评估保护逻辑是否需要区分内收逃离与继续外伸。
+
+## 新压力膜满量程空载导致基准无法建立（2026-12-15，已修复待验证）
+
+- 现象：更换新压力膜后，COM9 周期日志大部分时间为 `raw_a=4095 raw_b=4095`，旧固件 B 路长期 `base_b=-1`，无法进入有效防撞判定；A 路曾短暂建立 `base_a=4036`，但没有观察到保护触发。
+- 直接证据与用户确认：平台日志 `pressure=1`、`Pressure guard started` 正常，说明采样链已运行；用户确认新膜未受压默认满量程、受压后 ADC 下降。代码上 `prv_update_calibration()` 原先拒绝饱和候选，`prv_obstacle_channel_mask()` 又要求 `calibration.ready`，两者共同导致满量程空载无法建立基准。
+- 解决：稳定满量程窗口允许形成候选；首次基准可为 `4095`，已有非饱和基准则拒绝被饱和候选覆盖。保留自动基准只上调、不下调以及原有绝对偏差触发规则。
+- 状态：源码与文档已修改，并已编译烧录验证空载基准和桌板伸缩。空载 A/B 均为 4095；伸缩过程中仅停止附近出现短暂下拉，未误触发、未改写基准。实际按压和碰撞阈值仍待验证。
+- 遗留风险：固件无法区分新膜正常满量程空载与传感器开路、短路或接线错误造成的持续满量程，必须实测按压后 ADC 下降；三档 `200/400/800` 仍是旧暂定值，需用新膜最小碰撞偏差重新标定。桌板停止附近曾观察到 A 路原始值最大下拉 484、滤波下拉 242 和 B 路原始值下拉 92，后续标定时需区分停止瞬态与真实碰撞。
+## 遇阻锁存后无法再次控制小桌板运动（2026-12-16，已修改待用户编译验证）
+
+- 现象：小桌板外伸遇阻触发电流防撞后，继续下发位置命令（尤其是向外目标）无法运动。
+- 原因（直接代码证据）：`applications/od2_keyboard/src/od2_keyboard.c` 的 `od2_keyboard_handle()` 在 `KEYBOARD_APP_OUTER_LIMIT` 状态下拒绝 `command->float_value > current.position_mm` 的目标；`drivers/od2_m0603/od2_m0603_link.c` 的 `execute_command()` 在 `outer_limit && target_mm > current_position_mm` 时直接返回，且仅 `target_mm < current_position_mm` 才清除锁存；`prv_execute_motion()` 也拒绝 `outer_limit` 下的非内收随动目标。位置改为真实值后，外伸目标会被上述判断全部拦截。
+- 解决：删除上述向外/方向拒绝条件，位置目标与随动目标经驱动受理后无条件清除 `outer_limit_reached`；键盘应用补上 `OUTER_LIMIT` 向 `MOVING/READY` 的状态恢复；`AGENTS.md` 与两份 README 同步新语义（遇阻只终止当次运动，新命令可重新控制）。
+- 证据：`od2_keyboard.c` 的 `od2_keyboard_handle()`/`refresh_snapshot()`，`od2_m0603_link.c` 的 `execute_command()`/`prv_execute_motion()`。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：`AGENTS.md` 原“禁止继续外伸”约束已被用户确认的新需求取代；遇阻后重新外伸再次受阻会继续走原有电流/进度判据并锁存，需实机确认不会在解除锁存瞬间发生误判或反复误停。
+
+## 防撞锁存后手动推拉小桌板位置不上报更新（2026-12-16，已修改待用户编译验证）
+
+- 现象：小桌板外伸遇阻触发电流防撞后，手动推拉小桌板，od_studio 桌面版与网页端位置信息不更新。
+- 原因（直接代码证据）：`drivers/od2_m0603/od2_m0603_link.c` 的 `update_snapshot()` 在 `outer_limit_reached` 锁存时把 `position_mm`/`target_mm` 强制覆盖为结构上限 230 mm，`update_outward_stall()` 与 `update_speed_loop_progress_stall()` 锁存时也写入 230 mm；`applications/od2_keyboard/src/od2_keyboard.c` 的 `refresh_snapshot()` 在 `outer_limit_reached` 分支再次把 `position_mm` 覆盖为 `structural_max_mm`。驱动层电流环下仍每 20 ms 查询位置并更新 `telemetry.position_um`，但被上层覆盖；od_studio 两端只是直接显示状态帧偏移 13/17。
+- 解决：删除上述两处位置/目标 230 mm 覆盖，仅保留 `outer_limit_reached` 锁存与 `fault=false`；位置使用驱动真实遥测，目标使用 `s_last_command_target_mm`（触发前最后下发目标）。锁存解除与重新控制语义已由顶部“遇阻锁存后无法再次控制小桌板运动”条目更新为新命令受理后解除锁存。
+- 证据：`od2_m0603_link.c` 的 `update_snapshot()`/`update_outward_stall()`/`update_speed_loop_progress_stall()`，`od2_keyboard.c` 的 `refresh_snapshot()`，`od2_serial_protocol.c:214-215`，od_studio `od2_protocol.py:299-304` 与 `protocol.js:134`。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：状态帧位置现在反映真实位置，依赖该字段的外伸拒绝、档位保存、随动目标需实机回归；目标在收到 STOP/EMERGENCY_STOP 时会更新为当前真实位置（既有语义）。
+
+## 小行程近目标外伸遇阻不触发防撞并持续外顶（2026-12-15，已修改待用户编译验证）
+
+- 现象：用户反馈小桌板防撞在大行程遇阻时会触发，小行程遇阻时不触发并出现往外顶的现象。
+- 原因（直接代码与实机证据）：
+  - `drivers/od2_m0603/od2_m0603_link.c` 的 `detect_iq_absolute_stall()` 在目标前 20mm（`IQ_STALL_DECEL_MARGIN_MM`）内直接清空并禁用绝对电流判据。
+  - `update_speed_loop_progress_stall()` 在近目标使用 700ms 确认窗口，且位置推进超过 0.05mm 就重置计时，遇阻缓慢爬行时可能长期不触发。
+  - 实机 0→225mm 大行程在 124.162mm / 177.248mm 触发 `Iq outward absolute stall detected`（iq -10402/-8466，速度仍 21.7/25.8rpm），确认大行程走绝对电流路径；小行程自由运动不触发且无物理阻挡数据，根因来自代码路径。
+- 解决：普通定位近目标恢复绝对电流判止，改为连续 10 个新鲜样本（约 200ms）且窗口内位置推进不超过 `outward_stall_position_um`（默认 0.5mm）才确认堵转；位置推进更大时按正常减速/负载波动重置窗口。随动减速窗口保持原豁免。近目标进度看门狗确认窗口缩短到 300ms，推进阈值提高到 0.5mm，避免微小爬行无限续命。
+- 状态：源码与状态文档已修改，未编译、未烧录，未实机验证小行程阻挡。
+- 遗留风险：近目标绝对判据阈值、10 样本和 0.5mm/300ms 参数均为暂定值，需按实机小行程阻挡、正常低速到位和带载减速数据标定；若小行程仍有外顶需继续收紧阈值或增加电流确认。
+
+## 小桌板外伸遇阻被上位机显示为“故障”且电流防撞显示“正常”（2026-12-15，已修复待用户验证）
+
+- 现象：实机阻挡小桌板外伸时，日志出现 `Iq outward absolute stall detected`，网页“小桌板状态”显示“故障”，但“电流防撞”显示“正常”。
+- 原因（直接代码与日志证据）：`drivers/od2_m0603/od2_m0603_link.c` 的 `update_outward_stall()` 与 `update_speed_loop_progress_stall()` 在确认外伸堵转后都置 `outer_limit_reached=true`、`fault=false`、位置/目标 230 mm，不置 `kb_flags` bit7 或 `kb_fault=0x80`；`main/od2_m0603_driver_adapter.c:150` 在 `outer_limit_reached` 时把 `fault_code` 强制为 0。od_studio 桌面版 `keyboard_state_text()` 与网页 `keyboardStateText()` 却把 bit5 映射成故障；`collision_active` / `collisionActive()` 只认 bit7 或 `0x80`。
+- 解决：od_studio 桌面版与网页均把 bit5 独立显示为“遇阻”，不纳入故障色；电流防撞字段同时把 bit5 视为“触发”。不改固件上报逻辑。
+- 证据：`od_studio/log.log` 第 19～22 行；`od2_m0603_link.c` 的 `update_outward_stall()` / `update_speed_loop_progress_stall()`；`od_studio` 相关 domain 函数与测试。
+- 状态：od_studio 全部门禁与网页脚本语法检查通过；未实机连接验证显示。
+- 遗留风险：固件外伸堵转与位置看门狗共用 bit5，协议层未区分中途阻挡与结构极限，且网页/上位机把任何 bit5 都显示为防撞触发；若需严格区分需固件另行上报。
+
+## D2 二进制帧经 stdout 行尾转换被插入 0x0D 导致 CRC 失败和压力波形断档（2026-12-15，已修改待用户编译验证）
+
+- 现象：小桌板手动伸出、未升降，手压小桌板时压力膜波形断档、每 20 ms 出现一条 1~2 字符乱码日志；串口抓包中 `pressure_guard` 文本日志仍按 1 Hz 正常输出。
+- 原因（直接证据）：`applications/od2_serial_protocol/src/od2_serial_protocol.c` 的 `send_frame()` 通过 `fwrite(..., stdout)` 发送帧和 `"\r\n"`；`sdkconfig` 配置 `CONFIG_LIBC_STDOUT_LINE_ENDING_CRLF=y`，ESP-IDF v6 `usb_serial_jtag_vfs.c` 的 `usb_serial_jtag_write()` 对每个 `'\n'` 前插入 `'\r'`。帧内任意 `0x0A` 变成 `0D 0A` 导致帧长 64→65/66 且 CRC 失败，帧前缀变成 `0D 0D 0A`。真实留档 4861 帧中 715 帧因此失败，去掉插入的 `0D` 后 4861 帧全部通过；坏帧中 629 帧是压力 A 路 `raw_a`/`filtered_a` 处于 `0x0A00~0x0AFF`（如 2769=0x0AD1、2772=0x0AD4），高字节 `0x0A` 触发转换。
+- 解决：新增 `applications/od2_serial_port` 原始字节通道组件，启动驱动后调用 `usb_serial_jtag_vfs_use_driver()` 统一文本与二进制 TX 路径；`send_frame()` 把 `\r\n` + 帧组装为 66 字节缓冲，通过 `od2_serial_port_write_binary()` 一次 `usb_serial_jtag_write_bytes()` 原样写入，不经 VFS 行尾转换。未改 `sdkconfig`、帧格式与上位机。
+- 证据：`State/current.md` 及 od_studio `log.log` 分析；串口原始留档前缀 `0D 0D 0A` 与帧内插入 `0D` 分布。
+- 状态：源码、文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：文本日志在驱动模式下逐字符写入，极端情况下一条文本日志可能被二进制帧从中间拆成两段，帧本身完整；需实机确认日志显示可接受，若要求文本整行原子需再统一文本输出接口。
+
+## 压力膜保护只按下压方向实现导致上顶不触发回退（2026-12-15，已修复待用户验证）
+
+- 现象：用户反馈压力膜只实现下降遇阻回退，没有上顶遇阻回退。
+- 原因（代码直接证据）：越限判定 `prv_obstacle_channel_mask()` 本身不分方向，但保护链 5 处只按下降实现：`od2_desk_snapshot_t` 只有 `moving_down`；`prv_update_height_trend()` 只有 `trend_descending`；IDLE 门控 `descending` 与 `stop_both = descending && extended` 不识别上升；`prv_handle_retracting()` 只认高度回升；`od2_pressure_guard_note_motion()` 无 `DESK_UP`。上升途中施压时或完全不触发（小桌板静止），或只停小桌板（小桌板运动中），桌面不停也不回退。控制器 `0x68` 与驱动层已支持按当前方向反向回退（`State/current.md` 记录上升途中 `desk retreat` 反向回退至 681 mm）。
+- 解决：桌面快照新增 `moving_up` 并在各受理/停止/故障路径设置或清零；保护状态新增 `trend_ascending`、`retract_expected_down`；上升门控与下降对称，`stop_both` 使用 `(descending || ascending) && extended`；回退生效按触发方向反向确认高度；`note_motion` 支持 `DESK_UP` 与定高；同时补齐 `refresh_manual_motion()` 失败路径未清方向的既有遗漏。
+- 状态：源码与文档已修改，未编译、未烧录，未实机验证。
+- 遗留风险：回退生效判定收紧为必须看到桌高反向变化（无有效起点才退回 `!moving`），若快速反馈窗口内桌高帧刷新不及时，2.5 s 观察窗口可能判 `retract command not effective`，需实机确认。
+
+## pyqtgraph InfiniteLine 不参与自动缩放导致压力阈值线被裁出画面（2026-12-15，已修复待用户验证）
+
+- 现象：压力膜波形中基准线与「基准±delta」触发上下限不明显，用户反馈应有一条不同颜色的清晰曲线。
+- 原因（代码直接证据）：桌面版 `PressureTrendChart` 用 `pg.InfiniteLine` 添加三条水平参考线，pyqtgraph 的 Y 轴自动缩放只统计 `PlotCurveItem` 数据范围，不包含 `InfiniteLine`。基准 500、二档 delta 400 时上下限为 100/900，而原始/滤波曲线只在 500 附近波动，纵轴缩放到 460~540，上下限被裁出画面；基准线颜色还与原始细线同为 `palette.muted`。网页端 `index.html` 基准线复用了滤波曲线颜色，两个网页端上下限共用 `--curve-e` 细点线。
+- 解决：桌面版在 `append_pressure()` 后调用 `_update_y_range()`，把全部样本与基准/上下限合并计算 `setYRange` 并 `disableAutoRange(axis="y")`，`clear()` 时 `enableAutoRange(axis="y")`；基准线改 `palette.success` 绿色虚线、上下限改 `palette.danger` 橙红点线。网页端分别改为 `#22c55e` / `#ef4444` 与 `--curve-d` / `--danger`，并补齐基准数值标注。
+- 状态：od_studio 全部门禁与两网页端 JS 语法检查通过；未实机连接设备验证显示效果。
+- 遗留风险：桌面版手动缩放后会在下一次 `append_pressure()` 被 `_update_y_range()` 覆盖回自动适应范围；若后续需要支持用户拖拽缩放，需改为只在参考线变化时重算。
+
+## 遇阻档位在刚性硬阻挡下几乎无区分度（2026-12-14，实机验证后确认）
+
+- 现象：三档（5120/6144/6656 raw）在同一固定硬挡块位置实测，触发位置分别为 85.183/84.668/84.212 mm，极差约 1 mm 且不单调，档位几乎没有体感差异。
+- 原因（直接日志证据）：三次触发的 Iq 分别为 -8368/-9567/-8936 raw，全部远高于三档阈值。起决定作用的是 `detect_iq_absolute_stall()` 的二次确认条件——连续 3 个新鲜样本（约 60 ms）且速度下降 ≥8 rpm 或已 <5 rpm；刚性挡块会让电流在同一采样窗口内就冲到阈值的 1.3～1.5 倍，因此阈值取 5120 还是 6656 都同样命中。
+- 结论定位：档位只在“软阻挡/慢速顶住”场景（电流缓慢爬升、最终稳定在档位阈值附近）具备区分度；刚性撞击由 Iq 突变通道和二次确认主导，三档等效。
+- 若要让刚性阻挡也明显提前：必须调整 `od2_m0603_link.c` 的 `IQ_STALL_SPEED_DROP_RPM`（现 8）或 `IQ_STALL_CONFIRM_SAMPLES`（现 3），这属于判定逻辑改动，需单独出方案并重新标定，不能靠调电流阈值实现。
+- 验证方法教训：用手顶托盘边缘做对比时，两次施力差异导致触发位置为 95.4/96.1 mm，看似“档位无效”，实为施力不可重复。必须用固定位置硬挡块才能做档位间对比；同时挡块要只顶托盘前端边缘，压托盘上表面会先触发压力膜保护（`Pressure protection triggered mask=1`），测不到电机遇阻判据。
+- 状态：三档功能本身已验证正确（映射、持久化、协议读写、非法值拒绝均通过），此条只记录“档位效果的物理边界”。
+- 遗留风险：`IQ_STALL_SPEED_DROP_RPM=8` 与 `IQ_STALL_CONFIRM_SAMPLES=3` 是决定停车早晚的主要因素，且 8 rpm 门槛此前已有“纯负载下降 8.1 rpm 即误停”的记录（见本文另一条），两者存在相互制约，调整前需重新做负载与阻挡的对比测试。
+
+## 遇阻档位阈值与正常加速电流重叠的误停风险（2026-12-14，已实现待实机标定）
+
+- 现象背景：用户反馈小桌板遇阻即停不稳定，表现为“该停不停/停得晚”，希望通过协议按一档/二档/三档调节遇阻等级。
+- 直接证据（代码 + 既有实机数据）：判定链在 `od2_m0603_link.c` 的 `detect_iq_absolute_stall()`，除 Iq 绝对阈值外还要求连续 3 个新鲜样本（约 60 ms）且速度下降 ≥8 rpm 或已 <5 rpm；`State/current.md` 2026-12-11 记录自由匀速 Iq ≈ -3300 raw、加速峰值 ≈ -5000~-5200、带载峰值 6434~6973、真实阻挡 -6199~-11684 raw。
+- 风险：一档 5120 raw 低于正常加速峰值 5200 raw，若加速与阻挡窗口重叠可能提前停车；三档 6656 raw 低于带载峰值上沿 6973 raw，极端带载下可能与阻挡混淆。
+- 处理：档位只映射 Iq 绝对阈值，速度伴随门槛、确认样本数和位置无进展兜底全部保持原值；二档固定 6144 raw 与现网默认完全一致，因此不改档位时行为不变。现场若一档误停，先用 `keyboard stall-current` 微调，再把一档常量改为 5376 raw。
+- 另一处易错点（本次实现时遇到并改正）：新命令 `OD2_CMD_KEYBOARD_STALL_LEVEL` 必须追加在 `od2_command_type_t` 末尾。若插在中间会位移既有枚举数值，重演 2026-12-14“新增桌面命令枚举插入位置导致控制层路由拒绝”的同类问题；同时 `is_desk_command()` 使用的范围判断 `type >= OD2_CMD_DESK_UP && type <= OD2_CMD_DESK_OBSTACLE_RETRACT` 不受影响。
+- 状态：源码与文档已修改；未编译、未烧录。档位与阈值双向映射已在本机用独立小程序验证（越界返回 0，1/2/3 往返一致）。
+- 遗留风险：三个阈值均来自既有日志的统计区间而非逐台标定，最终值仍需按实机三档对比测试收敛；档位反查依赖阈值精确等于档位表值，现场用 `stall-current` 改过阈值后状态上报会是 0（自定义），属预期行为。
 ## adapter 不回复 ACK 导致清配对四次超时（2026-12-14，已修改待实机验证）
 
 - 现象：`SaveWindows2026_12_14_15-24-48.TXT` 中 generation 1～4 均输出 `BLE unpair waiting adapter ack`，约 2 s 后分别输出 `BLE unpair cancelled`；没有 ACK、本地删除或 `bLE` 显示。
@@ -690,13 +844,21 @@
 - 状态：🟡 代码已修改，待编译和实机验证。
 - 遗留风险：该参数作用于所有速度环控制帧，包括回零和位置控制输出，最终手感需实机确认。
 
+## 问题26：M0603 串口母线电流未读取导致电流恒为 0
+- 现象：`status`/BLE 的 `keyboard.current_ma` 恒为 0，无 `Motor total current` 日志；GPIO16 已固定给压力膜 A 路后旧 ADC 采样路径恒失败。
+- 原因：`sample_bus_current()` 每 20 ms 从固定返回 false 的 `bsp_tray_m0603b223_read_current()` 刷新 `bus_current_valid/bus_current_ma`；控制帧次反馈槽固定只请求 `IQ_CURRENT` 或 `POSITION`，从未请求 `BUS_CURRENT(0x02)`，串口解析函数无输入。
+- 解决：删除 M0603 电流 ADC 残留（`sample_bus_current()`、相关计时字段、平台 `read_current()` 接口及结构体）；控制帧次反馈槽恢复在 Iq/位置与母线电流间交替；`update_bus_current_sample()` 按 `raw × 4000 / 32767` 换算无符号绝对值 mA，`poll()`/`get_telemetry()` 按串口反馈新鲜度刷新 `bus_current_valid`，反馈超时调整为 250 ms；首次收到打印 `Motor bus current feedback online`。
+- 证据：`drivers/od2_m0603/drv_m0603b223_motor.c` 的 `next_control_secondary_feedback_type()`、`update_bus_current_sample()`、`bus_current_feedback_fresh()`、`poll()`；`platform/od2_platform/src/od2_platform.c` 已无 `read_current()`；`platform/od2_platform/include/bsp_tray.h` 已删除电流结构体和声明。
+- 状态：源码与文档已修改，待用户编译烧录和实机验证。
+- 遗留风险：次反馈槽交替使 Iq/母线样本间隔约翻倍，需实机确认 Iq 遇阻时序及 `Motor total current` 周期；GPIO16 仅归压力膜 A 路，不得再被其他模块复用。
+
 ## 问题25：压力膜与 M0603 电流采样共用 GPIO16
 - 现象：新板 GPIO16 同时被 M0603 电流采样和压力膜 A 路引用，二者不能同时工作。
 - 原因：参考工程压力膜固定使用 A=GPIO16、B=GPIO15（ADC2 通道 5/4），而当前驱动把 GPIO16 作为 M0603 供电电流 ADC。
-- 解决：GPIO16 固定分配给压力膜 A 路，ADC2 改为压力膜双路 12 bit/12 dB；M0603 电流 ADC 不再初始化，`bsp_tray_m0603b223_read_current()` 直接返回 false，M0603 启动只要求 UART 和供电桥就绪。
-- 证据：`platform/od2_platform/src/od2_platform.c` 的 ADC 初始化、`bsp_tray_m0603b223_init()` 条件和 `read_current()` 的固定 false 返回；GPIO16/15 对应 ESP32-S3 ADC2 通道 5/4。
+- 解决：GPIO16 固定分配给压力膜 A 路，ADC2 改为压力膜双路 12 bit/12 dB；M0603 电流 ADC 不再初始化，后于 2026-12-17 彻底删除 `bsp_tray_m0603b223_read_current()` 接口，电流全部改为串口反馈解析（见问题26）。
+- 证据：`platform/od2_platform/src/od2_platform.c` 的 ADC 初始化和 `bsp_tray_m0603b223_init()` 条件；GPIO16/15 对应 ESP32-S3 ADC2 通道 5/4。
 - 状态：源码已修改，待编译、烧录和实机验证。
-- 遗留风险：电流遥测无效，基于电流的外伸堵转和低电流自动清锁存失效，只能依赖 M0603 自身 `0x08` 堵转故障码；压力膜 A 路电压不得再被当作电流读取。
+- 遗留风险：压力膜 A 路电压不得被当作电流读取；GPIO16 仅用于压力膜 A 路。
 
 ## 问题26：BLE Mesh Node 未声明 Static OOB 导致配网被拒绝
 - 现象：Provisioner 建立 PB-GATT 链路并读取 Node 能力后，以 `Provisioning rejected: Static OOB required` 关闭链路；设备侧未收到网络信息，也未进入 AppKey 和 Vendor Model 配置。

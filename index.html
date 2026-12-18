@@ -48,7 +48,7 @@
   .row > button { flex: 1; }
   .grid-buttons { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
   .grid-buttons.three { grid-template-columns: repeat(3, 1fr); }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 8px; min-height: 0; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(5, minmax(0, 1fr)); gap: 8px; min-height: 0; }
   .chart { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; min-height: 0; }
   .chart h3 { font-size: 12px; color: var(--muted); font-weight: 500; margin: 0 0 4px; display: flex; justify-content: space-between; gap: 8px; }
   .chart canvas { flex: 1; width: 100%; min-height: 90px; }
@@ -101,14 +101,37 @@
       <input id="traySlider" type="range" min="0" max="225" value="100" style="width:100%">
       <div class="row"><label>速度 / rpm</label><input id="traySpeed" type="number" min="1" max="210" value="120"><button id="traySpeedSet">设置</button></div>
       <div class="row"><label>加速 / ms/rpm</label><input id="trayAccel" type="number" min="0" max="255" value="10"><button id="trayAccelSet">设置</button></div>
-      <div class="row"><label>Iq 绝对阈值</label><input id="trayCollisionLimit" type="number" min="1" max="32767" value="8192"><button id="trayCollisionLimitSet">设置</button></div>
-      <div class="row"><label>Iq 突变阈值</label><input id="trayCollisionDelta" type="number" min="1" max="32767" value="2048"><button id="trayCollisionDeltaSet">设置</button></div>
+      <div class="row"><label>遇阻档位</label>
+        <select id="trayStallLevel" title="一档最灵敏、四档最钝">
+          <option value="1">一档（1000，最灵敏）</option>
+          <option value="2" selected>二档（1400，默认）</option>
+          <option value="3">三档（1800）</option>
+          <option value="4">四档（2200，最钝）</option>
+        </select>
+        <button id="trayStallLevelSet">设置</button></div>
+      <div class="row"><label>母线防撞阈值</label><input id="trayCollisionLimit" type="number" min="1" max="32767" value="1400"><button id="trayCollisionLimitSet">设置</button></div>
       <div class="grid-buttons">
         <button id="trayStop">停止</button>
         <button id="trayEstop" class="danger">急停</button>
         <button id="trayHome">回零</button>
         <button id="trayClear">清障</button>
       </div>
+    </section>
+
+    <section class="card">
+      <h2>压力膜</h2>
+      <div class="row"><label>防撞档位</label>
+        <select id="pressureLevel" title="一档最灵敏、三档最钝">
+          <option value="1">一档（最灵敏）</option>
+          <option value="2" selected>二档（默认）</option>
+          <option value="3">三档（最钝）</option>
+        </select>
+        <button id="pressureLevelSet">设置</button></div>
+      <div class="row">
+        <button id="pressureCalibrateA">校准 A 路</button>
+        <button id="pressureCalibrateB">校准 B 路</button>
+      </div>
+      <p class="hint">一档 200、二档 400、三档 800 触发偏差，写入固件断电保持。校准需空载且静止，校准期间对应基准显示 --，基准不写 NVS。</p>
     </section>
 
     <section class="card">
@@ -142,6 +165,10 @@
     <div class="chart"><h3>小桌板位置 / mm <span id="trayValue">--</span></h3><canvas id="trayChart"></canvas></div>
     <div class="chart"><h3>TOF 距离 / mm <span id="tofValue">--</span></h3><canvas id="tofChart"></canvas></div>
     <div class="chart"><h3>小桌板速度 / rpm <span id="speedValue">--</span></h3><canvas id="speedChart"></canvas></div>
+    <div class="chart"><h3>压力膜 A 路 / raw <span id="pressureAValue">--</span></h3><canvas id="pressureAChart"></canvas></div>
+    <div class="chart"><h3>压力膜 B 路 / raw <span id="pressureBValue">--</span></h3><canvas id="pressureBChart"></canvas></div>
+    <div class="chart"><h3>压力膜 A 路电压 / mV <span id="pressureVoltAValue">--</span></h3><canvas id="pressureVoltAChart"></canvas></div>
+    <div class="chart"><h3>压力膜 B 路电压 / mV <span id="pressureVoltBValue">--</span></h3><canvas id="pressureVoltBChart"></canvas></div>
     <div class="chart wide"><h3>电机电流 <span id="currentValue">--</span></h3><canvas id="currentChart"></canvas></div>
   </section>
 
@@ -155,12 +182,22 @@
         <span>小桌板目标</span><span id="mTarget">--</span>
         <span>速度</span><span id="mSpeed">--</span>
         <span>Iq 电流</span><span id="mIq">--</span>
-        <span>Iq 突变</span><span id="mDelta">--</span>
-        <span>Iq 绝对阈值</span><span id="mLimit">--</span>
-        <span>Iq 突变阈值</span><span id="mDeltaLimit">--</span>
+        <span>母线电流</span><span id="mBus">--</span>
+        <span>母线防撞阈值</span><span id="mLimit">--</span>
+        <span>遇阻档位</span><span id="mStallLevel">--</span>
         <span>温度</span><span id="mTemp">--</span>
         <span>故障码</span><span id="mFault">--</span>
         <span>电流防撞</span><span id="mCollision">--</span>
+        <span>压力A 原始</span><span id="mPressureRawA">--</span>
+        <span>压力B 原始</span><span id="mPressureRawB">--</span>
+        <span>压力A 滤波</span><span id="mPressureA">--</span>
+        <span>压力B 滤波</span><span id="mPressureB">--</span>
+        <span>压力A 基准</span><span id="mPressureBaseA">--</span>
+        <span>压力B 基准</span><span id="mPressureBaseB">--</span>
+        <span>压力A 电压</span><span id="mPressureVoltA">--</span>
+        <span>压力B 电压</span><span id="mPressureVoltB">--</span>
+        <span>压力偏差</span><span id="mPressureDelta">--</span>
+        <span>压力档位</span><span id="mPressureLevel">--</span>
         <span>TOF</span><span id="mTof">--</span>
       </div>
     </section>
@@ -192,23 +229,32 @@ const COMMAND_IDS = {
   KEYBOARD_SPEED: 0x08, KEYBOARD_ACCELERATION: 0x09, KEYBOARD_STOP: 0x0A,
   KEYBOARD_EMERGENCY_STOP: 0x0B, KEYBOARD_HOME: 0x0C, KEYBOARD_CLEAR_FAULT: 0x0D,
   STATE_GET: 0x0E, KEYBOARD_COLLISION_LIMIT: 0x10, KEYBOARD_COLLISION_DELTA: 0x11,
+  KEYBOARD_STALL_LEVEL: 0x12, PRESSURE_LEVEL: 0x13,
+  PRESSURE_CALIBRATE_A: 0x14, PRESSURE_CALIBRATE_B: 0x15,
 };
 const COMMAND_NAMES = Object.fromEntries(Object.entries(COMMAND_IDS).map(([k, v]) => [v, k]));
 const INTEGER_COMMANDS = new Set([
   "DESK_HEIGHT", "DESK_GEAR_RUN", "DESK_GEAR_SAVE", "DESK_SPEED_LIMIT",
   "DESK_RUN_SPEED", "KEYBOARD_SPEED", "KEYBOARD_ACCELERATION",
-  "KEYBOARD_COLLISION_LIMIT", "KEYBOARD_COLLISION_DELTA",
+  "KEYBOARD_COLLISION_LIMIT", "KEYBOARD_COLLISION_DELTA", "KEYBOARD_STALL_LEVEL",
+  "PRESSURE_LEVEL",
 ]);
 const MOTION_ACTIONS = { stop: 0, up: 1, down: 2, emergency_stop: 3 };
 
 const windowSeconds = 60;
 const maxPoints = 3600;
+/* ADC 为 12 bit、12 dB 衰减，上位机按 3300 mV 满量程换算打压电压波形。 */
+const ADC_RAW_MAX = 4095;
+const ADC_FULL_SCALE_MV = 3300;
 const series = {
   desk: [], tray: [], tof: [], speed: [], current: [],
+  pressureA: [], pressureB: [], pressureVoltA: [], pressureVoltB: [],
 };
 let latest = null;
 let originSeconds = null;
 let collisionLatched = false;
+/* 记录是否已在页面日志提示过母线电流字段上线，避免每帧刷屏。 */
+let busLogged = false;
 let port = null;
 let reader = null;
 let keepReading = false;
@@ -283,7 +329,8 @@ function decodeState(payload) {
     targetUm: view.getInt32(17, true),
     speedRaw: view.getInt16(21, true),
     iqRaw: view.getInt16(23, true),
-    iqDelta: view.getInt16(25, true),
+    /* 偏移 25 复用为母线电流原始值，与 od_studio 的 kb_bus_raw 保持一致。 */
+    busRaw: view.getInt16(25, true),
     collisionLimit: view.getInt32(27, true),
     collisionDelta: payload.length >= 43 ? view.getInt32(39, true) : null,
     temperature: view.getInt8(31),
@@ -291,7 +338,25 @@ function decodeState(payload) {
     flags: view.getUint16(33, true),
     tof: view.getInt16(35, true),
     tofFlags: view.getUint8(37),
+    stallLevel: payload.length >= 43 ? view.getUint8(38) : 0,
+    /* 54 字节帧追加压力膜遥测；58 字节帧再追加 A/B 原始值；43 字节旧帧压力字段按无效处理。 */
+    pressureFilteredA: payload.length >= 54 ? view.getInt16(43, true) : null,
+    pressureFilteredB: payload.length >= 54 ? view.getInt16(45, true) : null,
+    pressureBaselineA: payload.length >= 54 ? view.getInt16(47, true) : null,
+    pressureBaselineB: payload.length >= 54 ? view.getInt16(49, true) : null,
+    pressureDelta: payload.length >= 54 ? view.getUint16(51, true) : null,
+    pressureLevel: payload.length >= 54 ? view.getUint8(53) : null,
+    pressureRawA: payload.length >= 58 ? view.getInt16(54, true) : null,
+    pressureRawB: payload.length >= 58 ? view.getInt16(56, true) : null,
   };
+}
+
+function rawToMv(value) {
+  return value === null || value === undefined || value < 0 ? null : (value * ADC_FULL_SCALE_MV) / ADC_RAW_MAX;
+}
+
+function fmtMv(value) {
+  return value === null || value === undefined ? "--" : value.toFixed(1);
 }
 
 function applyState(state) {
@@ -303,7 +368,20 @@ function applyState(state) {
   pushPoint(series.tray, x, state.positionUm >= 0 ? state.positionUm / 1000 : null);
   pushPoint(series.tof, x, state.tof >= 0 ? state.tof : null);
   pushPoint(series.speed, x, state.speedRaw / 10);
-  pushPoint(series.current, x, state.iqRaw, state.collisionLimit);
+  /* 电流图第一通道为 Iq，第二通道为偏移 25 上报的母线电流原始值。 */
+  pushPoint(series.current, x, state.iqRaw, state.busRaw);
+  /* 首次收到非零母线原始值时在页面日志提示一次，确认母线字段已上线。 */
+  if (!busLogged && state.busRaw !== 0) {
+    busLogged = true;
+    log(`Bus current telemetry raw=${state.busRaw}`);
+  }
+  // 原始值在 54 字节旧帧中可能为 null，滤波值有效时仍保留该采样点。
+  if (state.pressureFilteredA !== null) pushPressurePoint(series.pressureA, x, state.pressureFilteredA, state.pressureRawA);
+  if (state.pressureFilteredB !== null) pushPressurePoint(series.pressureB, x, state.pressureFilteredB, state.pressureRawB);
+  const voltA = rawToMv(state.pressureFilteredA);
+  const voltB = rawToMv(state.pressureFilteredB);
+  if (voltA !== null) pushPressurePoint(series.pressureVoltA, x, voltA, rawToMv(state.pressureRawA));
+  if (voltB !== null) pushPressurePoint(series.pressureVoltB, x, voltB, rawToMv(state.pressureRawB));
   const collision = (state.flags & 0x80) !== 0 || state.fault === 0x80;
   if (collision && !collisionLatched) {
     series.current.push({ x, marker: true });
@@ -315,6 +393,15 @@ function applyState(state) {
 function pushPoint(list, x, ...values) {
   if (values.some((value) => value === null || value === undefined)) return;
   list.push({ x, values });
+  trimSeries(list, x);
+}
+
+function pushPressurePoint(list, x, filtered, raw) {
+  list.push({ x, filtered, raw });
+  trimSeries(list, x);
+}
+
+function trimSeries(list, x) {
   const cutoff = x - windowSeconds;
   while (list.length && list[0].x < cutoff) list.shift();
   while (list.length > maxPoints) list.shift();
@@ -329,16 +416,16 @@ function updateReadouts(state) {
   $("trayValue").textContent = state.positionUm < 0 ? "--" : (state.positionUm / 1000).toFixed(1);
   $("tofValue").textContent = optional(state.tof);
   $("speedValue").textContent = (state.speedRaw / 10).toFixed(1);
-  $("currentValue").textContent = `Iq ${state.iqRaw} / Δ ${state.iqDelta} / 绝对阈值 ${state.collisionLimit} / 突变阈值 ${state.collisionDelta ?? "--"}`;
+  $("currentValue").textContent = `Iq ${state.iqRaw} / 母线 ${state.busRaw} / 母线阈值 ${state.collisionLimit}`;
   $("mDesk").textContent = optional(state.desk);
   $("mDeskTarget").textContent = optional(state.deskTarget);
   $("mPos").textContent = state.positionUm < 0 ? "--" : (state.positionUm / 1000).toFixed(1);
   $("mTarget").textContent = state.targetUm < 0 ? "--" : (state.targetUm / 1000).toFixed(1);
   $("mSpeed").textContent = (state.speedRaw / 10).toFixed(1);
   $("mIq").textContent = state.iqRaw;
-  $("mDelta").textContent = state.iqDelta;
+  $("mBus").textContent = state.busRaw;
   $("mLimit").textContent = state.collisionLimit;
-  $("mDeltaLimit").textContent = state.collisionDelta ?? "--";
+  $("mStallLevel").textContent = state.stallLevel > 0 ? `${state.stallLevel} 档` : "自定义";
   $("mTemp").textContent = state.temperature;
   const fault = $("mFault");
   fault.textContent = state.fault === 0 ? "无" : `0x${state.fault.toString(16).padStart(2, "0").toUpperCase()}`;
@@ -347,6 +434,28 @@ function updateReadouts(state) {
   const isCollision = (state.flags & 0x80) !== 0 || state.fault === 0x80;
   collision.textContent = isCollision ? "触发" : "正常";
   collision.classList.toggle("fault", isCollision);
+  const optionalPressure = (value) => (value === null || value < 0) ? "--" : String(value);
+  const pressureHeader = (filtered, raw, baseline) => filtered === null ? "--"
+    : `原 ${optionalPressure(raw)} / 滤 ${filtered} / 基 ${optionalPressure(baseline)} / Δ ${state.pressureDelta ?? "--"}`;
+  $("pressureAValue").textContent = pressureHeader(state.pressureFilteredA, state.pressureRawA, state.pressureBaselineA);
+  $("pressureBValue").textContent = pressureHeader(state.pressureFilteredB, state.pressureRawB, state.pressureBaselineB);
+  const voltA = rawToMv(state.pressureFilteredA);
+  const voltB = rawToMv(state.pressureFilteredB);
+  $("pressureVoltAValue").textContent = voltA === null ? "--"
+    : `原 ${fmtMv(rawToMv(state.pressureRawA))} / 滤 ${fmtMv(voltA)} / 基 ${fmtMv(rawToMv(state.pressureBaselineA))} mV`;
+  $("pressureVoltBValue").textContent = voltB === null ? "--"
+    : `原 ${fmtMv(rawToMv(state.pressureRawB))} / 滤 ${fmtMv(voltB)} / 基 ${fmtMv(rawToMv(state.pressureBaselineB))} mV`;
+  $("mPressureRawA").textContent = optionalPressure(state.pressureRawA);
+  $("mPressureRawB").textContent = optionalPressure(state.pressureRawB);
+  $("mPressureA").textContent = optionalPressure(state.pressureFilteredA);
+  $("mPressureB").textContent = optionalPressure(state.pressureFilteredB);
+  $("mPressureBaseA").textContent = optionalPressure(state.pressureBaselineA);
+  $("mPressureBaseB").textContent = optionalPressure(state.pressureBaselineB);
+  $("mPressureVoltA").textContent = fmtMv(voltA);
+  $("mPressureVoltB").textContent = fmtMv(voltB);
+  $("mPressureDelta").textContent = state.pressureDelta ?? "--";
+  $("mPressureLevel").textContent = state.pressureLevel === null ? "--"
+    : state.pressureLevel > 0 ? `${state.pressureLevel} 档` : "自定义";
   $("mTof").textContent = optional(state.tof);
 }
 
@@ -403,7 +512,7 @@ function handleFrame(body) {
   const command = body[0];
   const payload = body.slice(1);
   if (command === CMD_STATE) {
-    if (payload.length === 39 || payload.length === 43) applyState(decodeState(payload));
+    if (payload.length === 39 || payload.length === 43 || payload.length === 54 || payload.length === 58) applyState(decodeState(payload));
     return;
   }
   if (command === CMD_ACK || command === CMD_ERROR) {
@@ -451,6 +560,8 @@ async function connect() {
     return;
   }
   keepReading = true;
+  /* 重新连接后允许再次提示母线电流字段上线。 */
+  busLogged = false;
   $("connect").disabled = true;
   $("disconnect").disabled = false;
   $("protoOn").disabled = false;
@@ -555,8 +666,9 @@ function drawCurrent(list) {
   const points = list.filter((point) => !point.marker);
   if (points.length < 2) return;
   const iq = points.map((point) => point.values[0]);
-  const limit = latest ? latest.collisionLimit : 8192;
-  const [min, max] = range([...iq, 0, limit]);
+  const bus = points.map((point) => point.values[1]);
+  const limit = latest ? latest.collisionLimit : 1400;
+  const [min, max] = range([...iq, ...bus, 0, limit]);
   const endX = points[points.length - 1].x;
   const startX = Math.max(0, endX - windowSeconds);
   context.strokeStyle = "#34d399";
@@ -568,7 +680,22 @@ function drawCurrent(list) {
     if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
   });
   context.stroke();
-  // 阈值与 Iq 共用同一量纲，直接画参考线。
+  /* 母线电流原始值叠加在 Iq 之后的第二通道，使用蓝色与 Iq 区分。 */
+  context.strokeStyle = "#38bdf8";
+  context.lineWidth = 1.4;
+  context.beginPath();
+  bus.forEach((value, index) => {
+    const x = ((points[index].x - startX) / windowSeconds) * width;
+    const y = height - ((value - min) / (max - min || 1)) * height;
+    if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+  });
+  context.stroke();
+  context.font = "10px Consolas";
+  context.fillStyle = "#34d399";
+  context.fillText(`Iq ${iq[iq.length - 1]}`, 4, 12);
+  context.fillStyle = "#38bdf8";
+  context.fillText(`母线 ${bus[bus.length - 1]}`, 4, 26);
+  // 母线防撞阈值与母线电流共用同一 raw 量纲，直接画参考线。
   const limitY = height - ((limit - min) / (max - min || 1)) * height;
   context.strokeStyle = "#fbbf24";
   context.setLineDash([4, 4]);
@@ -579,12 +706,70 @@ function drawCurrent(list) {
   context.setLineDash([]);
   context.fillStyle = "#fbbf24";
   context.font = "10px Consolas";
-  context.fillText(`Iq 碰撞阈值 ${limit}`, width - 130, Math.max(12, limitY - 4));
+  context.fillText(`母线防撞阈值 ${limit}`, width - 130, Math.max(12, limitY - 4));
   context.fillStyle = "#ef4444";
   list.filter((point) => point.marker).forEach((point) => {
     const x = ((point.x - startX) / windowSeconds) * width;
     context.fillRect(x, 0, 1.5, height);
   });
+}
+
+/* 单路压力膜波形：原始细线、滤波实线、空载基准绿色虚线与基准±delta 触发上下限橙红点线。 */
+function drawPressureChannel(canvasId, list, baselineRaw, color, isVoltage) {
+  const { context, width, height } = resize($(canvasId));
+  context.clearRect(0, 0, width, height);
+  drawGrid(context, width, height);
+  if (list.length < 2) return;
+  const filteredValues = list.map((point) => point.filtered);
+  const rawValues = list.map((point) => point.raw).filter((value) => value !== null && value !== undefined);
+  const delta = latest ? latest.pressureDelta : null;
+  const convert = isVoltage ? rawToMv : (value) => value;
+  const baseline = baselineRaw !== null && baselineRaw >= 0 ? convert(baselineRaw) : null;
+  const upper = baseline !== null && delta !== null ? convert(baselineRaw + delta) : null;
+  // 下限低于 ADC 量程 0 时按 0 显示，避免低基准场景出现负数阈值。
+  const lower = baseline !== null && delta !== null ? convert(Math.max(0, baselineRaw - delta)) : null;
+  const scale = [...filteredValues, ...rawValues, ...[baseline, upper, lower].filter((value) => value !== null)];
+  const [min, max] = range(scale);
+  const endX = list[list.length - 1].x;
+  const startX = Math.max(0, endX - windowSeconds);
+  const toY = (value) => height - ((value - min) / (max - min)) * height;
+  const plotLine = (values, stroke, lineWidth, dash = []) => {
+    context.strokeStyle = stroke;
+    context.lineWidth = lineWidth;
+    context.setLineDash(dash);
+    context.beginPath();
+    let started = false;
+    values.forEach((value, index) => {
+      if (value === null || value === undefined) { started = false; return; }
+      const x = ((list[index].x - startX) / windowSeconds) * width;
+      if (!started) { context.moveTo(x, toY(value)); started = true; } else context.lineTo(x, toY(value));
+    });
+    context.stroke();
+    context.setLineDash([]);
+  };
+  plotLine(rawValues, "#8fa3c4", 1);
+  plotLine(filteredValues, color, 1.8);
+  if (baseline !== null) plotLine(filteredValues.map(() => baseline), "#22c55e", 1.2, [4, 4]);
+  if (upper !== null) plotLine(filteredValues.map(() => upper), "#ef4444", 1.2, [2, 3]);
+  if (lower !== null) plotLine(filteredValues.map(() => lower), "#ef4444", 1.2, [2, 3]);
+  context.fillStyle = "#8fa3c4";
+  context.font = "10px Consolas";
+  const unit = isVoltage ? "mV" : " raw";
+  context.fillText(`${max.toFixed(1)}${unit}`, 4, 12);
+  context.fillText(`${min.toFixed(1)}${unit}`, 4, height - 4);
+  context.font = "10px Consolas";
+  if (baseline !== null) {
+    context.fillStyle = "#22c55e";
+    context.fillText(`基准 ${baseline.toFixed(1)}`, width - 96, Math.min(height - 3, toY(baseline) + 11));
+  }
+  if (upper !== null) {
+    context.fillStyle = "#ef4444";
+    context.fillText(`上限 ${upper.toFixed(1)}`, width - 96, Math.max(12, toY(upper) - 3));
+  }
+  if (lower !== null) {
+    context.fillStyle = "#ef4444";
+    context.fillText(`下限 ${lower.toFixed(1)}`, width - 96, Math.min(height - 3, toY(lower) + 11));
+  }
 }
 
 function range(values) {
@@ -609,6 +794,10 @@ function drawAll() {
   drawSingle("trayChart", series.tray, "#a78bfa", "mm");
   drawSingle("tofChart", series.tof, "#f472b6", "mm");
   drawSingle("speedChart", series.speed, "#fbbf24", "rpm");
+  drawPressureChannel("pressureAChart", series.pressureA, latest ? latest.pressureBaselineA : null, "#38bdf8", false);
+  drawPressureChannel("pressureBChart", series.pressureB, latest ? latest.pressureBaselineB : null, "#a78bfa", false);
+  drawPressureChannel("pressureVoltAChart", series.pressureVoltA, latest ? latest.pressureBaselineA : null, "#38bdf8", true);
+  drawPressureChannel("pressureVoltBChart", series.pressureVoltB, latest ? latest.pressureBaselineB : null, "#a78bfa", true);
   drawCurrent(series.current);
 }
 
@@ -649,8 +838,11 @@ function bindControls() {
   $("traySlider").addEventListener("change", () => sendCommand("KEYBOARD_POSITION", Number($("trayPosition").value)));
   $("traySpeedSet").addEventListener("click", () => sendCommand("KEYBOARD_SPEED", Number($("traySpeed").value)));
   $("trayAccelSet").addEventListener("click", () => sendCommand("KEYBOARD_ACCELERATION", Number($("trayAccel").value)));
+  $("trayStallLevelSet").addEventListener("click", () => sendCommand("KEYBOARD_STALL_LEVEL", Number($("trayStallLevel").value)));
+  $("pressureLevelSet").addEventListener("click", () => sendCommand("PRESSURE_LEVEL", Number($("pressureLevel").value)));
+  $("pressureCalibrateA").addEventListener("click", () => sendCommand("PRESSURE_CALIBRATE_A"));
+  $("pressureCalibrateB").addEventListener("click", () => sendCommand("PRESSURE_CALIBRATE_B"));
   $("trayCollisionLimitSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_LIMIT", Number($("trayCollisionLimit").value)));
-  $("trayCollisionDeltaSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_DELTA", Number($("trayCollisionDelta").value)));
   $("trayStop").addEventListener("click", () => sendCommand("KEYBOARD_STOP"));
   $("trayEstop").addEventListener("click", () => sendCommand("KEYBOARD_EMERGENCY_STOP"));
   $("trayHome").addEventListener("click", () => sendCommand("KEYBOARD_HOME"));
