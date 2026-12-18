@@ -1,3 +1,12 @@
+## 档位成功后取消被拒绝导致客户端保留停止目标（2026-12-17，已修改待验证）
+
+- 现象：档位动作已成功并回到空闲后，adapter 对同一 `action_id` 的延迟取消持续收到 `ESP_ERR_INVALID_STATE`；客户端随后把桌面和小桌板锁存在停止未确认状态。
+- 原因：`cancel_gear_request()` 只接受当前活动档位，档位完成后直接返回拒绝，没有区分“同一动作已经正常结束”和“无关或无效动作”。
+- 解决：无活动档位时，若请求标识匹配最近终态档位且结果不是 `IDLE`，返回 `ESP_OK` 并记录 `Gear cancel already satisfied`；不改变档位状态，也不再次结束原动作。其他取消仍拒绝。
+- 证据：设备日志中 `Gear completed` 后出现相同 `action_id` 的 `Gear cancel ignored`；当前控制层无活动档位且 `gear_action.status=succeeded`。
+- 状态：源码已修改，待编译、烧录和客户端恢复流程验证。
+- 遗留风险：该处理只覆盖固件当前保留的最近一个终态档位；若已被更晚档位覆盖，旧标识取消仍会被拒绝。客户端跨断线或换 boot 的旧资源锁清理仍需独立保证。
+
 ## adapter 不回复 ACK 导致清配对四次超时（2026-12-14，已修改待实机验证）
 
 - 现象：`SaveWindows2026_12_14_15-24-48.TXT` 中 generation 1～4 均输出 `BLE unpair waiting adapter ack`，约 2 s 后分别输出 `BLE unpair cancelled`；没有 ACK、本地删除或 `bLE` 显示。

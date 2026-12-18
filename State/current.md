@@ -1,3 +1,43 @@
+# 直连广播请求 +12 dBm 发射功率（2026-12-17，已修改待验证）
+
+- 需求：提高直连扩展广播发射功率，同时不影响 Mesh 广播功率。
+- `applications/od2_ble/src/od2_ble.c`：新增 `BLE_DIRECT_ADV_TX_POWER_DBM=12`，只在直连扩展广播实例的 `ble_gap_ext_adv_params.tx_power` 中请求 `+12 dBm`；配置时接收控制器返回的 `selected_tx_power` 并打印请求值和实际选择值。
+- 不变项：直连广播间隔 60～100 ms、Legacy 可连接可扫描属性、1M PHY、广播载荷及 Mesh 的参数均不修改；Mesh 继续使用 `0x7F` 不指定功率。
+- 资源影响：仅增加一个配置阶段局部变量和启动日志，不增加任务、队列、缓冲或动态内存；提高发射功率会增加射频功耗和设备发热。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待确认日志 `BLE direct advertising power requested=12 selected=<实际值>`，并确认控制器实际选择值为 12 或记录其硬件上限。
+
+# 直连广播加速并降低 Mesh 数据空口占用（2026-12-17，已修改待验证）
+
+- 需求：将共存时的直连广播从 200～250 ms 提升到 60～100 ms，同时降低 Mesh 优先级和空口占用。
+- `applications/od2_ble/src/od2_ble.c`：共存直连扩展广播间隔调整为 `96～160` 个 0.625 ms 单位，即随机 60～100 ms；Legacy 可连接可扫描广播、1M PHY 和默认信道保持不变。
+- `applications/od2_ble/src/od2_ble_mesh.c`：`s_config_server.net_transmit` 从 `ESP_BLE_MESH_TRANSMIT(2, 20)` 改为 `ESP_BLE_MESH_TRANSMIT(0, 20)`，每个 Mesh 网络消息由 3 帧降为 1 帧；Relay 保持关闭，Friend 保持不支持。档位应用层仍按同一载荷和 TID 发送 5 次，每次间隔 200 ms，因此一次档位的实际空口帧由最多 15 帧降为 5 帧。
+- 不变项：Mesh PB-ADV 配网重发、PB-GATT/Proxy 广播参数、5 个档位广播事务的 200 ms 调度、直连载荷和发射功率均不变。
+- 资源影响：不新增任务、缓冲或动态内存；直连广播频率提高会增加射频与功耗负载，Mesh 普通网络消息失去网络层三次冗余。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待回归直连扫描和重连速度、Mesh 配网、档位五次广播的实际到达、普通 Mesh 状态回复丢包和控制器错误日志。
+
+# 档位取消接口增加最近终态幂等语义（2026-12-17，已修改待验证）
+
+- 需求：已结束档位收到相同 `action_id` 的延迟取消时不再返回 `ESP_ERR_INVALID_STATE`，避免 adapter 将完成后的取消重试判为停止未确认。
+- `applications/od2_control/src/od2_control.c`：`cancel_gear_request()` 在无活动档位时比较请求标识与 `s_gear_operation.action_id`；匹配最近终态动作且结果不是 `IDLE` 时记录 `Gear cancel already satisfied` 并返回 `ESP_OK`，不修改档位状态、不再次结束原动作。空标识、未知标识或活动动作不匹配仍拒绝。
+- 影响范围：仅 BLE/串口/控制命令共用的档位取消语义；活动档位取消、桌面、小桌板、随动、电机驱动和协议格式不变。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待确认动作完成后重复相同取消得到受理成功，且不会再次进入取消流程或再次结束原动作。
+
+# USB 终端 Mesh 单独退网命令（2026-12-17，已修改待验证）
+
+- 需求：新增 USB 串口终端命令 `mesh reset`，仅让当前节点退出 BLE Mesh 网络，不清直连 BLE 配对和业务 NVS。
+- `applications/od2_ble/src/od2_ble.c`：新增 `prv_handle_mesh_command()`、`s_mesh_console_command` 和 `od2_ble_register_console_commands()`；命令严格解析为无参数 `mesh reset`，同步返回 `accepted` 或 `rejected`，实际退网复用 `od2_ble_request_mesh_reset()`。
+- `applications/od2_ble/CMakeLists.txt` 增加 `od2_console` 依赖；`main/app_main.c` 在 BLE 启动后、终端启动前注册命令。命令不经过控制任务，不停止运动或更改控制状态。
+- 资源影响：仅新增一个静态命令描述，不新增任务、队列、定时器、缓冲区或动态内存。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待执行 `help` 确认命令存在，执行 `mesh reset` 后依次确认 `Mesh leave request queued`、`Mesh leave reset submitted`、`Mesh network reset complete` 和 `Mesh provisioning enabled after reset`，并确认直连配对仍保留。
+
+# Mesh 独立名称与档位五次广播（2026-12-17，已修改待验证）
+
+- 需求：Mesh PB-GATT 使用 `ODM_<蓝牙 MAC>`，直连继续使用 `OD_<蓝牙 MAC>`；本机档位执行后重复广播 5 次，每次间隔 200 ms。
+- `applications/od2_ble/src/od2_ble_mesh.c`：`od2_ble_mesh_start()` 生成并校验 17 字节 Mesh 名称缓冲区，仅传给未配网 Mesh 名称接口；`gear_event_callback()` 编码一次载荷和 TID 后立即发送，由 `od2_ble_mesh_tick()` 调用 `service_gear_broadcast()` 推进剩余 4 次发送。单槽邮箱在重叠档位变化时覆盖旧事务，发送、复位和停止路径均检查或清理待发状态。
+- 不变项：直连 BLE 名称及广播布局不变；SET/STATUS 仍使用独立操作码，Relay 保持关闭，TID 仍为 RAM 递增，不恢复 NVS 持久化、pending 表或受理后回复逻辑。
+- 资源影响：新增 17 字节名称缓冲区和单槽广播状态，不新增任务、队列、定时器或动态分配；发送间隔受现有协议任务 20 ms 节拍影响，实际为 200～220 ms。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待确认启动日志出现 `Mesh device name ready name=ODM_...`，一次档位执行出现 5 条同一 TID 的 `Mesh gear broadcast attempt` 且间隔约 200 ms。
+
 # 远程推送前同步规则（2026-12-14，已修改）
 
 - 更新 `D:\Code\od2_ble\AGENTS.md` 和 `D:\Code\novos-adapter-desk-c\AGENTS.md`：推送远程前必须先拉取目标远程基线并完成合并或变基，确认无冲突后再推送；冲突语义不明确时必须向用户澄清。
