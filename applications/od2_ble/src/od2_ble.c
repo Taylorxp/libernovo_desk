@@ -50,6 +50,8 @@ enum {
     BLE_FRAME_LIMIT = 509U,
     BLE_IDENTITY_LIMIT = 512U,
     BLE_MTU_RETRY_MS = 500U,
+    /* 直连广播请求功率，实际生效值由控制器能力决定，单位 dBm。 */
+    BLE_DIRECT_ADV_TX_POWER_DBM = 12,
 #if CONFIG_APP_ENABLE_BLE_MESH
     /* 共存时将直连广播间隔限制为 200～250 ms，单位为 0.625 ms。 */
     BLE_DIRECT_ADV_INTERVAL_MIN = 320U,
@@ -351,6 +353,7 @@ static int start_advertising(void)
     int result = 0;
     if (!s_advertising_configured) {
         uint8_t address_type = 0U;
+        int8_t selected_tx_power = 0;
         if (ble_hs_id_infer_auto(0, &address_type) != 0) {
             return BLE_HS_EUNKNOWN;
         }
@@ -361,11 +364,15 @@ static int start_advertising(void)
             .own_addr_type = address_type,
             .primary_phy = BLE_HCI_LE_PHY_1M,
             .secondary_phy = BLE_HCI_LE_PHY_1M,
+            /* 只提升直连广播发射功率，Mesh 仍使用控制器默认功率。 */
+            .tx_power = (int8_t)BLE_DIRECT_ADV_TX_POWER_DBM,
             .itvl_min = BLE_DIRECT_ADV_INTERVAL_MIN,
             .itvl_max = BLE_DIRECT_ADV_INTERVAL_MAX,
         };
-        result = ble_gap_ext_adv_configure(BLE_ADV_INSTANCE, &params, NULL, gap_event, NULL);
+        result = ble_gap_ext_adv_configure(BLE_ADV_INSTANCE, &params, &selected_tx_power, gap_event, NULL);
         if (result == 0) {
+            ESP_LOGI(TAG, "BLE direct advertising power requested=%d selected=%d",
+                     BLE_DIRECT_ADV_TX_POWER_DBM, (int)selected_tx_power);
             result = set_advertising_data(false);
         }
         if (result == 0) {
