@@ -1,3 +1,27 @@
+# M0603 移除 Iq 电流遇阻判据（2026-12-18，已修改待编译验证）
+
+- 需求：遇阻判定不再依赖 Iq 电流，只保留母线电流判据、位置进度看门狗和电机 0x08 故障位。
+- 修改文件与函数：
+  - `drivers/od2_m0603/od2_m0603_link.c`：删除 `detect_iq_jump()`、`detect_iq_absolute_stall()`、`iq_stall_sample_ready()`、`reset_iq_jump_tracking()`、`reset_iq_absolute_tracking()`、`reset_iq_stall_tracking()` 及对应 Iq 窗口/计数/速度参考常量；`PROGRESS_STALL_DECEL_MARGIN_MM` 仅由位置进度看门狗使用；`update_outward_stall()` 改为仅接收母线触发与电机故障位；`update_generic_speed_loop_stall()` 改为仅接收母线触发且只检查 `bus_current_valid`；`link_task()` 只调用 `detect_bus_stall()`、`update_outward_stall()`、`update_generic_speed_loop_stall()` 和 `update_speed_loop_progress_stall()`；所有停车/回零/目标入口统一调用 `reset_bus_stall_tracking()`；位置进度日志改为输出母线字段。
+  - `drivers/od2_m0603/README.md`、`docs/压力膜/防撞逻辑说明.md`：同步遇阻判据改为母线、位置看门狗、电机故障位三条路径，Iq 仅保留遥测兼容。
+  - 保留未改：Iq 串口解析、快照 Iq 字段、`speed_loop_stall_current_raw` 配置项、`keyboard stall-current`/`stall-level` 命令、状态帧偏移 23/27 及上位机代码，避免协议和上位机兼容性变化。
+- 影响范围：M0603 外伸和收回遇阻不再被 Iq 阈值或 Iq 样本有效性影响；外伸母线触发锁存外端，收回母线触发上报 `BLOCKED` 且不锁存外端；回零仍由位置进度看门狗保护。
+- 验证情况：源码与文档已修改，未执行编译和实机测试；待用户编译烧录后验证空载双向、外伸/收回施阻、硬撞击响应时间、低母线堵转由看门狗兜底、回零、旧配置迁移及两个 30 s 资源日志周期。
+
+# M0603 双向母线电流遇阻判据（2026-12-18，已修改待编译验证）
+
+- 需求：结合 2026-12-18 CSV/HTML 实测，正常运动母线电流稳定在低值（非锁存中位数 86 raw、稳定外伸中位数 106 raw），有阻力时升至 2000～3400 raw；将母线电流作为外伸和收回双向遇阻主判据，且不以速度变化作为前提条件。
+- 修改文件与函数：
+  - `drivers/od2_m0603/drv_m0603b223_motor.c`：`motor_comm_t` 增加 `bus_current_sequence`，`update_bus_current_sample()` 每收到新母线帧递增，`drv_m0603b223_motor_get_telemetry()` 透传；`speed_loop_stop_reason_text()` 增加母线停车原因。
+  - `drivers/od2_m0603/include/drv_m0603b223_motor.h`：遥测增加 `bus_current_sequence`，停车原因枚举增加 `DRV_M0603B223_SPEED_LOOP_STOP_BUS_CURRENT`。
+  - `drivers/od2_m0603/include/od2_m0603_link.h`：快照增加 `bus_current_valid`、`bus_current_sequence`。
+  - `drivers/od2_m0603/od2_m0603_link.c`：`update_snapshot()` 复制母线有效性和序号；新增 `reset_bus_stall_tracking()`、`detect_bus_stall()`；`detect_bus_stall()` 要求速度环运动、原点有效、母线反馈新鲜、目标与位置差大于 0.5 mm，连续 3 个新鲜母线样本达到阈值即确认，不判断速度；`update_outward_stall()` 外伸母线触发立即停车、上报 `OUTER_BLOCKED` 并锁存外端；`update_generic_speed_loop_stall()` 收回母线触发按 `BLOCKED` 停车且不锁存外端；`link_task()` 接入母线判定，`reset_iq_stall_tracking()` 同步清零母线计数。
+  - `drivers/od2_m0603/include/od2_m0603_config.h`、`od2_m0603_config.c`：新增参数 `OD2_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW` 与字段 `speed_loop_stall_bus_current_raw`，默认 1024 raw、校验范围 1..32767；配置版本 v11 升 v12，新增 v7～v11 旧布局迁移并补默认值 1024 raw。
+  - `main/od2_m0603_driver_adapter.c`：`prv_print_motor_config()` 输出新阈值，`prv_parse_config_param()` 增加 `bus_stall_current` 名称映射。
+  - `drivers/od2_m0603/README.md`、`docs/压力膜/防撞逻辑说明.md`：同步遇阻判据和参数版本说明。
+- 影响范围：仅固件端 M0603 速度环遇阻判定、配置表与调试参数；状态帧协议偏移未改，上位机“防撞阈值”仍显示 Iq 阈值；回零过程不参与母线判据；Iq 突变、Iq 绝对值和位置进度看门狗继续作为兜底。
+- 验证情况：源码与文档已修改，按项目规则未执行编译与实机测试；待用户编译烧录后验证空载双向不误触发、外伸/收回施阻能停车、收回遇阻不锁存外端、低电流低母线堵转由看门狗兜底、回零正常、旧 NVS 配置迁移和两个 30 s 资源日志周期。
+
 # 上位机删除电机电流图 ΔIq 波形（2026-12-17，已修改待用户验证）
 
 - 需求：上位机不需要 ΔIq（相邻状态帧 Iq 差值）波形，删除桌面版与网页版的 ΔIq 曲线、读数及相关计算。
