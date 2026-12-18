@@ -5,6 +5,7 @@
 #include "od2_ble_internal.h"
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "ble_mesh_protocol.h"
@@ -59,11 +60,21 @@ void od2_ble_mesh_tick(uint32_t now_ms)
 #define MESH_PROVISION_SETTLE_MS 2000U
 #define MESH_NOTIFY_QUEUE_LENGTH 4U
 #define MESH_OOB_TYPE_STATIC (1U << 0)
+#define MESH_BROADCAST_ATTEMPTS 5U
+#define MESH_BROADCAST_INTERVAL_MS 200U
 
 typedef struct mesh_recent_entry {
     uint16_t source;
     uint32_t tid;
 } mesh_recent_entry_t;
+
+typedef struct mesh_broadcast_state {
+    uint8_t payload[BLE_MESH_GEAR_PAYLOAD_LEN];
+    uint32_t tid;
+    uint32_t due_ms;
+    uint16_t app_idx;
+    uint8_t remaining;
+} mesh_broadcast_state_t;
 
 typedef enum mesh_reset_phase {
     MESH_RESET_IDLE = 0,
@@ -74,6 +85,8 @@ typedef enum mesh_reset_phase {
 static const char *TAG = "od2_mesh";
 static bool s_initialized;
 static uint8_t s_uuid[OD2_MESH_UUID_LENGTH] = { 0x32U, 0x10U };
+/* Mesh 配网名称使用独立前缀，缓冲区容纳 "ODM_"、12 位 MAC 和终止符。 */
+static char s_mesh_device_name[17];
 static uint8_t s_static_oob[OD2_MESH_STATIC_OOB_LENGTH];
 static mesh_recent_entry_t s_recent[MESH_RECENT_COUNT];
 static uint8_t s_recent_next;
@@ -89,6 +102,7 @@ static bool s_notify_subscribed;
 static portMUX_TYPE s_reset_lock = portMUX_INITIALIZER_UNLOCKED;
 static mesh_reset_phase_t s_reset_phase;
 static bool s_reset_success_pending;
+static mesh_broadcast_state_t s_broadcast;
 
 static esp_ble_mesh_cfg_srv_t s_config_server = {
     /* 档位由应用层重发，网络层单发以降低 Mesh 空口占用并让出控制器活动。 */
@@ -162,7 +176,59 @@ static void send_status(esp_ble_mesh_msg_ctx_t *context, uint32_t tid, uint8_t g
     }
 }
 
-/* 将本机档位变化以 SET 消息广播到同一 Mesh 网络。 */
+/* 清空尚待发送的档位广播，配网复位时同时复位 RAM TID。 */
+static void clear_broadcast_state(bool reset_tid)
+{
+    portENTER_CRITICAL(&s_reset_lock);
+    memset(&s_broadcast, 0, sizeof(s_broadcast));
+    if (reset_tid) {
+        s_tx_tid = 0U;
+    }
+    portEXIT_CRITICAL(&s_reset_lock);
+}
+
+/* 发送一次已缓存的档位广播，并为下一次重发建立 200 ms 截止时刻。 */
+static void transmit_gear_broadcast(uint8_t attempt)
+{
+    uint8_t payload[BLE_MESH_GEAR_PAYLOAD_LEN];
+    uint32_t tid = 0U;
+    uint16_t app_idx = 0U;
+
+    portENTER_CRITICAL(&s_reset_lock);
+    if (s_broadcast.remaining == 0U) {
+        portEXIT_CRITICAL(&s_reset_lock);
+        return;
+    }
+    memcpy(payload, s_broadcast.payload, sizeof(payload));
+    tid = s_broadcast.tid;
+    app_idx = s_broadcast.app_idx;
+    portEXIT_CRITICAL(&s_reset_lock);
+
+    esp_ble_mesh_msg_ctx_t send_context = {
+        .net_idx = ESP_BLE_MESH_KEY_PRIMARY,
+        .app_idx = app_idx,
+        .addr = 0xFFFFU,
+        .send_ttl = 3U,
+    };
+    const esp_err_t error = esp_ble_mesh_server_model_send_msg(
+        &s_vendor_models[0], &send_context, MESH_SET_OPCODE, sizeof(payload), payload);
+    ESP_LOGI(TAG, "Mesh gear broadcast attempt=%u/%u gear=%u tid=%lu result=%s", (unsigned)attempt,
+             (unsigned)MESH_BROADCAST_ATTEMPTS, (unsigned)payload[6],
+             (unsigned long)tid, esp_err_to_name(error));
+
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    portENTER_CRITICAL(&s_reset_lock);
+    /* 发送期间若被新档位或复位替换，不能修改新事务的剩余次数。 */
+    if (s_broadcast.remaining != 0U &&
+        memcmp(s_broadcast.payload, payload, sizeof(payload)) == 0) {
+        --s_broadcast.remaining;
+        s_broadcast.due_ms =
+            s_broadcast.remaining != 0U ? now_ms + MESH_BROADCAST_INTERVAL_MS : 0U;
+    }
+    portEXIT_CRITICAL(&s_reset_lock);
+}
+
+/* 将本机档位变化编码一次，并启动同一载荷和 TID 的五次广播事务。 */
 static void gear_event_callback(const sys_notify_event_t *event, void *context)
 {
     (void)context;
@@ -179,31 +245,36 @@ static void gear_event_callback(const sys_notify_event_t *event, void *context)
         ESP_LOGW(TAG, "Mesh gear broadcast skipped gear=%u reason=key_unbound", (unsigned)gear_event->gear);
         return;
     }
+    uint32_t tid = 0U;
     uint8_t encoded[BLE_MESH_GEAR_PAYLOAD_LEN];
+    bool encoded_ok = false;
+
+    portENTER_CRITICAL(&s_reset_lock);
     if (++s_tx_tid == 0U) {
         ++s_tx_tid;
     }
-    if (!ble_mesh_gear_encode(BLE_MESH_GEAR_PACKET_SET, s_tx_tid, gear_event->gear,
-                              encoded, sizeof(encoded))) {
+    tid = s_tx_tid;
+    encoded_ok =
+        ble_mesh_gear_encode(BLE_MESH_GEAR_PACKET_SET, tid, gear_event->gear, encoded, sizeof(encoded));
+    if (encoded_ok) {
+        s_broadcast = (mesh_broadcast_state_t){
+            .tid = tid,
+            .due_ms = 0U,
+            .app_idx = s_vendor_models[0].keys[0],
+            .remaining = MESH_BROADCAST_ATTEMPTS,
+        };
+        memcpy(s_broadcast.payload, encoded, sizeof(encoded));
+    }
+    portEXIT_CRITICAL(&s_reset_lock);
+    if (!encoded_ok) {
         ESP_LOGW(TAG, "Mesh gear broadcast skipped gear=%u tid=%lu reason=encode",
-                 (unsigned)gear_event->gear, (unsigned long)s_tx_tid);
+                 (unsigned)gear_event->gear, (unsigned long)tid);
         return;
     }
-    esp_ble_mesh_msg_ctx_t send_context = {
-        .net_idx = ESP_BLE_MESH_KEY_PRIMARY,
-        .app_idx = s_vendor_models[0].keys[0],
-        .addr = 0xFFFFU,
-        .send_ttl = 3U,
-    };
-    const esp_err_t error = esp_ble_mesh_server_model_send_msg(
-        &s_vendor_models[0], &send_context, MESH_SET_OPCODE, sizeof(encoded), encoded);
-    if (error != ESP_OK) {
-        ESP_LOGW(TAG, "Mesh gear broadcast failed gear=%u tid=%lu error=%s", (unsigned)gear_event->gear,
-                 (unsigned long)s_tx_tid, esp_err_to_name(error));
-    } else {
-        ESP_LOGI(TAG, "Mesh gear broadcast queued gear=%u tid=%lu", (unsigned)gear_event->gear,
-                 (unsigned long)s_tx_tid);
-    }
+    ESP_LOGI(TAG, "Mesh gear broadcast scheduled gear=%u tid=%lu attempts=%u interval_ms=%u",
+             (unsigned)gear_event->gear, (unsigned long)tid, (unsigned)MESH_BROADCAST_ATTEMPTS,
+             (unsigned)MESH_BROADCAST_INTERVAL_MS);
+    transmit_gear_broadcast(1U);
 }
 
 /* 处理 Vendor Model 下行档位命令。 */
@@ -269,7 +340,7 @@ static void prov_callback(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_
         od2_supervisor_record(OD2_COMPONENT_MESH, ESP_OK);
         ESP_LOGI(TAG, "Mesh provisioning complete");
     } else if (event == ESP_BLE_MESH_NODE_PROV_RESET_EVT) {
-        s_tx_tid = 0U;
+        clear_broadcast_state(true);
         memset(s_recent, 0, sizeof(s_recent));
         s_recent_next = 0U;
         s_provisioning_pending = true;
@@ -368,7 +439,7 @@ static void service_mesh_reset(void)
         ESP_LOGI(TAG, "Mesh leave skipped; node already unprovisioned");
         return;
     }
-    s_tx_tid = 0U;
+    clear_broadcast_state(true);
     portENTER_CRITICAL(&s_reset_lock);
     s_reset_phase = MESH_RESET_WAITING;
     portEXIT_CRITICAL(&s_reset_lock);
@@ -393,6 +464,16 @@ esp_err_t od2_ble_mesh_start(void)
         return ESP_FAIL;
     }
     memcpy(&s_uuid[OD2_MESH_UUID_PREFIX_LENGTH], mac, sizeof(mac));
+    /* Mesh PB-GATT 使用 ODM_ 前缀，避免与直连 OD_ 广播名称相同。 */
+    const int name_length = snprintf(s_mesh_device_name, sizeof(s_mesh_device_name),
+                                     "ODM_%02X%02X%02X%02X%02X%02X", (unsigned)mac[0], (unsigned)mac[1],
+                                     (unsigned)mac[2], (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+    if (name_length < 0 || (size_t)name_length >= sizeof(s_mesh_device_name)) {
+        ESP_LOGE(TAG, "Mesh device name format failed length=%d capacity=%u", name_length,
+                 (unsigned)sizeof(s_mesh_device_name));
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "Mesh device name ready name=%s", s_mesh_device_name);
     if (!od2_mesh_derive_static_oob(s_uuid, s_static_oob)) {
         ESP_LOGE(TAG, "Mesh Static OOB derive failed");
         return ESP_FAIL;
@@ -426,7 +507,8 @@ esp_err_t od2_ble_mesh_start(void)
         release_notify_resources();
         return ESP_FAIL;
     }
-    if (esp_ble_mesh_set_unprovisioned_device_name(od2_ble_device_name()) != ESP_OK) {
+    /* 只修改 Mesh 未配网名称，直连 GAP 与广播名称保持原值。 */
+    if (esp_ble_mesh_set_unprovisioned_device_name(s_mesh_device_name) != ESP_OK) {
         ESP_LOGW(TAG, "Mesh device name setup failed");
     }
     s_initialized = true;
@@ -447,6 +529,7 @@ void od2_ble_mesh_stop(void)
     esp_ble_mesh_deinit_param_t params = { .erase_flash = false };
     (void)esp_ble_mesh_deinit(&params);
     s_initialized = false;
+    clear_broadcast_state(false);
     s_provisioning_pending = false;
     s_provisioning_due_ms = 0U;
     portENTER_CRITICAL(&s_reset_lock);
@@ -456,12 +539,30 @@ void od2_ble_mesh_stop(void)
     release_notify_resources();
 }
 
+/* 由现有协议任务推进到期重发，避免阻塞任务或新增定时任务。 */
+static void service_gear_broadcast(uint32_t now_ms)
+{
+    bool due = false;
+    uint8_t attempt = 0U;
+
+    portENTER_CRITICAL(&s_reset_lock);
+    if (s_broadcast.remaining != 0U && (int32_t)(now_ms - s_broadcast.due_ms) >= 0) {
+        due = true;
+        attempt = (uint8_t)(MESH_BROADCAST_ATTEMPTS - s_broadcast.remaining + 1U);
+    }
+    portEXIT_CRITICAL(&s_reset_lock);
+    if (due) {
+        transmit_gear_broadcast(attempt);
+    }
+}
+
 void od2_ble_mesh_tick(uint32_t now_ms)
 {
     if (!s_initialized) {
         return;
     }
     (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_MESH, 0U);
+    service_gear_broadcast(now_ms);
     service_mesh_reset();
     if (!s_provisioning_pending || esp_ble_mesh_node_is_provisioned()) {
         return;
