@@ -144,7 +144,10 @@ static void publish_control_event(uint16_t event_id, const void *payload, size_t
         .payload = payload,
         .payload_length = length,
     };
-    (void)sys_notify_publish(&publish);
+    const sys_notify_result_t result = sys_notify_publish(&publish);
+    if (result != SYS_NOTIFY_RESULT_OK) {
+        APP_LOGW(TAG, "Control event publish failed event_id=%u result=%d", (unsigned)event_id, (int)result);
+    }
 }
 
 /* 把已受理的配置命令映射为统一状态变化位。 */
@@ -412,6 +415,7 @@ static esp_err_t save_gear(uint8_t gear)
     refresh_control_snapshot();
     APP_LOGI(TAG, "Gear saved index=%u height=%u keyboard=%.1f", (unsigned)gear,
              (unsigned)s_gear_height_mm[gear - 1U], (double)s_gear_keyboard_mm[gear - 1U]);
+    APP_LOGI(TAG, "Mesh gear broadcast skipped reason=gear_save gear=%u", (unsigned)gear);
     return ESP_OK;
 }
 
@@ -921,10 +925,13 @@ static void execute_command(const od2_command_t *command, bool publish)
         s_app_stored.desk_run_speed = (uint8_t)command->int_value;
         s_app_stored.desk_run_speed_valid = true;
         error = od2_app_stored_save_desk_run_speed((uint8_t)command->int_value);
-    } else if (command->type == OD2_CMD_DESK_GEAR_RUN && error == ESP_OK &&
-               command->source != OD2_SOURCE_BLE_MESH) {
-        const od2_mesh_gear_event_t gear_event = { .gear = (uint8_t)command->int_value };
-        publish_control_event(OD2_EVENT_MESH_GEAR, &gear_event, sizeof(gear_event));
+    } else if (command->type == OD2_CMD_DESK_GEAR_RUN && error == ESP_OK) {
+        APP_LOGI(TAG, "Gear run accepted source=%u gear=%u request_id=%lu", (unsigned)command->source,
+                 (unsigned)command->int_value, (unsigned long)command->request_id);
+        if (command->source != OD2_SOURCE_BLE_MESH) {
+            const od2_mesh_gear_event_t gear_event = { .gear = (uint8_t)command->int_value };
+            publish_control_event(OD2_EVENT_MESH_GEAR, &gear_event, sizeof(gear_event));
+        }
     } else if (is_follow_command(command->type) && error != ESP_OK) {
         os_error = OD2_ERROR_BUSY;
     }

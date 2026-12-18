@@ -6,4 +6,4 @@
 
 本组件不依赖 BLE Host、FreeRTOS 或具体应用状态，可直接做主机侧编解码测试。
 
-清配对复用 `DeviceEvent`，`code` 为 `BLE_UNPAIR_REQUEST`（18 字节），`detail` 为空，关联请求标识携带本轮唯一 `request_id`。固件只发送一次，并在 2 s 内等待相同 request_id 的成功 Response ACK。adapter 在通知回调登记待办，由管理线程先通过 reply 接口发送 ACK，不占用普通命令 pending；写入成功后才取消持久自动回连并执行平台解绑。Windows 删除系统配对，macOS 断开并取消自动回连，由用户手动忽略系统设备。ACK 失败不得删除电脑配对；平台解绑失败保留已 ACK 状态并只重试平台操作。固件只在匹配 ACK、断线且本地密钥删除成功后显示 `bLE`。
+存在在线连接时，清配对复用 `DeviceEvent`，`code` 为 `BLE_UNPAIR_REQUEST`（18 字节），`detail` 为空，关联请求标识携带本轮唯一 `request_id`。固件只发送一次，不等待 adapter Response ACK；发送后停止新增业务通知，并在 NimBLE 发送队列和控制器未完成包计数清零后主动断线，再清理本地密钥并显示 `bLE`。adapter 收到通知后自行取消持久自动回连并执行平台解绑，不应依赖回复 ACK；Windows 删除系统配对，macOS 断开并取消自动回连，由用户手动忽略系统设备。无在线连接时协议层不发送此消息，由应用层直接清理本地电脑配对记录。

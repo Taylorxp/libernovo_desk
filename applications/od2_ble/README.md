@@ -1,12 +1,18 @@
 # BLE 直连、Mesh 与 OTA
 
-`od2_ble` 创建唯一 NimBLE Host。默认关闭 Mesh，仅启动 adapter 直连 GATT；BLE 5.0 Mesh 并发模式仍需单独实机验证后再启用。
+`od2_ble` 创建唯一 NimBLE Host，默认同时启动 adapter 直连 GATT 和 BLE Mesh Node；`CONFIG_APP_ENABLE_BLE_MESH=OFF` 仅作为隔离直连问题的诊断构建。共存构建必须使用已替换到 ESP-IDF 6.0.1 ESP32-S3 控制器目录的供应商 `libbtdm_app*.a`，原库备份与供应商库校验值应与本次替换一致。
 
-主广播携带 Desk Service UUID，scan response 携带 `OD_xxxxxx` 名称。连接后主动完成安全流程和 ATT MTU 交换；写入、状态和通知会从 NimBLE 连接同步实际 MTU，低于 160 时拒绝普通业务。
+主广播携带 `OD_` 加完整蓝牙 MAC 的十五字符名称，scan response 携带 Desk Service UUID；GAP Device Name 和 Mesh 未配网名称使用同一字符串。共存时直连广播间隔为 200～250 ms，Mesh 初始化后恢复直连首选 MTU。连接后主动完成安全流程和 ATT MTU 交换；写入、状态和通知会从 NimBLE 连接同步实际 MTU，低于 160 时拒绝普通业务。
+
+BLE Mesh Node 在 `esp_ble_mesh_init()` 前使用完整设备 UUID 和固定 HMAC-SHA256 密钥派生十六字节 Static OOB，并在配网能力中声明 Static OOB。该派生密钥必须与配网器一致；日志只打印派生就绪和长度，不输出 OOB 内容。
+
+启用 NimBLE 和 BLE Mesh 时，构建阶段会在 `build/od2_mesh_mtu/` 生成修补后的 Mesh 适配源码，使 PB-GATT 和 Proxy 分段读取当前连接的实际 ATT MTU，而不是全局首选 MTU；该补丁只替换当前工程 `bt` 组件的编译源，不修改 ESP-IDF 安装目录。
+
+Mesh 档位联动日志使用 `Mesh gear broadcast queued`、`Mesh gear RX`、`Mesh gear RX duplicate` 和 `Mesh gear command queued` 分别标识本机广播入队、远端接收、重复丢弃和控制命令入队；失败或跳过路径使用 `WARN` 并打印档位、TID 或原因。档位保存打印 `Mesh gear broadcast skipped reason=gear_save`，明确不会触发 Mesh 广播。
 
 `od2_ble_protocol` 负责分片、LegacyObject 命令、状态和异步回执；控制命令先返回受理结果，后续运动失败通过带原请求标识的 DeviceEvent 上报。
 
-SW5 长按清配对经 `od2_ble_request_unpair()` 提交，复用协议任务及 NimBLE Host 事件：暂停直连广播，单次发送带唯一 `event_request_id` 的 `DeviceEvent.code=BLE_UNPAIR_REQUEST`，2 s 内只接受相同 request_id 的成功 Response ACK。MTU 尚未达到 160 时保留本轮状态并等待实际协商值，不再误取消；未连接、真实发送失败或 ACK 超时仍恢复广播并保留固件与电脑两端密钥，不显示成功提示。ACK 匹配表示 adapter 已接管删除请求；固件随后断线并确认删除全部电脑安全记录、订阅和地址缓存后恢复广播，手控器才显示 `bLE`。删除失败每秒重试，期间拒绝新直连并丢弃旧控制/OTA。保留本机 IRK、Mesh 和其他业务 NVS 数据，不执行整库擦除。
+SW5 长按同时提交直连清配对和 Mesh 退网：`od2_ble_request_unpair()` 清除电脑绑定，`od2_ble_request_mesh_reset()` 通过 BLE 协议任务调用本地 Node Reset，清除 Mesh 网络密钥、AppKey、节点地址、模型绑定和序列号状态，完成后等待两秒再恢复 PB-ADV/PB-GATT 可配网广播。直连本地绑定删除后同样保持两秒静默再恢复 instance=2 广播，给 Adapter 和电脑系统留出完成解绑的时间。两项清理相互独立；Adapter 通知失败或发送队列排空超时不会阻止 Mesh 本地退网。只有直连绑定已清理且 Mesh 已退网或原本未配网时，手控器才显示 `bLE`；仅保留本机 IRK 和业务 NVS，不执行整库擦除。发送队列检查依赖当前固定的 ESP-IDF 6.0.1 NimBLE 内部结构，升级 IDF 时必须重新核对。
 
 解绑阶段使用临界区同步，NPL 事件仅由协议任务入队，在 Host 上下文删除记录，防止旧连接断线时重新持久化密钥。事件在 Host 初始化后从现有 NPL 池获取，正常停止和启动失败均归还。未新增任务、队列或协议缓冲，手控器栈 3072 B、协议栈 8192 B、Host 配置栈 5120 B 不变。手控器、协议和 Host 的 DEBUG 资源日志每 30 秒可见；需实机观察至少两个周期且最小栈余量不低于 25%。
 

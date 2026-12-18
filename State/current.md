@@ -350,6 +350,12 @@
 - 实机验证后设备状态：已恢复默认二档（6144），托盘 0 mm 原点、`outer_limit=0`、`fault=0x00`、无故障锁存。
 - 遗留验证项：BLE 字段 `keyboard_speed_loop_stall_level` 的读写未实测（本轮走串口控制台与二进制协议验证，二者与 BLE 共用同一命令入口和快照）；至少两个 30 s 资源统计周期未专门观察。
 
+# 远程推送前同步规则（2026-12-14，已修改）
+
+- 更新 `D:\Code\od2_ble\AGENTS.md` 和 `D:\Code\novos-adapter-desk-c\AGENTS.md`：推送远程前必须先拉取目标远程基线并完成合并或变基，确认无冲突后再推送；冲突语义不明确时必须向用户澄清。
+- 本次 `od2_ble` MR 流程同步执行该规则，将 `origin/main` 新增的压力膜 50 mm 阈值修改合入清配对功能提交，并保留双方 `State/current.md` 记录。
+- 验证情况：冲突记录已合并，静态检查和冲突标记检查通过；本次未编译、烧录或运行设备。
+
 # 压力膜小桌板伸出阈值调整为 50 mm（2026-12-14，已实机验证通过）
 
 - 需求：双轴保护（桌面下降且小桌板伸出）的伸出判定阈值由 1 mm 调整为 50 mm，并要求用可集中调整的常量控制。
@@ -358,6 +364,18 @@
 - 文档：`docs/压力膜/防撞逻辑说明.md` 参数表新增“小桌板伸出阈值 50 mm”，触发条件更新为 `> 50 mm` 并注明枚举常量名。
 - 验证情况：编译通过（`od2_new.bin` 0x9f110，APP 剩余 83%）并烧录至 COM5。托盘 59 mm（> 50）时桌面下降途中施压，日志为 `Pressure protection triggered mask=2 stop_both=1` → `takeover stop_desk=0 retract_desk=1` → `Desk obstacle retract command accepted` → `retract finished height=836`，双轴回退路径正常；阈值改动本身未引入编译告警或资源变化。
 - 遗留事项：托盘 ≤ 50 mm 的单托盘保护分支由用户确认已实测通过；如需再次调整阈值，只改 `PRESSURE_FILM_TRAY_EXTENDED_MM` 一处。
+
+# BLE 清配对改为发送队列排空后断线（2026-12-14，已修改待实机验证）
+
+- 需求：删除配对事件不再等待 adapter 应用层 ACK；有连接时发送一次 `BLE_UNPAIR_REQUEST`，确认协议栈已无待发送数据后主动断线并清理本地记录；无连接时直接清理本地记录并视为成功。
+- `applications/od2_ble/src/od2_ble_protocol.c`：`WAITING_ACK` 改为 `DRAINING`；删除 Response ACK 匹配处理。清配对期间通过 `send_message_control()` 阻止周期状态、控制回执和其他通知继续入队，仅放行本轮解绑通知。`tick_unpair()` 每 20 ms 检查发送队列，成功清空后进入 `CLEARING`。
+- `applications/od2_ble/src/od2_ble.c`：新增 `od2_ble_unpair_tx_idle()`，在 Host 锁内检查 NimBLE 的 `bhc_outstanding_pkts`、`bhc_tx_q`、`att_tx_q`、`client_att_busy` 和 `BLE_HS_CONN_F_TX_FRAG`；新增 `od2_ble_unpair_tx_drained()` 连接排空与断线阶段。无连接本地删除逻辑保留。
+- `applications/od2_ble/CMakeLists.txt`：增加当前 ESP-IDF 6.0.1 NimBLE Host 私有头文件路径，用于读取协议栈发送状态。
+- 异常处理：解绑通知发送失败或 2 s 内发送队列仍未排空时，取消本轮清配对、恢复广播并保留本地配对记录；排空后断线，断线回调完成再删除本地密钥并显示 `bLE`。
+- 资源影响：复用现有 Host 事件、协议任务和 `clear_computer_bonds()`，未新增任务、队列、缓冲区或动态分配；增加少量静态状态字段。
+- 验证情况：尚未编译、烧录或实机运行；需验证正常连接的发送队列排空、断线、本地删除和 `bLE`，以及无连接、MTU 未就绪、发送失败和排空超时场景。
+- 静态检查：`git diff --check` 无空白错误，仅有仓库既有的 CRLF 转换提示；修改后的 C 代码无超过 120 列的行，旧 ACK 阶段和 ACK 接口引用已清零，NimBLE 私有队列字段与当前 IDF 6.0.1 头文件一致。
+- 遗留风险：发送队列检查依赖 ESP-IDF v6.0.1 NimBLE 私有连接结构，升级 IDF 时必须重新验证；无 ACK 模式无法确认 adapter 是否实际完成电脑系统侧解绑。
 
 # 压力膜双轴保护改用原生遇阻回退（2026-12-14，已实机验证通过）
 
@@ -460,7 +478,7 @@
 - 本次只修改 `od2_ble.c`、`od2_ble_protocol.c`、`od2_ble_internal.h` 和 BLE README；未编译、烧录或运行设备。
 # SW5 长按清除两端蓝牙配对（2026-12-11，MTU 时序修复已构建待实机验证）
 
-- SW5 短按在松手时执行原随动预览/切换；单独长按 2000 ms 只触发一次，组合键和童锁屏蔽。触发时不闪烁，`bLE` 只在本机电脑密钥删除成功后开始 200 ms 亮灭三次。
+- SW5 短按在松手时执行原随动预览/切换；单独长按 2000 ms 同时清理直连配对和 Mesh 入网信息，组合键和童锁屏蔽。两项清理都确认完成后才开始 `bLE` 200 ms 亮灭三次。
 - 实机日志证明安全握手成功，但 MTU 在安全流程尚未结束时被并发请求，连续返回 `BLE_HS_EALREADY`，连接最终停在 23。现在连接阶段只启动安全流程；`ENC_CHANGE` 成功后才请求 MTU。`EALREADY` 不触发重试，交换失败只记录结果，交回订阅或后续维护路径重新尝试。
 - MTU 重试增加截止时间和布尔全局约 8 B，复用协议循环与现有 NPL 维护事件，不新增任务、队列、动态内存或协议缓冲，任务栈不变。2026-12-11 编译失败的原因是交换回调残留调用未定义的 `prv_schedule_mtu_retry()`；已按方案 B 删除该调用并补英文日志，未恢复自动重试。
 - `tick_unpair` 单次发送带唯一 `event_request_id` 的 `BLE_UNPAIR_REQUEST`，2 s 内只接受相同请求号的成功 Response ACK。协议任务按 1 s 节流向 Host 投递维护事件；发送失败或 ACK 超时由 Host 恢复广播，不删除固件或电脑配对，也不闪烁。维护期仅放行 WAITING_ACK 入站帧。
@@ -840,7 +858,7 @@
 - 当前仅完成源码和文档修改，尚未编译、烧录和实机验证。
 
 当前进度？[位置]
-已完成工程骨架、平台层、复用协议、M0603/JCB/TOF/GN1650 驱动、键盘驱动注册、OD2 系统通知、桌面/小桌板/随动状态机、USB 终端、BLE 直连、OTA、AppStored 参数持久化、全模块 README，以及与 `novos-adapter-desk-c` 的状态和动作协议对齐；BLE Mesh 默认关闭，并发稳定性待另行验证。
+已完成工程骨架、平台层、复用协议、M0603/JCB/TOF/GN1650 驱动、键盘驱动注册、OD2 系统通知、桌面/小桌板/随动状态机、USB 终端、BLE 直连、OTA、AppStored 参数持久化、全模块 README，以及与 `novos-adapter-desk-c` 的状态和动作协议对齐；BLE Mesh 默认开启并已替换供应商控制器库，并发稳定性待编译和实机验证。
 
 下一步？[行动]
 编译烧录默认直连固件后，在 Windows 实机联调当前 BLE adapter 与 OD2 固件。重点验证连接稳定性、状态 `state_ready`、高度/小桌板/档位/取消/失败后续命令、BLE OTA、动态 ATT MTU 分片、M0603 冷启动与软件重启回零、adapter 动态速度与回零同速、位置解卷精度、速度环旋转限位、电流环双向手推、`+1500/-1500` 方向映射和 Iq 原始阈值外伸堵转判据。
@@ -886,12 +904,27 @@
 - 事件通信已从单体 `od2_event_bus` 迁移到适配后的 `od2_sys_notify`，控制、BLE 和 Mesh 使用各自静态队列，并在自身任务上下文处理回调。
 - 启动入口继续保持组件失败只记录和上报后继续；新工程未使用旧 `libernovo-desk` 的失败永久阻塞流程。
 - `od2_sys_notify` 迁移和启动降级改造已通过 ESP-IDF 6.0.1 完整构建，生成 `build/od2_new.bin` 和可从 `0x0` 烧录的 `build/factory.bin`。
-- BLE 直连广播已恢复旧工程布局：主广播携带服务 UUID，scan response 携带 `OD_xxxxxx` 名称；ESP-IDF 完整构建通过。
+- BLE 直连主广播已改为携带 `OD_` 加完整蓝牙 MAC，scan response 携带 Desk Service UUID；OD2 Adapter 需复验从扫描响应提取服务 UUID。
 - 移除 USB 调试终端的 `?` 帮助别名；输入 `?` 现在仅报告未知命令，不再输出帮助列表。
 - M0603 供电桥初始化调整为释放 `nRESET/nSLEEP` 后再检查 `nFAULT`，修复软件重启时驱动可能在 1 ms 内直接启动失败的问题；尚未实机验证。
 - M0603 驱动补回旧项目的单圈位置解卷、增量合理性检查、反馈跳变后重新回零、GPIO41 限位 50 ms 去抖和限位停稳重试。
 - M0603 上电回退速度早期曾调整为 10 rpm、回零总超时调整为 25 s；当前已改为使用用户配置的共用速度，并按完整行程动态计算回零超时；尚未实机验证。
-- 新增 `CONFIG_APP_ENABLE_BLE_MESH` 构建开关并默认关闭，规避 ESP-IDF 6.0.1 控制器在直连连接与 Mesh 扫描并发时的 `sch_arb.c` 断言；直连 GATT 路径保持不变。
+- `CONFIG_APP_ENABLE_BLE_MESH` 默认开启，并与供应商 ESP32-S3 控制器库配套用于直连和 Mesh 并发。
 - TOF 有效距离改为首次出现或变化达到 1 mm 时打印；无目标、无效状态和量程外帧静默，I2C 通信失败仍按每秒限频告警。
 - 当前随动只由桌高相对基准变化触发；旧目标重新捕获的 20 mm 首步和 100/90 mm 触发回差不在有效控制路径中。
 - M0603 速度环控制帧加速度由默认 `0` 改为 `6 ms/rpm`。
+
+## BLE 直连与 Mesh 默认共存（2026-12-15，已修改待验证）
+
+- `features.cmake` 的 `CONFIG_APP_ENABLE_BLE_MESH` 默认值改为 `ON`；现有 `build/CMakeCache.txt` 已同步改为 `ON`，等待用户重新生成并烧录。
+- `od2_ble_start()` 按参考工程顺序，在 Mesh 5.0 模式下只通过 `bt_mesh_gatts_svcs_add()` 注册基础 GATT 与 Mesh 服务，再注册直连服务和启动 Host。
+- Mesh 初始化后恢复直连首选 MTU；共存时直连广播间隔设为 200～250 ms，Mesh 启动失败时仍保留直连并如实记录模式。
+- 主广播改为 `OD_` 加完整六字节蓝牙 MAC，扫描响应携带 Desk Service UUID；GAP 与 Mesh 未配网名称继续共用同一字符串。
+- 已备份并替换 ESP-IDF 6.0.1 中 `libbtdm_app.a` 和 `libbtdm_app_flash.a`；供应商库仅 `arch_main.o`、`lld_scan.o` 与 IDF 原库不同。
+- Mesh 档位联动补齐发送入队、接收、重复、控制入队、执行受理和保存不广播日志；控制事件发布失败也会打印事件标识和结果。
+- BLE Mesh Node 新增与配网器一致的 Static OOB 能力：使用完整 UUID 按 HMAC-SHA256 派生十六字节 OOB，并在 `esp_ble_mesh_init()` 前配置 `oob_type`、`static_val` 和 `static_val_len`。
+- 增加参考工程同类的构建期 Mesh MTU 修补：将 `bt` 组件的 `nimble_host/adapter.c` 替换为构建目录生成的副本，使 PB-GATT 公钥按当前连接实际 ATT MTU 分包。
+- SW5 长按新增异步 Mesh 退网：由 BLE 协议任务执行 Node Reset，清理网络密钥、AppKey、地址、模型绑定及去重状态，随后恢复 PB-ADV/PB-GATT 可配网广播；直连绑定与 Mesh 退网都成功后才显示 `bLE`。
+- SW5 清理完成后直连和 Mesh 配网广播都等待两秒再恢复，降低电脑系统尚未完成解绑就立即重连旧绑定的概率。
+- BLE 控制器最大活动数 `CONFIG_BT_CTRL_BLE_MAX_ACT` 由 6 调整为 10，增加约 3.3 KiB 内部 RAM 占用，用于减少 Mesh 与直连并发时的 `err 519`。
+- 当前仅完成源码、文档和外置库替换，尚未编译、烧录和实机验证；需重点验证 Adapter 可从扫描响应识别服务 UUID，并观察两个资源统计周期。
