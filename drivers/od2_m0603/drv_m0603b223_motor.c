@@ -229,6 +229,7 @@ typedef struct motor_position {
     bool     has_last_position; /**< 是否存在可连续解卷的上一帧位置。 */
     bool     raw_valid;         /**< 是否已取得原始位置反馈。 */
     bool     origin_valid;      /**< 是否已由机械限位建立逻辑零点。 */
+    bool     limit_zero_latched; /**< 本次限位触发是否已完成立即清零，释放后重新武装。 */
 } motor_position_t;
 
 typedef struct motor_state {
@@ -820,6 +821,37 @@ static bool prv_limit_confirmed(uint32_t now_ms)
     return !motor_.homing.limit_read_failed && motor_.homing.limit_candidate_active &&
            motor_.homing.limit_stable_active &&
            elapsed(now_ms, motor_.homing.limit_candidate_since_ms + HOMING_LIMIT_DEBOUNCE_MS);
+}
+
+/* 限位去抖确认后立即将当前位置重新锚定为机械零点，每次触发只清零一次。 */
+static void prv_zero_position_at_limit(uint32_t now_ms)
+{
+    if (!prv_limit_confirmed(now_ms)) {
+        /* 只有限位真实释放后才解除锁存，避免持续触发或向外脱离过程中重复清零。 */
+        if (!motor_.homing.limit_read_failed && !motor_.homing.limit_candidate_active &&
+            !motor_.homing.limit_stable_active) {
+            motor_.position.limit_zero_latched = false;
+        }
+        return;
+    }
+    if (motor_.position.limit_zero_latched) {
+        return;
+    }
+    if (!motor_.position.origin_valid) {
+        /* 原点尚未建立时由回零停稳确认流程建立零点，这里只锁存本次触发。 */
+        motor_.position.limit_zero_latched = true;
+        return;
+    }
+    if (!motor_.position.raw_valid ||
+        now_ms - motor_.comm.last_position_ms >= POSITION_TIMEOUT_MS) {
+        return;
+    }
+    const int32_t previous_position_um = motor_.telemetry.position_um;
+    motor_.position.origin_ticks = motor_.position.raw_ticks;
+    motor_.telemetry.position_um = 0;
+    motor_.position.limit_zero_latched = true;
+    APP_LOGI(TAG, "Position zeroed at GPIO41 limit: raw_ticks=%lld previous_position_um=%ld",
+             (long long)motor_.position.raw_ticks, (long)previous_position_um);
 }
 
 /* 回零失败后只发送失能动作，未确认失能时按固定间隔重试。 */
@@ -2067,6 +2099,8 @@ void drv_m0603b223_motor_poll(void)
     (void)receive_bytes(now_ms);
     log_motor_current_feedback(now_ms);
     sample_limit(now_ms);
+    /* 手动推拉或自动内收触发 GPIO41 限位后，立即把当前位置清零并重新锚定原点。 */
+    prv_zero_position_at_limit(now_ms);
     /* 母线电流有效性跟随串口反馈新鲜度，不再读取 GPIO16 ADC。 */
     motor_.telemetry.bus_current_valid = bus_current_feedback_fresh(now_ms);
     update_stall_clear_state(now_ms);

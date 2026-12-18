@@ -1,3 +1,12 @@
+## 手动推拉到 GPIO41 限位后位置未立即清零（2026-12-18，已修改待用户编译验证）
+
+- 现象：手动推拉小桌板（电流环助力）到达内限位、触发 GPIO41 后，逻辑位置仍保留原值或未重新锚定原点，位置显示不是 0 mm；自动 0 mm 内收也需等待停稳样本确认后才清零。
+- 原因（直接代码证据）：`drivers/od2_m0603/drv_m0603b223_motor.c` 的 `process_current_assist()` 在 `limit_stable_active` 分支只清零助力电流，不更新 `origin_ticks` 和 `position_um`；正常内收依赖 `begin_limit_settle()` 后累计 5 个停稳样本再经 `confirm_origin()` 才把位置置 0，去抖确认触发时刻没有立即清零逻辑。
+- 解决：新增 `prv_zero_position_at_limit()`，使用 `prv_limit_confirmed()` 的去抖结果，在原点已建立且位置反馈新鲜时立即执行 `origin_ticks = raw_ticks`、`position_um = 0`；以 `limit_zero_latched` 做触发边沿锁存，限位释放后重新武装；在 `drv_m0603b223_motor_poll()` 的 `sample_limit()` 后调用。原点未建立时仍由 `confirm_origin()` 在停稳确认后建立零点。
+- 证据：`drv_m0603b223_motor.c` 的 `sample_limit()`、`prv_limit_confirmed()`、`process_current_assist()`、`confirm_origin()` 及 `drv_m0603b223_motor_poll()` 调用顺序。
+- 状态：源码与文档已修改，未编译、未烧录、未实机验证。
+- 遗留风险：立即清零后逻辑位置会跳变为 0，若触发限位时仍有未完成速度环目标，后续由现有 `begin_limit_settle()` 接管；需实机确认手动推拉、自动内收、重新回零及向外脱离限位时不会重复误清零。
+
 ## 问题28：M0603 遇阻仍依赖 Iq 电流判据
 - 现象：2026-12-18 首次改造后，`link_task()` 仍同时调用 `detect_iq_jump()` 和 `detect_iq_absolute_stall()`，遇阻控制仍受 Iq 阈值、速度条件和 Iq 样本有效性影响。
 - 原因：上一版保留 Iq 作为兜底，但实测表明正常运动母线基线低且稳，Iq 绝对阈值信噪比低，且堵转锁存后 Iq 不再更新。
