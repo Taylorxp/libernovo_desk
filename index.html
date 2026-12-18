@@ -102,14 +102,14 @@
       <div class="row"><label>速度 / rpm</label><input id="traySpeed" type="number" min="1" max="210" value="120"><button id="traySpeedSet">设置</button></div>
       <div class="row"><label>加速 / ms/rpm</label><input id="trayAccel" type="number" min="0" max="255" value="10"><button id="trayAccelSet">设置</button></div>
       <div class="row"><label>遇阻档位</label>
-        <select id="trayStallLevel" title="一档最灵敏、三档最钝">
-          <option value="1">一档（最灵敏）</option>
-          <option value="2" selected>二档（默认）</option>
-          <option value="3">三档（最钝）</option>
+        <select id="trayStallLevel" title="一档最灵敏、四档最钝">
+          <option value="1">一档（1000，最灵敏）</option>
+          <option value="2" selected>二档（1400，默认）</option>
+          <option value="3">三档（1800）</option>
+          <option value="4">四档（2200，最钝）</option>
         </select>
         <button id="trayStallLevelSet">设置</button></div>
-      <div class="row"><label>Iq 绝对阈值</label><input id="trayCollisionLimit" type="number" min="1" max="32767" value="8192"><button id="trayCollisionLimitSet">设置</button></div>
-      <div class="row"><label>Iq 突变阈值</label><input id="trayCollisionDelta" type="number" min="1" max="32767" value="2048"><button id="trayCollisionDeltaSet">设置</button></div>
+      <div class="row"><label>母线防撞阈值</label><input id="trayCollisionLimit" type="number" min="1" max="32767" value="1400"><button id="trayCollisionLimitSet">设置</button></div>
       <div class="grid-buttons">
         <button id="trayStop">停止</button>
         <button id="trayEstop" class="danger">急停</button>
@@ -183,9 +183,8 @@
         <span>速度</span><span id="mSpeed">--</span>
         <span>Iq 电流</span><span id="mIq">--</span>
         <span>母线电流</span><span id="mBus">--</span>
-        <span>Iq 绝对阈值</span><span id="mLimit">--</span>
+        <span>母线防撞阈值</span><span id="mLimit">--</span>
         <span>遇阻档位</span><span id="mStallLevel">--</span>
-        <span>Iq 突变阈值</span><span id="mDeltaLimit">--</span>
         <span>温度</span><span id="mTemp">--</span>
         <span>故障码</span><span id="mFault">--</span>
         <span>电流防撞</span><span id="mCollision">--</span>
@@ -417,7 +416,7 @@ function updateReadouts(state) {
   $("trayValue").textContent = state.positionUm < 0 ? "--" : (state.positionUm / 1000).toFixed(1);
   $("tofValue").textContent = optional(state.tof);
   $("speedValue").textContent = (state.speedRaw / 10).toFixed(1);
-  $("currentValue").textContent = `Iq ${state.iqRaw} / 母线 ${state.busRaw} / 绝对阈值 ${state.collisionLimit} / 突变阈值 ${state.collisionDelta ?? "--"}`;
+  $("currentValue").textContent = `Iq ${state.iqRaw} / 母线 ${state.busRaw} / 母线阈值 ${state.collisionLimit}`;
   $("mDesk").textContent = optional(state.desk);
   $("mDeskTarget").textContent = optional(state.deskTarget);
   $("mPos").textContent = state.positionUm < 0 ? "--" : (state.positionUm / 1000).toFixed(1);
@@ -427,7 +426,6 @@ function updateReadouts(state) {
   $("mBus").textContent = state.busRaw;
   $("mLimit").textContent = state.collisionLimit;
   $("mStallLevel").textContent = state.stallLevel > 0 ? `${state.stallLevel} 档` : "自定义";
-  $("mDeltaLimit").textContent = state.collisionDelta ?? "--";
   $("mTemp").textContent = state.temperature;
   const fault = $("mFault");
   fault.textContent = state.fault === 0 ? "无" : `0x${state.fault.toString(16).padStart(2, "0").toUpperCase()}`;
@@ -669,7 +667,7 @@ function drawCurrent(list) {
   if (points.length < 2) return;
   const iq = points.map((point) => point.values[0]);
   const bus = points.map((point) => point.values[1]);
-  const limit = latest ? latest.collisionLimit : 8192;
+  const limit = latest ? latest.collisionLimit : 1400;
   const [min, max] = range([...iq, ...bus, 0, limit]);
   const endX = points[points.length - 1].x;
   const startX = Math.max(0, endX - windowSeconds);
@@ -697,7 +695,7 @@ function drawCurrent(list) {
   context.fillText(`Iq ${iq[iq.length - 1]}`, 4, 12);
   context.fillStyle = "#38bdf8";
   context.fillText(`母线 ${bus[bus.length - 1]}`, 4, 26);
-  // 阈值与 Iq 共用同一量纲，直接画参考线。
+  // 母线防撞阈值与母线电流共用同一 raw 量纲，直接画参考线。
   const limitY = height - ((limit - min) / (max - min || 1)) * height;
   context.strokeStyle = "#fbbf24";
   context.setLineDash([4, 4]);
@@ -708,7 +706,7 @@ function drawCurrent(list) {
   context.setLineDash([]);
   context.fillStyle = "#fbbf24";
   context.font = "10px Consolas";
-  context.fillText(`Iq 碰撞阈值 ${limit}`, width - 130, Math.max(12, limitY - 4));
+  context.fillText(`母线防撞阈值 ${limit}`, width - 130, Math.max(12, limitY - 4));
   context.fillStyle = "#ef4444";
   list.filter((point) => point.marker).forEach((point) => {
     const x = ((point.x - startX) / windowSeconds) * width;
@@ -845,7 +843,6 @@ function bindControls() {
   $("pressureCalibrateA").addEventListener("click", () => sendCommand("PRESSURE_CALIBRATE_A"));
   $("pressureCalibrateB").addEventListener("click", () => sendCommand("PRESSURE_CALIBRATE_B"));
   $("trayCollisionLimitSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_LIMIT", Number($("trayCollisionLimit").value)));
-  $("trayCollisionDeltaSet").addEventListener("click", () => sendCommand("KEYBOARD_COLLISION_DELTA", Number($("trayCollisionDelta").value)));
   $("trayStop").addEventListener("click", () => sendCommand("KEYBOARD_STOP"));
   $("trayEstop").addEventListener("click", () => sendCommand("KEYBOARD_EMERGENCY_STOP"));
   $("trayHome").addEventListener("click", () => sendCommand("KEYBOARD_HOME"));
