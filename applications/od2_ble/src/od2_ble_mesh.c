@@ -91,7 +91,8 @@ static mesh_reset_phase_t s_reset_phase;
 static bool s_reset_success_pending;
 
 static esp_ble_mesh_cfg_srv_t s_config_server = {
-    .net_transmit = ESP_BLE_MESH_TRANSMIT(2, 20),
+    /* 档位由应用层重发，网络层单发以降低 Mesh 空口占用并让出控制器活动。 */
+    .net_transmit = ESP_BLE_MESH_TRANSMIT(0, 20),
     .relay = ESP_BLE_MESH_RELAY_DISABLED,
     .relay_retransmit = ESP_BLE_MESH_TRANSMIT(2, 20),
     .beacon = ESP_BLE_MESH_BEACON_ENABLED,

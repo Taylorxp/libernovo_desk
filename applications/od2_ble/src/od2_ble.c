@@ -53,9 +53,9 @@ enum {
     /* 直连广播请求功率，实际生效值由控制器能力决定，单位 dBm。 */
     BLE_DIRECT_ADV_TX_POWER_DBM = 12,
 #if CONFIG_APP_ENABLE_BLE_MESH
-    /* 共存时将直连广播间隔限制为 200～250 ms，单位为 0.625 ms。 */
-    BLE_DIRECT_ADV_INTERVAL_MIN = 320U,
-    BLE_DIRECT_ADV_INTERVAL_MAX = 400U,
+    /* 共存时以 60～100 ms 随机间隔增强直连曝光，单位为 0.625 ms。 */
+    BLE_DIRECT_ADV_INTERVAL_MIN = 96U,
+    BLE_DIRECT_ADV_INTERVAL_MAX = 160U,
 #else
     BLE_DIRECT_ADV_INTERVAL_MIN = 0U,
     BLE_DIRECT_ADV_INTERVAL_MAX = 0U,
