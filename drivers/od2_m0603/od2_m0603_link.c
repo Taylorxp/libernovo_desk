@@ -137,7 +137,7 @@ static void update_snapshot(void)
         .current_ma = telemetry.bus_current_ma,
         .iq_current_raw = telemetry.iq_current_raw,
         .bus_current_raw = telemetry.bus_current_raw,
-        .speed_loop_stall_current_raw = config.speed_loop_stall_current_raw,
+        .speed_loop_stall_bus_current_raw = config.speed_loop_stall_bus_current_raw,
         .iq_current_sampled_ms = telemetry.iq_current_sampled_ms,
         .iq_current_sequence = telemetry.iq_current_sequence,
         .bus_current_sequence = telemetry.bus_current_sequence,
@@ -829,12 +829,13 @@ esp_err_t od2_m0603_link_set_acceleration_ms_per_rpm(uint8_t acceleration_ms_per
     return submit_command(&command, false);
 }
 
-esp_err_t od2_m0603_link_set_speed_loop_stall_current_raw(uint16_t current_raw)
+esp_err_t od2_m0603_link_set_speed_loop_stall_bus_current_raw(uint16_t current_raw)
 {
     const link_command_t command = {
         .type = LINK_COMMAND_CONFIG_SET,
         .signed_value = current_raw,
-        .index = (uint8_t)OD2_M0603_PARAM_SPEED_LOOP_STALL_CURRENT_RAW,
+        /* 遇阻阈值统一写母线电流参数，Iq 阈值仅保留历史配置兼容。 */
+        .index = (uint8_t)OD2_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW,
         .flag = true,
     };
     return submit_command(&command, false);

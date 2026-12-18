@@ -52,7 +52,7 @@ typedef struct od2_m0603_snapshot {
     uint16_t current_ma;
     int16_t iq_current_raw; /**< 电机反馈 Iq 电流原始值。 */
     int16_t bus_current_raw; /**< 电机反馈母线总电流原始值。 */
-    uint16_t speed_loop_stall_current_raw; /**< 当前速度环 Iq 遇阻阈值，绝对值与突变量共用。 */
+    uint16_t speed_loop_stall_bus_current_raw; /**< 当前速度环母线电流遇阻阈值。 */
     uint32_t iq_current_sampled_ms; /**< Iq 反馈采样时刻，单位 ms。 */
     uint32_t iq_current_sequence; /**< Iq 反馈序号，用于识别新样本。 */
     uint32_t bus_current_sequence; /**< 母线电流反馈序号，用于识别新样本。 */
@@ -77,7 +77,7 @@ esp_err_t od2_m0603_link_set_target_mm(float target_mm);
 esp_err_t od2_m0603_link_set_motion(const od2_m0603_motion_request_t *request);
 esp_err_t od2_m0603_link_set_speed_rpm(uint16_t speed_rpm);
 esp_err_t od2_m0603_link_set_acceleration_ms_per_rpm(uint8_t acceleration_ms_per_rpm);
-esp_err_t od2_m0603_link_set_speed_loop_stall_current_raw(uint16_t current_raw);
+esp_err_t od2_m0603_link_set_speed_loop_stall_bus_current_raw(uint16_t current_raw);
 esp_err_t od2_m0603_link_home(void);
 esp_err_t od2_m0603_link_stop_motion(void);
 esp_err_t od2_m0603_link_emergency_stop(void);

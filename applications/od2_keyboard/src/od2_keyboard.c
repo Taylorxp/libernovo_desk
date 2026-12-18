@@ -245,24 +245,24 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
             command->int_value > (int32_t)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW) {
             return ESP_ERR_INVALID_ARG;
         }
-        return s_driver->ops->set_speed_loop_stall_current_raw != NULL
-                   ? s_driver->ops->set_speed_loop_stall_current_raw(
+        return s_driver->ops->set_speed_loop_stall_bus_current_raw != NULL
+                   ? s_driver->ops->set_speed_loop_stall_bus_current_raw(
                          s_driver->context, (uint16_t)command->int_value)
                    : ESP_ERR_NOT_SUPPORTED;
     case OD2_CMD_KEYBOARD_STALL_LEVEL:
         {
-            /* 档位只换算为 Iq 绝对阈值，复用既有 raw 阈值驱动接口与 NVS 持久化。 */
+            /* 档位只换算为母线电流遇阻阈值，复用既有 raw 阈值驱动接口与 NVS 持久化。 */
             if (command->int_value < (int32_t)OD2_KEYBOARD_STALL_LEVEL_MIN ||
                 command->int_value > (int32_t)OD2_KEYBOARD_STALL_LEVEL_MAX) {
                 return ESP_ERR_INVALID_ARG;
             }
             const uint8_t level = (uint8_t)command->int_value;
             const uint16_t level_raw = od2_keyboard_stall_level_raw(level);
-            if (level_raw == 0U || s_driver->ops->set_speed_loop_stall_current_raw == NULL) {
+            if (level_raw == 0U || s_driver->ops->set_speed_loop_stall_bus_current_raw == NULL) {
                 return ESP_ERR_NOT_SUPPORTED;
             }
             const esp_err_t level_error =
-                s_driver->ops->set_speed_loop_stall_current_raw(s_driver->context, level_raw);
+                s_driver->ops->set_speed_loop_stall_bus_current_raw(s_driver->context, level_raw);
             APP_LOGI(TAG, "Keyboard stall level applied: level=%u current_raw=%u result=%s",
                      (unsigned int)level, (unsigned int)level_raw, esp_err_to_name(level_error));
             return level_error;

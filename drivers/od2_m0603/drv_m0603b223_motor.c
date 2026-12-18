@@ -2016,9 +2016,9 @@ bool drv_m0603b223_motor_init(void)
     if (config_error != ESP_OK) {
         APP_LOGW(TAG, "Motor config not loaded, using defaults: %s", esp_err_to_name(config_error));
     }
-    /* 打印生效的 Iq 遇阻阈值，便于核对 NVS 迁移和实机标定结果。 */
-    APP_LOGI(TAG, "Motor config ready: stall_raw=%u acceleration_ms_per_rpm=%u",
-             (unsigned int)motor_.config.speed_loop_stall_current_raw,
+    /* 打印生效的母线电流遇阻阈值，便于核对 NVS 迁移和实机标定结果。 */
+    APP_LOGI(TAG, "Motor config ready: stall_bus_raw=%u acceleration_ms_per_rpm=%u",
+             (unsigned int)motor_.config.speed_loop_stall_bus_current_raw,
              (unsigned int)motor_.config.acceleration_ms_per_rpm);
     motor_.initialized                 = true;
     motor_.control.desired_mode        = MOTOR_LOOP_MODE_SPEED;

@@ -604,8 +604,9 @@ static void send_state(void)
                                   keyboard.iq_current_raw);
     (void)cJSON_AddBoolToObject(root, DESK_BLE_FIELD_KEYBOARD_IQ_CURRENT_VALID,
                                 keyboard.iq_current_valid);
+    /* BLE 字段名沿用旧协议，数值改为当前母线电流遇阻阈值。 */
     (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_STALL_CURRENT_RAW,
-                                  keyboard.speed_loop_stall_current_raw);
+                                  keyboard.speed_loop_stall_bus_current_raw);
     (void)cJSON_AddNumberToObject(root, DESK_BLE_FIELD_KEYBOARD_STALL_LEVEL,
                                   keyboard.speed_loop_stall_level);
     (void)cJSON_AddBoolToObject(root, DESK_BLE_FIELD_KEYBOARD_ONLINE, keyboard.online);

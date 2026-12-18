@@ -224,7 +224,8 @@ static void publish_state(void)
         s_bus_current_logged = true;
         APP_LOGI(TAG, "State frame bus current online raw=%d", (int)keyboard.bus_current_raw);
     }
-    put_u32(payload, 27U, (uint32_t)keyboard.speed_loop_stall_current_raw);
+    /* 偏移 27 上报当前母线电流遇阻阈值，不再上报已停用的 Iq 阈值。 */
+    put_u32(payload, 27U, (uint32_t)keyboard.speed_loop_stall_bus_current_raw);
     /* 偏移 31 的电机温度当前分支没有数据源，固定输出 0。 */
     payload[31] = 0U;
     payload[32] = keyboard.fault_code;

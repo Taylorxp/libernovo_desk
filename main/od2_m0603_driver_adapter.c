@@ -67,11 +67,12 @@ static esp_err_t prv_set_acceleration(void *context, uint8_t acceleration_ms_per
     return od2_m0603_link_set_acceleration_ms_per_rpm(acceleration_ms_per_rpm);
 }
 
-/* 原样设置速度环 Iq 遇阻阈值，不进行单位换算。 */
-static esp_err_t prv_set_speed_loop_stall_current(void *context, uint16_t current_raw)
+/* 原样设置速度环母线电流遇阻阈值，不进行单位换算。 */
+static esp_err_t prv_set_speed_loop_stall_bus_current(void *context, uint16_t current_raw)
 {
     (void)context;
-    return od2_m0603_link_set_speed_loop_stall_current_raw(current_raw);
+    /* 上层遇阻阈值直接写母线电流参数，不再修改已停用的 Iq 阈值。 */
+    return od2_m0603_link_set_speed_loop_stall_bus_current_raw(current_raw);
 }
 
 /* 请求 M0603 物理限位回零。 */
@@ -143,9 +144,9 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
         /* 母线电流原始值透传给通用快照，由 D2 协议偏移 25 上报。 */
         .bus_current_raw = driver_snapshot.bus_current_raw,
         .iq_current_valid = driver_snapshot.iq_current_valid,
-        .speed_loop_stall_current_raw = driver_snapshot.speed_loop_stall_current_raw,
-        /* 档位由当前阈值反查，现场自定义阈值上报为 0。 */
-        .speed_loop_stall_level = od2_keyboard_stall_level_from_raw(driver_snapshot.speed_loop_stall_current_raw),
+        .speed_loop_stall_bus_current_raw = driver_snapshot.speed_loop_stall_bus_current_raw,
+        /* 档位由当前母线阈值反查，现场自定义阈值上报为 0。 */
+        .speed_loop_stall_level = od2_keyboard_stall_level_from_raw(driver_snapshot.speed_loop_stall_bus_current_raw),
         .iq_current_sampled_ms = driver_snapshot.iq_current_sampled_ms,
         .iq_current_sequence = driver_snapshot.iq_current_sequence,
         .acceleration_ms_per_rpm = driver_snapshot.acceleration_ms_per_rpm,
@@ -177,7 +178,7 @@ static const od2_keyboard_driver_ops_t s_ops = {
     .set_motion = prv_set_motion,
     .set_speed_rpm = prv_set_speed,
     .set_acceleration_ms_per_rpm = prv_set_acceleration,
-    .set_speed_loop_stall_current_raw = prv_set_speed_loop_stall_current,
+    .set_speed_loop_stall_bus_current_raw = prv_set_speed_loop_stall_bus_current,
     .home = prv_home,
     .stop_motion = prv_stop_motion,
     .emergency_stop = prv_emergency_stop,

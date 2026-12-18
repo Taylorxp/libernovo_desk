@@ -11,7 +11,7 @@
 
 enum {
     M0603_CONFIG_MAGIC = 0x4D303643U,
-    M0603_CONFIG_VERSION = 12U,
+    M0603_CONFIG_VERSION = 13U,
 };
 
 typedef struct m0603_stored_config {
@@ -173,7 +173,7 @@ static void upgrade_config_v2(const m0603_config_v2_t *source, od2_m0603_config_
         .stall_clear_hold_ms = source->stall_clear_hold_ms,
         .speed_loop_stall_current_raw = 6144U,
         /* 旧配置没有母线遇阻参数，迁移时使用新默认阈值。 */
-        .speed_loop_stall_bus_current_raw = 1024U,
+        .speed_loop_stall_bus_current_raw = 1400U,
         .outward_stall_confirm_ms = 150U,
         .outward_stall_position_um = source->outward_stall_position_um,
         .limit_release_max_attempts = source->limit_release_max_attempts,
@@ -204,7 +204,7 @@ static void upgrade_config_v3(const m0603_config_v3_t *source, od2_m0603_config_
                                             ? 6144U
                                             : source->speed_loop_stall_current_raw,
         /* 旧配置没有母线遇阻参数，迁移时使用新默认阈值。 */
-        .speed_loop_stall_bus_current_raw = 1024U,
+        .speed_loop_stall_bus_current_raw = 1400U,
         .outward_stall_confirm_ms = source->outward_stall_confirm_ms == 500U
                                         ? 150U
                                         : source->outward_stall_confirm_ms,
@@ -233,7 +233,7 @@ static void upgrade_config_v11(const m0603_config_v11_t *source, od2_m0603_confi
         .stall_clear_hold_ms = source->stall_clear_hold_ms,
         .speed_loop_stall_current_raw = source->speed_loop_stall_current_raw,
         /* 旧版参数表没有母线遇阻阈值，迁移时用默认值补全。 */
-        .speed_loop_stall_bus_current_raw = 1024U,
+        .speed_loop_stall_bus_current_raw = 1400U,
         .outward_stall_confirm_ms = source->outward_stall_confirm_ms,
         .outward_stall_position_um = source->outward_stall_position_um,
         .limit_release_max_attempts = source->limit_release_max_attempts,
@@ -268,8 +268,8 @@ void od2_m0603_config_set_defaults(od2_m0603_config_t *config)
     config->stall_clear_current_ma      = 500U;
     config->stall_clear_hold_ms         = 350U;
     config->speed_loop_stall_current_raw = 6144U;
-    /* 母线遇阻初值按 CSV 基线 86 raw、硬阻力峰值 2000~3400 raw 取 1024 raw。 */
-    config->speed_loop_stall_bus_current_raw = 1024U;
+    /* 母线遇阻默认取二档 1400 raw，四档 1000/1400/1800/2200 见契约层。 */
+    config->speed_loop_stall_bus_current_raw = 1400U;
     config->outward_stall_confirm_ms    = 150U;
     config->outward_stall_position_um   = 500U;
     memcpy(config->speed_p_num, speed_p, sizeof(speed_p));
@@ -348,6 +348,22 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             stored.checksum == config_checksum(&stored.config) &&
             od2_m0603_config_validate(&stored.config)) {
             *config = stored.config;
+            return ESP_OK;
+        }
+        if (stored.magic == M0603_CONFIG_MAGIC && stored.version == 12U &&
+            stored.size == sizeof(stored.config) &&
+            stored.checksum == config_checksum(&stored.config) &&
+            od2_m0603_config_validate(&stored.config)) {
+            od2_m0603_config_t upgraded = stored.config;
+            const uint32_t bus_stall_bit =
+                UINT32_C(1) << (uint32_t)OD2_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW;
+            /* v12 未修改的 1024 raw 旧默认值升级为四档体系的二档 1400 raw。 */
+            if ((upgraded.user_modified_mask & bus_stall_bit) == 0U &&
+                upgraded.speed_loop_stall_bus_current_raw == 1024U) {
+                upgraded.speed_loop_stall_bus_current_raw = 1400U;
+            }
+            *config = upgraded;
+            (void)od2_m0603_config_save(&upgraded);
             return ESP_OK;
         }
     }

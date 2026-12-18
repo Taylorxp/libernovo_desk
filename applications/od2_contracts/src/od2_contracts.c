@@ -4,7 +4,7 @@
  */
 #include "od2_contracts.h"
 
-/* 档位到 Iq 绝对阈值的唯一映射，档位越界时返回 0 供调用方拒绝。 */
+/* 档位到母线电流遇阻阈值的唯一映射，档位越界时返回 0 供调用方拒绝。 */
 uint16_t od2_keyboard_stall_level_raw(uint8_t level)
 {
     switch (level) {
@@ -14,6 +14,8 @@ uint16_t od2_keyboard_stall_level_raw(uint8_t level)
         return OD2_KEYBOARD_STALL_LEVEL_2_RAW;
     case 3U:
         return OD2_KEYBOARD_STALL_LEVEL_3_RAW;
+    case 4U:
+        return OD2_KEYBOARD_STALL_LEVEL_4_RAW;
     default:
         return 0U;
     }
@@ -30,6 +32,9 @@ uint8_t od2_keyboard_stall_level_from_raw(uint16_t current_raw)
     }
     if (current_raw == OD2_KEYBOARD_STALL_LEVEL_3_RAW) {
         return 3U;
+    }
+    if (current_raw == OD2_KEYBOARD_STALL_LEVEL_4_RAW) {
+        return 4U;
     }
     return 0U;
 }

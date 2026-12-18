@@ -193,7 +193,7 @@ static void handle_keyboard_command(char *line)
         if (!parse_integer(current_text, &current_raw) ||
             current_raw < (long)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW ||
             current_raw > (long)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW) {
-            puts("keyboard stall-current: range must be 1..32767");
+            puts("keyboard stall-current: range must be 1..32767 (bus current raw)");
             return;
         }
         command.type = OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT;
@@ -208,7 +208,7 @@ static void handle_keyboard_command(char *line)
         if (!parse_integer(level_text, &level) ||
             level < (long)OD2_KEYBOARD_STALL_LEVEL_MIN ||
             level > (long)OD2_KEYBOARD_STALL_LEVEL_MAX) {
-            puts("keyboard stall-level: range must be 1..3 (1 most sensitive)");
+            puts("keyboard stall-level: range must be 1..4 (1 most sensitive)");
             return;
         }
         command.type = OD2_CMD_KEYBOARD_STALL_LEVEL;
@@ -290,10 +290,10 @@ static void handle_status_command(char *line)
            keyboard.outer_limit_reached, (double)keyboard.position_mm, (double)keyboard.target_mm,
            (double)keyboard.velocity_rpm, keyboard.current_ma, keyboard.speed_loop_active,
            keyboard.current_loop_active, keyboard.fault_code);
-    printf("keyboard_protection: iq_raw=%d iq_valid=%u stall_current_raw=%u stall_level=%u "
+    printf("keyboard_protection: iq_raw=%d iq_valid=%u stall_bus_current_raw=%u stall_level=%u "
            "fault_latched=%u mode_failed=%u\r\n",
            keyboard.iq_current_raw, keyboard.iq_current_valid,
-           keyboard.speed_loop_stall_current_raw, (unsigned)keyboard.speed_loop_stall_level,
+           keyboard.speed_loop_stall_bus_current_raw, (unsigned)keyboard.speed_loop_stall_level,
            keyboard.fault_latched, keyboard.mode_failed);
     /* 压力膜遥测：原始值、滤波值、基准与档位来源于保护组件快照。 */
     od2_pressure_guard_snapshot_t pressure = { 0 };
