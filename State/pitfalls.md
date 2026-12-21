@@ -1,3 +1,17 @@
+## 压力膜 B 路在大行程外伸/回零约 114～117 mm 触发 mask=2 保护（2026-12-21，实机自测发现，待排查）
+
+- 现象：COM5 自测中多次在小桌板外伸约 114～117 mm 时打印 `Pressure protection triggered mask=2 stop_both=0 ascending=0`，小桌板被压力保护停车；D2 `KEYBOARD_POSITION 185.5` 在 114.7 mm 被中断，`desk gear run 2` 在 117.3 mm 被中断；从 185.5 mm 回零途中也触发 mask=2，压力保护取消回零导致 `Homing failed: cancelled by stop; motor disabled pending GPIO41`，随后 `Pressure protection failed: tray stop timeout`，需重启恢复。
+- 证据：phase2 日志外伸到 114.7 mm 时 `raw_b` 由 2552 降至 1086，`base_b=2460`、`delta=800`；phase3 gear 2 启动前 `base_b=2452`，117.3 mm 处触发 mask=2；重启后 0 mm 处 `base_b≈2428～2543`。先移动到 80 mm 让自动基准适应到 `base_b≈2036` 后，再从 80 mm 发 185.5 mm 目标可正常到达并 `Current loop restored`（87 ms）。
+- 状态：未修改代码；待硬件/结构排查 B 路压力膜受力、线束或 ADC 通道，并决定是否调整空载基准/保护逻辑。
+- 遗留风险：B 路误触发会中断定位、档位与回零；回零途中被压力保护取消会进入失能等待 GPIO41，需重启或手动推至限位恢复。
+
+## keyboard 0 回零完成未输出 Keyboard operation complete 疑似与 1 s 无运动超时竞态（2026-12-21，自测发现，待确认）
+
+- 现象：3 次 `keyboard 0` 回零均打印 `Position zeroed at GPIO41 limit`、`Mechanical origin confirmed`、`Homing complete` 切环和 `Current loop restored`（模式确认 102～120 ms），状态 `origin=1 position=0.0mm`，但 25～30 s 内未出现 `od2_control: Keyboard operation complete target_mm=0.000`。
+- 代码证据：`begin_limit_settle()` 调用的 `stop_motion_safely()` 清 `motion.moving=false`，限位停稳及切环期间驱动快照 `moving=false`；`service_keyboard_operation()` 在 `saw_motion && now_ms - last_motion_ms >= 1000U` 时直接 `finish_operation(... OD2_ERROR_POSITION_NOT_REACHED)` 且不打印日志。本次 `Position zeroed` 到 `Current loop restored` 约 1.10～1.11 s 超过 1 s；`log_20261218202646.log` 同区间约 0.87 s 时能打印完成日志。
+- 状态：未修改代码；待确认是否需要在回零停稳/切环期间不计入 1 s 无运动超时，并核对 adapter/BLE 侧 `keyboard 0` 终态是否被误报为位置未达。
+- 遗留风险：机械回零正常，但控制层终态可能对外失败，影响档位回零阶段或客户端重试逻辑。
+
 ## 档位成功后取消被拒绝导致客户端保留停止目标（2026-12-17，已修改待验证）
 
 - 现象：档位动作已成功并回到空闲后，adapter 对同一 `action_id` 的延迟取消持续收到 `ESP_ERR_INVALID_STATE`；客户端随后把桌面和小桌板锁存在停止未确认状态。
@@ -894,3 +908,19 @@
 - 证据：日志在首次清理后立即恢复 instance=2，随后电脑连续三次以 `encryption change status=7` 失败；同一时段出现 79 次 `BLE_ERR_MEM_CAPACITY`。
 - 状态：源码已修改，待重新编译、烧录和实机验证。
 - 遗留风险：两秒延迟只能降低竞态概率，不能证明 Windows 系统解绑已完成；内部 RAM 额外占用约 3.3 KiB，需观察两个资源周期的最低堆值。
+
+## 问题29：小桌板遇阻切回电流环期间被急停清队列导致模式切换卡死
+- 现象：2026-12-18 18:36:34 档位 2 外伸到 184.38 mm（目标 185.5 mm）触发 `speed loop progress stall` 后，日志出现 `Motor mode switch start: from=2 to=1 reason=speed loop progress stall`，但之后不再出现 `Motor mode switch confirmed: mode=1`、`Motor mode switch failed` 或 `Current loop restored`；电机模式反馈持续 `mode=0x02 state_raw=0x01 enabled=1 fault=0x00`，`speed_loop_active` 与 `current_loop_active` 均为 0，TX 只剩 `01 74`/`01 75` 查询帧，没有 `01 64` 控制帧和 `01 A0` 模式帧，小桌板不再响应且未切回电流环。
+- 原因：直接证据链：`drv_m0603b223_motor_speed_loop_stall_stop()` 调用 `request_loop_mode(CURRENT)`，清空 TX 队列、置 `mode_switch_phase=MODE_SWITCH_DISABLING` 并把 DISABLE 帧（`01 A0 09`）入队，但该帧要等 link_task 下一轮 `drv_m0603b223_motor_poll()` 末尾的 `send_queued_frame()` 才发出；同一轮之后 `od2_control::tick_gear()` 看到 `keyboard.outer_limit_reached` 立即下发 `OD2_CMD_KEYBOARD_EMERGENCY_STOP`，经 `od2_keyboard_emergency_stop()` → `LINK_COMMAND_EMERGENCY_STOP` → `drv_m0603b223_motor_stop()`，在原 `motor_.comm.tx.count = 0U` 处把队列中唯一的 DISABLE 帧删掉；随后 `request_loop_mode(CURRENT, "motion stop")` 因 `desired_mode==CURRENT && phase==DISABLING` 提前返回，不再补发 DISABLE。`send_queued_frame()` 的 `DISABLING→DELAY` 推进只在真正发送失能帧时触发，而 `process_mode_control()` 的 `case MODE_SWITCH_DISABLING: return;` 无超时、无重发，状态机永久停在 DISABLING，`speed_mode_ready()`/`current_mode_ready()` 均为假，速度环和电流环分支都无法进入。
+- 解决：`drivers/od2_m0603/drv_m0603b223_motor.c`：1) `drv_m0603b223_motor_stop()` 在 `desired_mode==CURRENT` 且 `mode_switch_phase` 处于 `DISABLING/DELAY/ENABLING/MODE` 时保留在途模式切换，只清零运动标志并输出 `Motor stop follows active current-mode switch: phase=%u`，不再清空 TX 队列或重复入队刹车帧；2) `process_mode_control()` 的 `MODE_SWITCH_DISABLING` 分支增加失能帧检查：队列中已有 DISABLE 帧则顺延计时，缺失则重发并输出 `Motor disable frame resent: retry=%u queued=%u`，重试达到 `MODE_COMMAND_RETRY_MAX` 后置 `MODE_SWITCH_FAILED`、上报 `Motor mode switch failed: disable frame retry exhausted` 并清理运动。
+- 证据：日志 `log_20261218183555.log` 行 923-929（44308 模式切换开始、44309 遇阻停车、44312 外端锁存、44315-44317 档位故障），18:38:20 后 TX 统计仅 `01 74`/`01 75`、模式反馈固定 `mode=0x02 enabled=1`；代码路径 `drv_m0603b223_motor.c` 的 `request_loop_mode()`、`process_mode_control()`、`drv_m0603b223_motor_stop()`、`send_queued_frame()`，以及 `od2_control::tick_gear()`、`od2_keyboard_emergency_stop()`、`od2_m0603_link.c` 的 `LINK_COMMAND_EMERGENCY_STOP` 分支。
+- 状态：✅ 2026-12-21 COM5 实机自测通过：档位 2 外伸阈值 150 raw 于 13.161 mm 触发外伸母线遇阻，日志出现 `Motor stop follows active current-mode switch: phase=1`（压力接管时为 phase=2），随后 `Motor mode switch confirmed: mode=1` 与 `Current loop restored`（102～118 ms），无 `Motor disable frame resent`、`Motor mode switch failed` 或 `DISABLING` 卡死；恢复阈值档位 2 并回零后状态正常。
+- 遗留风险：本次仅修复模式切换队列/丢帧问题；物理上为何在 184.38 mm 处推进停滞（阻力、机械限位或电机输出）日志证据不足，需单独验证；`DISABLING` 重发分支未在丢帧场景单独触发验证。
+
+## 问题30：小桌板近目标低速停滞被进度看门狗误判为外端防撞
+- 现象：`log_20261218193453.log` 中母线阈值已改为 600 raw，触发时 `bus_raw` 仅 5～81 raw，但 11 次打印 `Speed-loop progress stall`，位置停在 184.154～184.456 mm（目标 185.5 mm），速度仅 -0.1～-0.6 rpm；随后出现 `Keyboard outer limit active` 和档位 `0x1003` 外端故障；`iq_raw` 仅作为诊断字段打印。
+- 原因：进度看门狗在目标前 20 mm 内要求 300 ms 推进 0.5 mm；`desired_speed()` 的 `speed = -(error / 50)` 在误差 1.0～1.35 mm 时仅给定约 2.0～2.7 rpm，实际被静摩擦卡在到位容差边界 184.5 mm 之前；看门狗对外伸进度停滞无条件置 `outer_limit_reached=true` 并记录 `OUTER_BLOCKED`，把低速未到位误报为外端结构极限；同时 `prv_record_motion_failure()` 忽略 `cycle_id==0` 的普通定位目标，档位流程无法感知受阻。
+- 解决：按用户确认的 A+B 方案修改：1) `drivers/od2_m0603/od2_m0603_link.c` 的 `update_speed_loop_progress_stall()` 保留看门狗停车并切回电流环，但统一记录 `OD2_M0603_MOTION_BLOCKED`、不再锁存 `outer_limit_reached`，新增日志 `Progress stall classified as blocked`；`prv_record_motion_failure()` 允许普通定位 `cycle_id==0` 记录运动失败并输出 `Motion failed cycle=...`。2) `applications/od2_control/src/od2_control.c` 的 `service_keyboard_operation()` 和 `tick_gear()` 消费 `keyboard.motion_failure`，受阻时结束操作/档位并以 `OD2_ERROR_POSITION_NOT_REACHED` 上报，不再等待超时或按外端故障处理。3) `drivers/od2_m0603/drv_m0603b223_motor.c` 的 `desired_speed()` 为普通定位近目标增加最低爬行速度 `POSITION_CREEP_MIN_SPEED_RAW=60`（6 rpm），仅在比例速度低于该值且未进入 ±1 mm 容差时生效，并通过 `creep_active` 状态变化打印 `Position creep state changed`。
+- 证据：日志 `log_20261218193453.log` 19:35:13 / 19:35:46 / 19:35:50 / 19:37:42 等 11 次进度遇阻的 `position_mm/velocity_rpm/bus_raw/iq_raw`；代码 `od2_m0603_link.c` 的 `update_speed_loop_progress_stall()`、`prv_record_motion_failure()`，`od2_control.c` 的 `tick_gear()`、`service_keyboard_operation()`，`drv_m0603b223_motor.c` 的 `desired_speed()`；当前分支无 Iq 触阻判定。
+- 状态：✅ 2026-12-21 COM5 实机自测通过：`keyboard 80/102/185/225` 与 D2 `KEYBOARD_POSITION 185.5` 均以 `Position creep state changed: active=1 speed_raw=-60` 进入 ±1 mm 并 `Target settled`（79.710/101.639/184.644/224.225/185.058 mm），无进度停滞和外端故障；1 rpm 低速合成触发时日志为 `Motion failed cycle=0 reason=2`、`Progress stall classified as blocked: cycle=0 outward=1 near_target=1`、`Keyboard operation ended by motion failure: reason=2 outer=0`，状态 `outer_limit=0`、`fault=0x00`，未锁存外端；外伸母线遇阻（阈值 150）仍按结构极限锁存并上报 `0x1003`，回零后锁存清零。
+- 遗留风险：最低爬行速度 60 raw 为初步取值，本次未做真实机械阻挡测试，档位受阻 `Gear keyboard motion failure` 分支未单独验证；测试中还发现压力膜 B 路在 114～117 mm 触发 `mask=2` 保护会中断长行程动作（见顶部 2026-12-21 记录）；随动减速路径未应用该最低爬行速度，仍保持原比例减速。
