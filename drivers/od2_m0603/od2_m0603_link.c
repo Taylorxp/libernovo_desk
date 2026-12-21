@@ -174,18 +174,18 @@ static void update_snapshot(void)
     }
 }
 
-/* 在通信任务内记录当前周期终态；失败后同周期请求不再执行。 */
+/* 在通信任务内记录当前周期终态；普通定位与随动共用，失败后同周期请求不再执行。 */
 static void prv_record_motion_failure(od2_m0603_motion_failure_t failure)
 {
     portENTER_CRITICAL(&s_lock);
     const uint32_t cycle_id = s_snapshot.motion_cycle_id;
-    const bool changed = cycle_id != 0U && s_snapshot.motion_failure == OD2_M0603_MOTION_OK;
+    const bool changed = s_snapshot.motion_failure == OD2_M0603_MOTION_OK;
     if (changed) {
         s_snapshot.motion_failure = failure;
     }
     portEXIT_CRITICAL(&s_lock);
     if (changed) {
-        APP_LOGW(TAG, "Follow motion failed cycle=%lu reason=%u", (unsigned long)cycle_id, (unsigned)failure);
+        APP_LOGW(TAG, "Motion failed cycle=%lu reason=%u", (unsigned long)cycle_id, (unsigned)failure);
     }
 }
 
@@ -470,16 +470,13 @@ static void update_speed_loop_progress_stall(uint32_t now_ms)
     }
     const bool outward_stall =
         !snapshot.homing_active && snapshot.target_mm > snapshot.position_mm;
-    prv_record_motion_failure(outward_stall ? OD2_M0603_MOTION_OUTER_BLOCKED : OD2_M0603_MOTION_BLOCKED);
+    /* 进度停滞只按受阻失败上报，不锁存外端结构极限，避免低速近目标误报 0x1003。 */
+    prv_record_motion_failure(OD2_M0603_MOTION_BLOCKED);
+    APP_LOGW(TAG, "Progress stall classified as blocked: cycle=%lu outward=%u near_target=%u",
+             (unsigned long)snapshot.motion_cycle_id, (unsigned int)outward_stall,
+             (unsigned int)near_target);
     reset_progress_tracking();
     s_speed_recovery_requested = true;
-    if (outward_stall) {
-        portENTER_CRITICAL(&s_lock);
-        /* 仅锁存外伸限制，位置和目标保留真实值，后续由快照持续刷新。 */
-        s_snapshot.outer_limit_reached = true;
-        s_snapshot.fault = false;
-        portEXIT_CRITICAL(&s_lock);
-    }
     APP_LOGW(TAG,
              "Speed-loop progress stall: target_mm=%.3f position_mm=%.3f "
              "raw_ticks=%lld velocity_rpm=%.1f bus_raw=%d bus_valid=%u outward=%u homing=%u "

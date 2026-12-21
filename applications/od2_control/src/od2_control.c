@@ -523,6 +523,16 @@ static void service_keyboard_operation(uint32_t now_ms,
         finish_operation(&s_keyboard_operation, ESP_FAIL, OD2_ERROR_KEYBOARD_FAULT);
         return;
     }
+    /* 进度等运动受阻由驱动快照上报，直接结束本次操作而不是等待超时。 */
+    if (keyboard->motion_failure != OD2_KEYBOARD_MOTION_OK) {
+        const bool is_outer = keyboard->motion_failure == OD2_KEYBOARD_MOTION_OUTER_BLOCKED;
+        APP_LOGW(TAG, "Keyboard operation ended by motion failure: reason=%u outer=%u",
+                 (unsigned int)keyboard->motion_failure, (unsigned int)is_outer);
+        finish_operation(&s_keyboard_operation,
+                         is_outer ? ESP_FAIL : ESP_ERR_INVALID_STATE,
+                         is_outer ? OD2_ERROR_KEYBOARD_OUTER_STALL : OD2_ERROR_POSITION_NOT_REACHED);
+        return;
+    }
     if (now_ms - s_keyboard_operation.started_ms >= CONTROL_KEYBOARD_OPERATION_TIMEOUT_MS) {
         finish_operation(&s_keyboard_operation, ESP_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
         return;
@@ -641,7 +651,9 @@ static void tick_gear(void)
     }
     const bool keyboard_fault =
         !s_gear_follow_owns_keyboard && (keyboard.fault || keyboard.outer_limit_reached);
-    if (timed_out || keyboard_fault || (desk.error_valid && desk.error_code != 0U) || stalled) {
+    const bool keyboard_blocked =
+        !s_gear_follow_owns_keyboard && keyboard.motion_failure != OD2_KEYBOARD_MOTION_OK;
+    if (timed_out || keyboard_fault || keyboard_blocked || (desk.error_valid && desk.error_code != 0U) || stalled) {
         if (!s_gear_follow_owns_keyboard) {
             (void)od2_keyboard_handle(&(od2_command_t){
                 .type = OD2_CMD_KEYBOARD_EMERGENCY_STOP,
@@ -660,6 +672,11 @@ static void tick_gear(void)
             os_error = OD2_ERROR_KEYBOARD_OUTER_STALL;
         } else if (!s_gear_follow_owns_keyboard && keyboard.fault) {
             os_error = OD2_ERROR_KEYBOARD_FAULT;
+        } else if (keyboard_blocked) {
+            os_error = keyboard.motion_failure == OD2_KEYBOARD_MOTION_OUTER_BLOCKED
+                           ? OD2_ERROR_KEYBOARD_OUTER_STALL : OD2_ERROR_POSITION_NOT_REACHED;
+            APP_LOGW(TAG, "Gear keyboard motion failure: reason=%u os_error=0x%04lX",
+                     (unsigned int)keyboard.motion_failure, (unsigned long)os_error);
         } else if (timed_out) {
             failure = ESP_ERR_TIMEOUT;
             os_error = OD2_ERROR_TIMEOUT;
