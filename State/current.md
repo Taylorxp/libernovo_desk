@@ -66,6 +66,15 @@
 - 不变项：直连 BLE 名称及广播布局不变；SET/STATUS 仍使用独立操作码，Relay 保持关闭，TID 仍为 RAM 递增，不恢复 NVS 持久化、pending 表或受理后回复逻辑。
 - 资源影响：新增 17 字节名称缓冲区和单槽广播状态，不新增任务、队列、定时器或动态分配；发送间隔受现有协议任务 20 ms 节拍影响，实际为 200～220 ms。
 - 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待确认启动日志出现 `Mesh device name ready name=ODM_...`，一次档位执行出现 5 条同一 TID 的 `Mesh gear broadcast attempt` 且间隔约 200 ms。
+# 回零校准门禁、位置零定位与设备命令幂等（2026-12-18，待编译与实机验证）
+
+- 上电回零 `HOMING` 窗口只允许状态查询；STOP、取消、急停、位置、HOME、配置、随动和档位命令均由设备拒绝，并返回 `HOMING_IN_PROGRESS`，不再把取消回零记为 `fail_homing`。失败状态通过 `keyboard_move_error=HOMING_FAILED` 同步给上层用于提示手动恢复。
+- `keyboard_position_mm=0` 改为普通目标位置，取消后保留原点和实际停点；物理回零只由显式 HOME 命令进入。相同位置目标、相同档位启动、重复配置值、重复 STOP 和重复跟随关闭保持幂等。
+- `od2_control` 仅在新命令受理成功后结束被替代的旧操作；新命令被拒绝时保留旧操作记录。带动作标识的命令增加 8 槽有界历史，同标识同参数复用原回执、同标识不同参数返回 `COMMAND_ID_CONFLICT`；静态内存增量约 0.7 KiB，无新增任务、队列或栈开销。BLE 同步拒绝码改为稳定的 `HOMING_IN_PROGRESS`。
+- 公共状态新增独立 `motion_phase`、`position_valid`、`health`、活动命令及最近命令终态；操作终态区分 `completed/canceled_by_stop/superseded/faulted`，正常取消和替代不再借用 `ESP_ERR_INVALID_STATE`。
+- 手动命令改为先下发并确认受理成功，再清理旧档位和随动周期；通过 `abandon` 路径只停止未被新命令接管的轴，避免覆盖新目标。档位启动先提交新档位目标，失败时旧档位不变。
+- 修改文件：`od2_contracts.h`、`od2_keyboard.c/.h`、`od2_control.c`、`od2_ble_protocol.c`、`od2_follow_service.c` 及对应 README。
+- 验证情况：已用 ESP-IDF 6.0.1 完整构建通过，`build/od2_new.bin` 为 `0xd2b50`，应用分区剩余 78%，生成 `build/factory.bin`；尚未烧录或实机运行。
 
 # 触发 GPIO41 限位后立即清零小桌板位置（2026-12-18，已修改待用户编译验证）
 

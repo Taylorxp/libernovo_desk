@@ -484,6 +484,42 @@ static const char *keyboard_motion_text(const od2_keyboard_snapshot_t *keyboard)
     return keyboard->moving ? "forward" : "idle";
 }
 
+/* 将小桌板执行阶段映射为稳定文字。 */
+static const char *keyboard_motion_phase_text(od2_keyboard_motion_phase_t phase)
+{
+    return phase == OD2_KEYBOARD_MOTION_HOMING ? "homing"
+           : phase == OD2_KEYBOARD_MOTION_MOVING ? "moving"
+                                                 : "stopped";
+}
+
+/* 将小桌板健康分类映射为稳定文字。 */
+static const char *keyboard_health_text(od2_keyboard_health_t health)
+{
+    return health == OD2_KEYBOARD_HEALTH_HOMING_FAILED ? "homing_failed"
+           : health == OD2_KEYBOARD_HEALTH_HARDWARE_FAULT ? "hardware_fault"
+                                                          : "none";
+}
+
+/* 将命令终态映射为稳定文字。 */
+static const char *command_outcome_text(od2_command_outcome_t outcome)
+{
+    switch (outcome) {
+    case OD2_COMMAND_OUTCOME_COMPLETED:
+        return "completed";
+    case OD2_COMMAND_OUTCOME_CANCELED_BY_STOP:
+        return "canceled_by_stop";
+    case OD2_COMMAND_OUTCOME_SUPERSEDED:
+        return "superseded";
+    case OD2_COMMAND_OUTCOME_REJECTED:
+        return "rejected";
+    case OD2_COMMAND_OUTCOME_FAULTED:
+        return "faulted";
+    case OD2_COMMAND_OUTCOME_NONE:
+    default:
+        return "none";
+    }
+}
+
 /* 将持续随动状态映射为 adapter 可解析的稳定文字。 */
 static const char *follow_status_text(od2_follow_state_t state)
 {
@@ -576,6 +612,14 @@ static void send_state(void)
     (void)cJSON_AddNumberToObject(root, "keyboard_position_mm", keyboard_position_mm);
     (void)cJSON_AddBoolToObject(root, "keyboard_moving", keyboard.moving);
     (void)cJSON_AddStringToObject(root, "keyboard_motion", keyboard_motion_text(&keyboard));
+    (void)cJSON_AddStringToObject(root, "keyboard_motion_phase", keyboard_motion_phase_text(keyboard.motion_phase));
+    (void)cJSON_AddBoolToObject(root, "keyboard_origin_valid", keyboard.origin_valid);
+    (void)cJSON_AddBoolToObject(root, "keyboard_position_valid", keyboard.position_valid);
+    (void)cJSON_AddStringToObject(root, "keyboard_health", keyboard_health_text(keyboard.health));
+    (void)cJSON_AddBoolToObject(root, "command_active", control.command_active);
+    (void)cJSON_AddNumberToObject(root, "active_command_type", control.active_command_type);
+    (void)cJSON_AddStringToObject(root, "active_command_id", control.active_command_id);
+    (void)cJSON_AddStringToObject(root, "last_command_outcome", command_outcome_text(control.last_command_outcome));
     // 合并 origin/main：速度环/电流环状态字段与手控器童锁字段同时上报。
     (void)cJSON_AddBoolToObject(root, "keyboard_speed_loop_active", keyboard.speed_loop_active);
     (void)cJSON_AddBoolToObject(root, "keyboard_current_loop_active", keyboard.current_loop_active);
@@ -590,7 +634,9 @@ static void send_state(void)
     if (control.desk_run_speed_valid) {
         (void)cJSON_AddNumberToObject(root, "desk_run_speed", control.desk_run_speed);
     }
-    (void)cJSON_AddStringToObject(root, "keyboard_move_error", keyboard.fault ? "keyboard fault" : "none");
+    (void)cJSON_AddStringToObject(
+        root, "keyboard_move_error",
+        keyboard.homing_failed ? "HOMING_FAILED" : (keyboard.fault ? "keyboard fault" : "none"));
     (void)cJSON_AddStringToObject(root, "keyboard_stepper_fault", keyboard.fault ? "fault" : "none");
     (void)cJSON_AddBoolToObject(root, "keyboard_fault_latched", keyboard.fault_latched);
     (void)cJSON_AddBoolToObject(root, "keyboard_control_mode_failed", keyboard.mode_failed);
@@ -858,7 +904,7 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
             .request_id = request_id,
             .action_id = action_id[0] != '\0' ? action_id : NULL,
             .float_value = (float)keyboard_pos->valuedouble,
-            .bool_value = true,
+            .bool_value = false,
         };
         result = submit_direct_command(&command);
     } else if (cJSON_IsNumber(keyboard_speed)) {
@@ -1035,8 +1081,14 @@ static void result_callback(const sys_notify_event_t *event, void *context)
     if (result->error == ESP_OK && peek_request(result->request_id, request_id)) {
         send_command_response(request_id, 1U, "");
     } else if (take_request(result->request_id, request_id)) {
+        const char *error_code = result->error == ESP_OK ? "" : esp_err_to_name(result->error);
+        if (result->error != ESP_OK && result->os_error == OD2_ERROR_HOMING_IN_PROGRESS) {
+            error_code = "HOMING_IN_PROGRESS";
+        } else if (result->error != ESP_OK && result->os_error == OD2_ERROR_COMMAND_ID_CONFLICT) {
+            error_code = "COMMAND_ID_CONFLICT";
+        }
         send_command_response(request_id, result->error == ESP_OK ? 1U : 3U,
-                              result->error == ESP_OK ? "" : esp_err_to_name(result->error));
+                              error_code);
     }
 }
 
@@ -1052,7 +1104,7 @@ static void operation_outcome_callback(const sys_notify_event_t *event, void *co
         return;
     }
     char request_id[65] = { 0 };
-    if (!take_request(outcome->request_id, request_id) || outcome->error == ESP_OK) {
+    if (!take_request(outcome->request_id, request_id) || outcome->outcome == OD2_COMMAND_OUTCOME_NONE) {
         return;
     }
     char related_id[65] = { 0 };
@@ -1068,12 +1120,19 @@ static void operation_outcome_callback(const sys_notify_event_t *event, void *co
         (void)snprintf(related_id, sizeof(related_id), "%s", request_id);
     }
     char detail[96];
-    (void)snprintf(detail, sizeof(detail), "command=%u;os_error=0x%08lx;esp_err=%s",
-                   (unsigned)outcome->command_type, (unsigned long)outcome->os_error,
+    (void)snprintf(detail, sizeof(detail), "command=%u;outcome=%u;os_error=0x%08lx;esp_err=%s",
+                   (unsigned)outcome->command_type, (unsigned)outcome->outcome, (unsigned long)outcome->os_error,
                    esp_err_to_name(outcome->error));
-    const char *event_code = outcome->os_error == OD2_ERROR_SUPERSEDED
-                                 ? "OD2_OPERATION_SUPERSEDED"
-                                 : "OD2_OPERATION_FAILED";
+    const char *event_code = "OD2_OPERATION_FAULTED";
+    if (outcome->outcome == OD2_COMMAND_OUTCOME_COMPLETED) {
+        event_code = "OD2_OPERATION_COMPLETED";
+    } else if (outcome->outcome == OD2_COMMAND_OUTCOME_CANCELED_BY_STOP) {
+        event_code = "OD2_OPERATION_CANCELED_BY_STOP";
+    } else if (outcome->outcome == OD2_COMMAND_OUTCOME_SUPERSEDED) {
+        event_code = "OD2_OPERATION_SUPERSEDED";
+    } else if (outcome->outcome == OD2_COMMAND_OUTCOME_REJECTED) {
+        event_code = "OD2_OPERATION_REJECTED";
+    }
     const desk_ble_message_t message = {
         .kind = DESK_BLE_MESSAGE_EVENT,
         .message_id = next_message_id(),

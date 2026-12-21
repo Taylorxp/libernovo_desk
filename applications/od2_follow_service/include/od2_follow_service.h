@@ -44,6 +44,7 @@ esp_err_t od2_follow_service_set_safe_distance(uint8_t distance_mm);
 esp_err_t od2_follow_service_set_height_delta(uint16_t height_delta_mm);
 /** @brief 取消当前自动周期并保持随动模式开关状态。 */
 void od2_follow_service_cancel_cycle(void);
+void od2_follow_service_abandon_cycle(bool canceled_by_stop);
 /** @brief 获取当前随动调度阶段。 */
 od2_follow_schedule_mode_t od2_follow_service_schedule_mode(void);
 /** @brief 判断是否存在需要立即处理的开关或配置变化。 */

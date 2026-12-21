@@ -20,7 +20,14 @@
 - 证据：设备日志中 `Gear completed` 后出现相同 `action_id` 的 `Gear cancel ignored`；当前控制层无活动档位且 `gear_action.status=succeeded`。
 - 状态：源码已修改，待编译、烧录和客户端恢复流程验证。
 - 遗留风险：该处理只覆盖固件当前保留的最近一个终态档位；若已被更晚档位覆盖，旧标识取消仍会被拒绝。客户端跨断线或换 boot 的旧资源锁清理仍需独立保证。
+## 回零中 STOP 被升级为回零失败并锁死适配器动作（2026-12-18，已修改待验证）
 
+- 现象：位置 0 被固件转换为物理回零，用户取消后出现 `OD2_OPERATION_SUPERSEDED`、小桌板位置 `-1`、故障锁存，适配器随后长期等待有效位置无法释放运动资源。
+- 原因：`od2_keyboard_handle()` 将位置 0 转成 HOME；回零活跃时 `drv_m0603b223_motor_stop()` 调用 `fail_homing("cancelled by stop")`，清原点并锁存故障。控制层又在命令受理前结束旧操作，正常取消借用 `ESP_ERR_INVALID_STATE`。
+- 解决：设备在 `HOMING` 期间拒绝所有控制命令并返回 `HOMING_IN_PROGRESS`；位置 0 走普通定位；回零失败以 `HOMING_FAILED` 同步；仅在命令成功后 supersede 旧操作；补齐 STOP、相同目标、相同档位和相同配置值的幂等路径。
+- 证据：`od2_keyboard_is_homing()`、`od2_keyboard_handle()`、`execute_command()`、BLE `result_callback()`；事故动作 `41884746-9fc4-4973-8c69-0cf77f74c5a4` 的时序与修复前代码逐项一致。
+- 当前状态：源码和文档已修改；ESP-IDF 6.0.1 完整构建通过，尚未烧录或实机验证。
+- 遗留风险：适配器仍需完成去策略与完整状态同步；设备侧所有自动流程命令的幂等需在后续回归中覆盖。
 
 ## 手动推拉到 GPIO41 限位后位置未立即清零（2026-12-18，已修改待用户编译验证）
 
