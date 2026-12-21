@@ -11,6 +11,11 @@
 
 #include "esp_err.h"
 
+/** Mesh 工厂随机静态地址固定为 6 字节，按蓝牙空中传输顺序保存。 */
+enum {
+    OD2_BLE_MESH_ADDRESS_LENGTH = 6U,
+};
+
 esp_err_t od2_ble_protocol_start(void);
 void od2_ble_protocol_stop(void);
 esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length);
@@ -56,6 +61,18 @@ void od2_ble_mesh_stop(void);
 esp_err_t od2_ble_mesh_request_reset(void);
 uint32_t od2_ble_mesh_take_reset_success(void);
 void od2_ble_mesh_tick(uint32_t now_ms);
+/**
+ * @brief 从 NVS 读取并校验工厂分配的 Mesh 随机静态地址。
+ * @param[out] address 接收 6 字节蓝牙地址。
+ * @return 读取并校验成功返回 `ESP_OK`，缺失、长度不符或地址非法时返回对应错误。
+ */
+esp_err_t od2_ble_mesh_address_load(uint8_t *address);
+/**
+ * @brief 校验并持久化工厂分配的 Mesh 随机静态地址。
+ * @param[in] address 6 字节蓝牙随机静态地址。
+ * @return 写入并提交成功返回 `ESP_OK`，地址非法或 NVS 操作失败时返回对应错误。
+ */
+esp_err_t od2_ble_mesh_address_save(const uint8_t *address);
 
 bool od2_ble_ota_active(void);
 

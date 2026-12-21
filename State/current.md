@@ -27,6 +27,19 @@
 - 验证情况：2026-12-21 在 COM5 实测档位 2（`desk gear run 2`）外伸遇阻时，`drv_m0603b223_motor_stop()` 命中 `Motor stop follows active current-mode switch: phase=1`；随后 `Motor mode switch confirmed: mode=1 elapsed_ms=118`、`Current loop restored: elapsed_ms=118`，未出现 `Motor disable frame resent`、`Motor mode switch failed` 或 `DISABLING` 卡死。压力膜保护接管时同样出现 `phase=2` 并完成切环（102 ms）。普通定位 `keyboard stop` 也正常回到电流环。
 - 遗留事项：物理上为何在 184.38 mm 处推进停滞仍需单独确认。
 
+# Mesh 工厂随机静态地址与直连公共地址分离（2026-12-21，已修改待编译验证）
+
+- 需求：直连继续使用蓝牙公共地址，Adapter 的 `ble:p:<MAC>`、Windows 配对和回连键保持不变；Mesh 的 PB-ADV、PB-GATT、Proxy 及通用扩展广播统一使用工厂分配并持久化到 NVS 的随机静态地址。
+- 新增 `applications/od2_ble/src/od2_ble_mesh_address.c`，在 NVS 命名空间 `od2_ble` 的 `mesh_addr` 键保存 6 字节地址；`od2_ble_mesh_address_load()` 和 `od2_ble_mesh_address_save()` 校验最高两位为 `11`、其余 46 位不全为 0 或全为 1，非法或长度不符的 NVS 内容不会生效。
+- `applications/od2_ble/src/od2_ble.c` 的 `start_advertising()` 改为显式使用 `BLE_OWN_ADDR_PUBLIC`；新增 `prv_start_mesh()` 在 Host 同步后读取 NVS 地址并调用 `ble_hs_id_set_rnd()`，成功设置后才启动 Mesh。地址缺失或非法时仅跳过 Mesh 并记录 `OD2_COMPONENT_MESH` 失败，直连公共地址继续工作。
+- 新增 USB 终端 `meshaddr show` 与 `meshaddr set XX:XX:XX:XX:XX:XX` 命令，也接受连续 12 位十六进制输入；写入成功提示执行 `reboot`，不提供清除命令。新增函数为 `prv_hex_digit_value()`、`prv_parse_mesh_address()`、`prv_format_mesh_address()` 和 `prv_handle_mesh_address_command()`；`od2_ble_register_console_commands()` 同时登记两个静态命令描述。
+- `cmake/od2_mesh_mtu_fix.cmake` 在既有构建期 `nimble_host/adapter.c` 副本中，把 `bt_le_ext_adv_start()` 和 `bt_mesh_ble_ext_adv_start()` 的扩展广播地址类型改为 `BLE_OWN_ADDR_RANDOM`，覆盖 PB-ADV、PB-GATT、Proxy 及通用 BLE 扩展广播；不修改 ESP-IDF 安装目录，精确匹配失败会中止配置。
+- 构建修复：`od2_mesh_mtu_fix.cmake` 不再用 `string(REGEX MATCHALL)` 检查带末尾分号的赋值语句，改为完整字符串 `string(FIND)` 存在性检查后精确替换，避免 CMake 把匹配结果中的分号拆成两个列表项而误报不支持的 IDF 实现。
+- 新增 `docs/Mesh静态随机地址分配表.xlsx`：主表 `地址分配表` 预置 13 列表头和 200 行空记录区，包含直连公共地址、Mesh 随机静态地址、分配状态、写入时间、复读校验等字段，并对直连/Mesh 地址设置重复值提示；`填写说明` 说明地址规则、状态选项和 USB 命令。
+- 影响范围与资源：不新增任务、队列、定时器或动态内存；新增文件作用域仅命令描述和解析逻辑，启动路径增加两个 6 字节栈数组及 NVS 读取。直连业务协议、配对存储和 Mesh 网络协议不变。
+- 验证情况：仅完成源码静态检查、CMake 匹配条件核对和 Excel 重开检查，未编译、烧录或实机运行。待验证启动日志打印 `BLE Mesh static random address=...`、直连公共地址仍为 `ble:p:<MAC>`、PB-ADV/PB-GATT/Proxy 空口地址与台账一致，以及重启、写入非法地址和缺失 NVS 地址时的行为。
+- 遗留事项：工厂必须保证台账地址唯一，固件只校验单地址格式；未配置地址的旧设备升级后默认只有直连，需在产线执行 `meshaddr set` 后重启启用 Mesh。
+
 # 直连广播请求 +12 dBm 发射功率（2026-12-17，已修改待验证）
 
 - 需求：提高直连扩展广播发射功率，同时不影响 Mesh 广播功率。

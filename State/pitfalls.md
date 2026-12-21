@@ -12,6 +12,24 @@
 - 状态：未修改代码；待确认是否需要在回零停稳/切环期间不计入 1 s 无运动超时，并核对 adapter/BLE 侧 `keyboard 0` 终态是否被误报为位置未达。
 - 遗留风险：机械回零正常，但控制层终态可能对外失败，影响档位回零阶段或客户端重试逻辑。
 
+## CMake MATCHALL 含分号导致 Mesh 地址补丁校验误判（2026-12-21，已修改待构建验证）
+
+- 现象：Ninja 报 `rebuilding 'build.ninja': subcommand failed`，构建目录中的 `adapter.c` 仍是旧版本；CMake 尚未生成新配置就退出。
+- 原因（直接代码证据）：`od2_mesh_mtu_fix.cmake` 将带末尾 `;` 的 `adv_params.own_addr_type = BLE_OWN_ADDR_PUBLIC;` 作为 `string(REGEX MATCHALL)` 的结果保存；CMake 把匹配文本末尾分号当列表分隔符，使一个匹配变成两个列表项，`list(LENGTH)` 得到 `2` 并触发 `FATAL_ERROR`。
+- 解决：改为对完整原始赋值块执行 `string(FIND)` 存在性检查，再用 `string(REPLACE)` 精确替换，不再把含分号的匹配结果当列表计数。
+- 证据：隔离 CMake 4.0.3 复现原逻辑得到错误的 `ext_own_count=2`；修复后核验 `ext_own_offset=47387`、`ble_ext_offset=55976`、`remaining_ext_offset=-1`、`random_assignments=2`，三个原有匹配块均唯一命中且两处随机地址替换生效。
+- 状态：CMake 补丁已修改并通过隔离表达式验证，尚未由用户重新执行项目配置、编译和实机验证。
+- 遗留风险：后续若升级 ESP-IDF，仍需重新核验精确文本匹配；本次修复只解除配置阶段的错误，固件 C 编译和运行结果以用户重新构建为准。
+
+## 直连与 Mesh 共用公共广播地址造成入口身份冲突风险（2026-12-21，已修改待验证）
+
+- 现象：直连和 Mesh 使用不同广播名称时，两条广播仍可能携带同一个公共蓝牙地址；Windows 按地址建立连接后可能选中 Mesh PB-GATT/Proxy 服务入口，直连操作随后出现身份读取失败或回连对象混淆。
+- 原因（直接代码证据）：`start_advertising()` 原先通过 `ble_hs_id_infer_auto()` 推断地址，空随机身份时得到公共地址；ESP-IDF 6.0.1 的 Mesh `adapter.c` 在 `bt_le_ext_adv_start()` 中固定设置 `BLE_OWN_ADDR_PUBLIC`，`bt_mesh_ble_ext_adv_start()` 零初始化也落到公共地址。
+- 解决：直连广播显式固定 `BLE_OWN_ADDR_PUBLIC`；Mesh 启动前从 NVS `od2_ble/mesh_addr` 读取工厂随机静态地址并通过 `ble_hs_id_set_rnd()` 设置随机身份；构建补丁把 Mesh 两个扩展广播入口统一改为 `BLE_OWN_ADDR_RANDOM`。地址缺失或非法时仅关闭 Mesh。
+- 证据：`applications/od2_ble/src/od2_ble.c` 的 `start_advertising()`、`prv_start_mesh()`，`applications/od2_ble/src/od2_ble_mesh_address.c` 的地址校验与 NVS 读写，`cmake/od2_mesh_mtu_fix.cmake` 对 `adapter.c` 地址类型的替换及 `docs/Mesh静态随机地址分配表.xlsx` 工厂台账约定。
+- 状态：源码与文档已修改；Excel 已重开核对并通过重复值提示测试；固件尚未编译、烧录或实机验证。
+- 遗留风险：随机静态地址本身不会自动保证全局唯一，必须由工厂分配台账去重；升级设备若 NVS 未写入地址，Mesh 不会启动但直连仍可用；需实机验证直连并行连接、PB-GATT 配网、Proxy 连接和掉电重启地址不变。
+
 ## 档位成功后取消被拒绝导致客户端保留停止目标（2026-12-17，已修改待验证）
 
 - 现象：档位动作已成功并回到空闲后，adapter 对同一 `action_id` 的延迟取消持续收到 `ESP_ERR_INVALID_STATE`；客户端随后把桌面和小桌板锁存在停止未确认状态。

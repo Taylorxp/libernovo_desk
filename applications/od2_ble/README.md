@@ -2,15 +2,19 @@
 
 `od2_ble` 创建唯一 NimBLE Host，默认同时启动 adapter 直连 GATT 和 BLE Mesh Node；`CONFIG_APP_ENABLE_BLE_MESH=OFF` 仅作为隔离直连问题的诊断构建。共存构建必须使用已替换到 ESP-IDF 6.0.1 ESP32-S3 控制器目录的供应商 `libbtdm_app*.a`，原库备份与供应商库校验值应与本次替换一致。
 
-直连主广播携带 `OD_` 加完整蓝牙 MAC 的十五字符名称，scan response 携带 Desk Service UUID；GAP Device Name 保持同一名称。Mesh PB-GATT 未配网名称使用独立前缀 `ODM_` 加相同 MAC 后缀，避免两个配网入口显示相同设备名；PB-ADV 不携带可读设备名。共存时直连广播间隔为随机 60～100 ms，并在直连实例上请求 `+12 dBm` 发射功率，控制器实际选择值记录在 `BLE direct advertising power` 日志中；Mesh 广播仍使用不指定功率的控制器默认值。Mesh 网络消息改为底层单次发送，以增加直连广播机会并降低 Mesh 数据突发占用；配网 PB-ADV 的可靠重发和 Mesh Proxy 广播参数不受该配置影响。Mesh 初始化后恢复直连首选 MTU。连接后主动完成安全流程和 ATT MTU 交换；写入、状态和通知会从 NimBLE 连接同步实际 MTU，低于 160 时拒绝普通业务。
+直连主广播固定使用蓝牙公共地址，携带 `OD_` 加完整蓝牙 MAC 的十五字符名称，scan response 携带 Desk Service UUID；GAP Device Name 保持同一名称。Mesh PB-ADV、PB-GATT 和 Proxy 扩展广播统一使用工厂分配且持久化到 NVS `od2_ble/mesh_addr` 的随机静态地址；该地址最高两位必须为 `11`，其余 46 位不得全为 0 或全为 1。启动时先校验并加载地址，再通过 `ble_hs_id_set_rnd()` 设置为 NimBLE 随机身份；地址缺失或非法时只禁用 Mesh，直连公共地址和电脑配对保持不变，地址修改后重启生效。
+
+Mesh PB-GATT 未配网名称使用独立前缀 `ODM_` 加公共蓝牙 MAC 后缀，便于和直连名称区分；该后缀不表示 Mesh 广播使用公共地址，PB-ADV 不携带可读设备名。共存时直连广播间隔为随机 60～100 ms，并在直连实例上请求 `+12 dBm` 发射功率，控制器实际选择值记录在 `BLE direct advertising power` 日志中；Mesh 广播仍使用不指定功率的控制器默认值。Mesh 网络消息改为底层单次发送，以增加直连广播机会并降低 Mesh 数据突发占用；配网 PB-ADV 的可靠重发和 Mesh Proxy 广播参数不受该配置影响。Mesh 初始化后恢复直连首选 MTU。连接后主动完成安全流程和 ATT MTU 交换；写入、状态和通知会从 NimBLE 连接同步实际 MTU，低于 160 时拒绝普通业务。
 
 BLE Mesh Node 在 `esp_ble_mesh_init()` 前使用完整设备 UUID 和固定 HMAC-SHA256 密钥派生十六字节 Static OOB，并在配网能力中声明 Static OOB。该派生密钥必须与配网器一致；日志只打印派生就绪和长度，不输出 OOB 内容。
 
-启用 NimBLE 和 BLE Mesh 时，构建阶段会在 `build/od2_mesh_mtu/` 生成修补后的 Mesh 适配源码，使 PB-GATT 和 Proxy 分段读取当前连接的实际 ATT MTU，而不是全局首选 MTU；该补丁只替换当前工程 `bt` 组件的编译源，不修改 ESP-IDF 安装目录。
+启用 NimBLE 和 BLE Mesh 时，构建阶段会在 `build/od2_mesh_mtu/` 生成修补后的 Mesh 适配源码：PB-GATT 和 Proxy 分段读取当前连接的实际 ATT MTU，而不是全局首选 MTU；PB-ADV、PB-GATT、Proxy 及通用 BLE 扩展广播统一指定随机身份地址。该补丁只替换当前工程 `bt` 组件的编译源，不修改 ESP-IDF 安装目录。
 
 本机档位变化编码一次并分配一次 RAM TID，立即广播后由现有 BLE 协议任务每 200 ms 再发送一次，共发送 5 次且始终使用同一载荷和 TID；每次应用广播由 Mesh 网络层单发一次，不再自动重复三帧。重发期间出现新档位时以最新档位替换旧事务。日志使用 `Mesh gear broadcast scheduled`、`Mesh gear broadcast attempt`、`Mesh gear RX`、`Mesh gear RX duplicate` 和 `Mesh gear command queued` 分别标识广播排程、每次发送结果、远端接收、重复丢弃和控制命令入队；失败或跳过路径使用 `WARN` 并打印档位、TID 或原因。档位保存打印 `Mesh gear broadcast skipped reason=gear_save`，明确不会触发 Mesh 广播。
 
 USB 终端命令 `mesh reset` 只提交当前节点的 Mesh 本地退网，不清理直连 BLE 配对或业务 NVS。终端返回的 `accepted` 仅表示请求已提交，后续由 BLE 协议任务完成本地 Node Reset、清理网络信息并延迟恢复未配网广播。
+
+USB 终端命令 `meshaddr show` 显示 NVS 中保存的工厂地址，`meshaddr set XX:XX:XX:XX:XX:XX` 校验并持久化新地址后提示重启生效；也接受连续 12 位十六进制输入。固件不提供清除命令，避免量产后误删唯一地址；每个地址的唯一性由工厂分配台账保证。
 
 `od2_ble_protocol` 负责分片、LegacyObject 命令、状态和异步回执；控制命令先返回受理结果，后续运动失败通过带原请求标识的 DeviceEvent 上报。
 
