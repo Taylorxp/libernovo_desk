@@ -29,6 +29,8 @@
 #define POSITION_TIMEOUT_MS          300U
 #define CONTROL_RETRY_MS             300U
 #define TARGET_TOLERANCE_UM          1000
+/* 普通定位近目标最低爬行速度，避免比例减速到 2 rpm 附近被静摩擦卡在容差外，待实机标定。 */
+#define POSITION_CREEP_MIN_SPEED_RAW 60
 #define TARGET_SETTLE_MS             200U
 #define UART_TX_TIMEOUT_MS           50U
 #define TX_QUEUE_CAPACITY            8U
@@ -189,6 +191,7 @@ typedef struct motor_motion {
     uint32_t deceleration_um; /**< 本次运动减速窗口，单位 um；0 为普通定位。 */
     uint16_t settle_ms; /**< 本次运动零速到位确认时间，单位 ms。 */
     bool seek_retract_limit; /**< 0 mm 是否必须触发 GPIO41。 */
+    bool creep_active; /**< 普通定位是否正在以最低爬行速度逼近目标。 */
 } motor_motion_t;
 
 /** M0603B223 回零阶段。 */
@@ -401,6 +404,7 @@ static bool stop_motion_safely(void)
     motor_.motion.deceleration_um = 0U;
     motor_.motion.settle_ms = TARGET_SETTLE_MS;
     motor_.motion.seek_retract_limit = false;
+    motor_.motion.creep_active = false;
     for (uint8_t index = 0U; index < queue->count;) {
         if (queue->frames[index][0] == MOTOR_ID && queue->frames[index][1] == M0603B223_PROTO_CMD_CONTROL) {
             --queue->count;
@@ -642,8 +646,41 @@ static void process_mode_control(uint32_t now_ms)
         return;
     }
     switch ((motor_mode_switch_phase_t)motor_.control.mode_switch_phase) {
-    case MODE_SWITCH_DISABLING:
-        return;
+    case MODE_SWITCH_DISABLING: {
+        /* 失能帧可能被清队列操作移除：超时未发出时补发，重试耗尽后按切换失败处理。 */
+        if (!elapsed(now_ms, motor_.control.last_mode_command_ms + MODE_COMMAND_RETRY_MS)) {
+            return;
+        }
+        bool              disable_queued = false;
+        motor_tx_queue_t *queue          = &motor_.comm.tx;
+        for (uint8_t index = 0U; index < queue->count; ++index) {
+            if (queue->frames[index][0] == MOTOR_ID &&
+                queue->frames[index][1] == (uint8_t)M0603B223_PROTO_CMD_SET_MODE &&
+                queue->frames[index][2] == (uint8_t)M0603B223_PROTO_MOTOR_DISABLE) {
+                disable_queued = true;
+                break;
+            }
+        }
+        if (disable_queued) {
+            /* 失能帧仍在队列中，说明发送节拍尚未到达，顺延重试计时即可。 */
+            motor_.control.last_mode_command_ms = now_ms;
+            return;
+        }
+        if (motor_.control.mode_retry_count >= MODE_COMMAND_RETRY_MAX) {
+            motor_.control.mode_switch_phase = MODE_SWITCH_FAILED;
+            motor_.control.mode_failed = true;
+            motor_.control.mode_failed_since_ms = now_ms;
+            (void)stop_motion_safely();
+            APP_LOGE(TAG, "Motor mode switch failed: disable frame retry exhausted");
+            return;
+        }
+        ++motor_.control.mode_retry_count;
+        motor_.control.last_mode_command_ms = now_ms;
+        const bool queued = enqueue_motor_action(M0603B223_PROTO_MOTOR_DISABLE);
+        APP_LOGW(TAG, "Motor disable frame resent: retry=%u queued=%u",
+                 (unsigned int)motor_.control.mode_retry_count, (unsigned int)queued);
+        break;
+    }
     case MODE_SWITCH_DELAY:
         if (!elapsed(now_ms, motor_.control.mode_switch_started_ms + MODE_SWITCH_POWER_OFF_DELAY_MS)) {
             return;
@@ -1696,9 +1733,10 @@ static int16_t desired_speed(uint32_t now_ms)
         motor_.motion.settling        = true;
         motor_.motion.settle_since_ms = now_ms;
         motor_.motion.zero_sent       = false;
+        motor_.motion.creep_active    = false;
         return 0;
     }
-    /* 随动在最后指定距离内按误差比例减速，普通定位保持原速度曲线。 */
+    /* 随动按距离比例减速；普通定位近目标保留最低爬行速度避免静摩擦卡死。 */
     int64_t speed = -(error / 50);
     if (motor_.motion.deceleration_um > 0U) {
         const int64_t magnitude = error < 0 ? -error : error;
@@ -1715,6 +1753,13 @@ static int16_t desired_speed(uint32_t now_ms)
     if (seek_retract_limit && speed < 10) {
         speed = 10;
     }
+    /* 普通定位近目标比例给定过低时保持最低爬行速度，避免静摩擦停在到位容差外。 */
+    if (motor_.motion.deceleration_um == 0U && !seek_retract_limit &&
+        speed > -(int64_t)POSITION_CREEP_MIN_SPEED_RAW &&
+        speed < (int64_t)POSITION_CREEP_MIN_SPEED_RAW) {
+        speed = error < 0 ? (int64_t)POSITION_CREEP_MIN_SPEED_RAW
+                          : -(int64_t)POSITION_CREEP_MIN_SPEED_RAW;
+    }
     if (speed > motor_.motion.max_speed_raw) {
         speed = motor_.motion.max_speed_raw;
     }
@@ -1722,11 +1767,22 @@ static int16_t desired_speed(uint32_t now_ms)
         speed = -motor_.motion.max_speed_raw;
 
     }
+    const int64_t creep_magnitude = speed < 0 ? -speed : speed;
+    const bool    creep_active =
+        motor_.motion.deceleration_um == 0U && !seek_retract_limit &&
+        creep_magnitude <= (int64_t)POSITION_CREEP_MIN_SPEED_RAW;
+    if (creep_active != motor_.motion.creep_active) {
+        motor_.motion.creep_active = creep_active;
+        APP_LOGI(TAG, "Position creep state changed: active=%u speed_raw=%d position_um=%ld target_um=%ld",
+                 (unsigned int)creep_active, (int)speed,
+                 (long)motor_.telemetry.position_um, (long)motor_.motion.target_um);
+    }
     if (speed == 0) {
         motor_.motion.moving = false;
         motor_.motion.settling = true;
         motor_.motion.settle_since_ms = now_ms;
         motor_.motion.zero_sent = false;
+        motor_.motion.creep_active = false;
         return 0;
     }
     if (speed > 0 && limit_active) {
@@ -2363,6 +2419,7 @@ bool drv_m0603b223_motor_set_motion(const drv_m0603b223_motion_request_t *reques
     motor_.motion.settling        = false;
     motor_.motion.settle_since_ms = 0U;
     motor_.motion.zero_sent       = false;
+    motor_.motion.creep_active    = false;
     /* 连续刷新目标不逐帧打印，实际目标由随动服务限频记录。 */
     if (profile_changed) {
         APP_LOGI(TAG, "Motion profile accepted: target_um=%ld speed_limit_raw=%d decel_um=%lu settle_ms=%u",
@@ -2413,7 +2470,22 @@ bool drv_m0603b223_motor_stop(void)
     motor_.motion.deceleration_um = 0U;
     motor_.motion.settle_ms = TARGET_SETTLE_MS;
     motor_.motion.seek_retract_limit = false;
+    motor_.motion.creep_active = false;
     reset_assist_tracking();
+    /* 切回电流环过程中保留在途失能/使能帧，避免清空队列导致模式切换卡死。 */
+    const bool is_current_switch_in_progress =
+        motor_.control.desired_mode == MOTOR_LOOP_MODE_CURRENT &&
+        (motor_.control.mode_switch_phase == MODE_SWITCH_DISABLING ||
+         motor_.control.mode_switch_phase == MODE_SWITCH_DELAY ||
+         motor_.control.mode_switch_phase == MODE_SWITCH_ENABLING ||
+         motor_.control.mode_switch_phase == MODE_SWITCH_MODE);
+    if (motor_.initialized && is_current_switch_in_progress) {
+        /* 运动标志已清零，继续由在途模式切换完成失能、使能和电流环确认。 */
+        motor_.motion.zero_sent = true;
+        APP_LOGI(TAG, "Motor stop follows active current-mode switch: phase=%u",
+                 (unsigned int)motor_.control.mode_switch_phase);
+        return true;
+    }
     if (!motor_.initialized || !motor_.telemetry.motor_enabled) {
         return false;
     }
