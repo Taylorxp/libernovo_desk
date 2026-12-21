@@ -18,6 +18,7 @@ enum {
 
 esp_err_t od2_ble_protocol_start(void);
 void od2_ble_protocol_stop(void);
+void od2_ble_protocol_request_state(void);
 esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length);
 esp_err_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, size_t *length);
 esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length);

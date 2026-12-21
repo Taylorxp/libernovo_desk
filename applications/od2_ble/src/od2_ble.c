@@ -762,6 +762,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             ESP_LOGI(TAG, "BLE response subscription conn=%u enabled=%u mtu=%u",
                      (unsigned)s_connection, (unsigned)s_response_subscribed, (unsigned)mtu);
             if (s_response_subscribed) {
+                od2_ble_protocol_request_state();
                 prv_request_mtu_exchange(s_connection);
             }
         }

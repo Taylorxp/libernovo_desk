@@ -110,6 +110,7 @@ static uint64_t s_message_id;
 static uint64_t s_state_sequence;
 static pending_request_t s_pending[BLE_PENDING_COUNT];
 static portMUX_TYPE s_meta_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool s_state_send_pending;
 static StaticSemaphore_t s_send_lock_storage;
 static SemaphoreHandle_t s_send_lock;
 static char s_device_id[65];
@@ -120,6 +121,14 @@ static uint32_t s_unpair_generation;
 static uint32_t s_advertising_resume_ms;
 static bool s_advertising_delay_started;
 static char s_unpair_request_id[48];
+
+/** @brief 请求协议任务尽快发送一帧当前状态。 */
+void od2_ble_protocol_request_state(void)
+{
+    portENTER_CRITICAL(&s_meta_lock);
+    s_state_send_pending = true;
+    portEXIT_CRITICAL(&s_meta_lock);
+}
 
 /* 生成线程安全的 BLE 消息序号。 */
 static uint64_t next_message_id(void)
@@ -1245,6 +1254,16 @@ static void protocol_task(void *context)
         /* MTU 重试复用既有协议循环与 Host 事件，不增加任务栈。 */
         od2_ble_mtu_poll(now_ms);
         od2_ble_mesh_tick(now_ms);
+        bool send_pending = false;
+        if (od2_ble_can_notify()) {
+            portENTER_CRITICAL(&s_meta_lock);
+            send_pending = s_state_send_pending;
+            s_state_send_pending = false;
+            portEXIT_CRITICAL(&s_meta_lock);
+        }
+        if (send_pending) {
+            send_state();
+        }
         if (od2_ble_can_notify() && now_ms - last_state_ms >= BLE_STATE_PERIOD_MS) {
             last_state_ms = now_ms;
             send_state();
@@ -1310,6 +1329,7 @@ esp_err_t od2_ble_protocol_start(void)
     s_unpair_generation = 0U;
     s_advertising_resume_ms = 0U;
     s_advertising_delay_started = false;
+    s_state_send_pending = false;
     s_rx_queue = xQueueCreateStatic(BLE_RX_QUEUE_LENGTH, sizeof(direct_frame_item_t), s_rx_queue_storage,
                                     &s_rx_queue_control);
     if (s_rx_queue == NULL) {
@@ -1427,6 +1447,7 @@ void od2_ble_protocol_stop(void)
         return;
     }
     s_started = false;
+    s_state_send_pending = false;
     vTaskDelete(s_task);
     s_task = NULL;
     release_notify_resources();
