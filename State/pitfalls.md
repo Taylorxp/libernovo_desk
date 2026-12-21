@@ -1,3 +1,22 @@
+## 压力膜反馈网络跨任务负时间戳导致越限基准不收敛（2026-12-21，已修改待实机验证）
+
+- 现象：`log_20261221145632.log` 中 23 次 `Pressure feedback invalid` 全部为 `keyboard_online=1 keyboard_fault=0`，`keyboard_age_ms=-1`（22 次）或 `-2`（1 次）；`converge_ready=1` 全程 0 次，`idle_elapsed_ms` 最大 4927 ms 随后被清零；B 路基准 948/2284 等值越限期间长时间不更新，`raw_b` 回到 delta 内后立即提交。
+- 原因（代码直接证据）：控制任务 `od2_control.c:1083` 取 `now_ms` 后读取小桌板快照，而 `m0603_link` 任务在 `od2_m0603_link.c:147` 用独立时刻写 `sampled_ms`，两者可相差 1~2 ms；`od2_pressure_guard.c:272/533` 用无符号减法 `now_ms - keyboard->sampled_ms <= 500`，负差被当成约 42 亿 ms，误判反馈失效，同时清零静止计时并重置候选。
+- 解决：`prv_keyboard_feedback_is_fresh()` 与 `prv_calibration_feedback_is_valid()` 改为带符号差值，`age_ms < 0` 按 0 年龄处理（另一任务刚刷新），超过 500 ms 或状态不合法仍判失效；诊断日志暂保留。
+- 证据：`log_20261221145632.log` 第 29 行 `keyboard_age_ms=-1 now_ms=5579 keyboard_sampled_ms=5580`、第 3210 行 `keyboard_age_ms=-2 now_ms=84543 keyboard_sampled_ms=84545`、第 3775 行 `idle_elapsed_ms=4927 converge_ready=0 allow_b=0`；同日志 `Pressure auto calibration gated` 47 次，`converge_ready=1` 0 次。
+- 状态：源码已修改，未编译、烧录、实机验证。
+- 遗留风险：同一 `m0603_link` 快照字段（如 `position_sampled_ms`、`velocity_sampled_ms`）若在其他模块也存在无符号年龄比较，需后续排查；诊断 INFO 日志验证通过后应降级或移除。
+
+## 压力膜越限后 B 路基准长期不收敛（2026-12-21，诊断日志已加待验证）
+
+- 现象：日志 `log_20261221115713.log` 中 `t=1402768` B 路基线由 1736 更新为 962 后，`raw_b` 回到约 2300 持续越限（delta=800），直到 `t=1423089`（约 20.3 s）才更新为 1249；同期 A 路基准约每 142 ms 提交一次，但出现 18 次约 280 ms 的翻倍间隔。
+- 代码直接证据：B 路偏差超过 delta 后 `automatic_allowed_b` 需 `converge_ready` 才允许提交，`converge_ready` 要求 `stationary_idle_valid` 连续保持满 5 s（`od2_pressure_guard.c:566-574`）；任何一次 `prv_calibration_is_stationary()` 或 `prv_calibration_feedback_is_valid()` 失败都会清零计时并重置候选（`:538-561`）。
+- 推测性原因：控制任务在 `od2_control.c:1083` 取 `now_ms` 后读取小桌板快照，而 `keyboard->sampled_ms` 由 `m0603_link` 任务独立取时写入（`od2_m0603_link.c:147`）；压力组件用无符号减法 `view->now_ms - keyboard->sampled_ms <= 500`（`:270`、`:533`），若快照刷新晚于控制任务取时几毫秒会产生未来时间戳并下溢失效，导致静止计时频繁被清零、5 s 永远凑不满。
+- 解决（本次仅加诊断）：在 `prv_calibrate_stationary()` 静止失败/反馈失效处新增限频 1 s 的 INFO 日志输出 desk/keyboard 各判定条件及带符号 `desk_age_ms`/`keyboard_age_ms`；越限门控日志提升为 INFO 并扩展静止计时、候选计数与极差；窗口极差重置日志提升为 INFO。
+- 证据：`log_20261221115713.log` 第 35469 行起 `base_b=962` 持续到第 35907 行；CSV 重建 B 路样本窗口极差在 1403030 后基本不超 256，无法单独解释整段 20 s。
+- 状态：诊断日志源码已修改，未编译、烧录、实机验证。
+- 遗留风险：若日志确认 `keyboard_age_ms` 为负或 `keyboard_sampled_ms > now_ms`，需随后修复时间戳比较并实机复测 5 s 收敛；诊断日志稳定后应降级或移除。
+
 ## 档位成功后取消被拒绝导致客户端保留停止目标（2026-12-17，已修改待验证）
 
 - 现象：档位动作已成功并回到空闲后，adapter 对同一 `action_id` 的延迟取消持续收到 `ESP_ERR_INVALID_STATE`；客户端随后把桌面和小桌板锁存在停止未确认状态。

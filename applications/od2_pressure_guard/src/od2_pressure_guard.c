@@ -128,6 +128,8 @@ typedef struct pressure_film_guard_state {
     bool stop_desk;                            /**< 本次事务同时停止桌面。 */
     bool force_stop_requested;                 /**< 停止命令请求取消回升。 */
     bool protection_enabled;                   /**< 越限保护开关，关闭时仅屏蔽触发保护。 */
+    uint32_t last_stationary_log_ms;           /**< 最近一次因运动或控制非空闲清零静止计时的日志时刻。 */
+    uint32_t last_feedback_log_ms;             /**< 最近一次因反馈无效清零静止计时的日志时刻。 */
 } pressure_film_guard_state_t;
 
 static pressure_film_guard_state_t s_guard;
@@ -258,7 +260,7 @@ static bool prv_desk_feedback_is_fresh(const od2_desk_snapshot_t *desk,
     return now_ms - desk->sampled_ms <= allowed_age_ms;
 }
 
-/* 判断小桌板位置帧是否可用于停稳确认。 */
+/* 判断小桌板位置帧是否可用于停稳确认；按带符号差值容忍另一任务晚 1~2 ms 写入的未来时间戳。 */
 static bool prv_keyboard_feedback_is_fresh(const od2_keyboard_snapshot_t *keyboard, uint32_t now_ms)
 {
     if (keyboard == NULL || !keyboard->online || !keyboard->origin_valid) {
@@ -267,7 +269,9 @@ static bool prv_keyboard_feedback_is_fresh(const od2_keyboard_snapshot_t *keyboa
     if (!isfinite(keyboard->position_mm)) {
         return false;
     }
-    return now_ms - keyboard->sampled_ms <= PRESSURE_FILM_FEEDBACK_TIMEOUT_MS;
+    const int32_t age_ms = (int32_t)(now_ms - keyboard->sampled_ms);
+    /* 未来时间戳说明快照刚被另一任务刷新，按 0 年龄处理，避免无符号下溢误判断线。 */
+    return age_ms < 0 || age_ms <= (int32_t)PRESSURE_FILM_FEEDBACK_TIMEOUT_MS;
 }
 
 /* 判断触发通道的原始采样仍在时限内。 */
@@ -371,7 +375,8 @@ static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
         /* 窗口极差超限时重置并限频记录原因，便于排查候选长期无法完成导致的基线不更新。 */
         if (s_calibration_reset_log_ms == 0U || now_ms - s_calibration_reset_log_ms >= 1000U) {
             s_calibration_reset_log_ms = now_ms;
-            APP_LOGD(TAG, "Pressure calibration window reset channel=%s reason=span span=%lu max_span=%ld raw=%ld",
+            /* 诊断日志：提升到 INFO 以确认候选窗口是否因极差超限被重置。 */
+            APP_LOGI(TAG, "Pressure calibration window reset channel=%s reason=span span=%lu max_span=%ld raw=%ld",
                      prv_channel_name(channel_index), (unsigned long)span_raw, (long)max_span_raw, (long)raw);
         }
         prv_reset_calibration(calibration);
@@ -526,8 +531,10 @@ static bool prv_calibration_feedback_is_valid(const od2_pressure_guard_view_t *v
 {
     const od2_desk_snapshot_t *desk = view->desk;
     const od2_keyboard_snapshot_t *keyboard = view->keyboard;
+    const int32_t keyboard_age_ms = (int32_t)(view->now_ms - keyboard->sampled_ms);
+    /* 跨任务写快照可能比控制任务 now_ms 新 1~2 ms，负年龄按刚刷新处理。 */
     const bool keyboard_online =
-        keyboard->online && view->now_ms - keyboard->sampled_ms <= PRESSURE_FILM_FEEDBACK_TIMEOUT_MS;
+        keyboard->online && (keyboard_age_ms < 0 || keyboard_age_ms <= (int32_t)PRESSURE_FILM_FEEDBACK_TIMEOUT_MS);
 
     return keyboard_online && !keyboard->fault && !(desk->error_valid && desk->error_code != 0U);
 }
@@ -536,6 +543,24 @@ static bool prv_calibration_feedback_is_valid(const od2_pressure_guard_view_t *v
 static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
 {
     if (!prv_calibration_is_stationary(view)) {
+        /* 诊断日志：限频记录静止前提失败的具体原因与跨任务时间戳，定位收敛计时被反复清零的问题。 */
+        if (s_guard.last_stationary_log_ms == 0U || view->now_ms - s_guard.last_stationary_log_ms >= 1000U) {
+            s_guard.last_stationary_log_ms = view->now_ms;
+            const od2_desk_snapshot_t *desk = view->desk;
+            const od2_keyboard_snapshot_t *keyboard = view->keyboard;
+            const bool desk_fresh =
+                prv_desk_feedback_is_fresh(desk, view->now_ms, PRESSURE_FILM_CALIBRATION_DESK_TIMEOUT_MS);
+            const int32_t desk_age_ms = (int32_t)(view->now_ms - desk->sampled_ms);
+            const int32_t keyboard_age_ms = (int32_t)(view->now_ms - keyboard->sampled_ms);
+            APP_LOGI(TAG,
+                     "Pressure stationary failed desk_fresh=%u desk_moving=%u keyboard_moving=%u controls_idle=%u "
+                     "desk_online=%u desk_height_valid=%u desk_age_ms=%ld keyboard_age_ms=%ld now_ms=%lu "
+                     "keyboard_sampled_ms=%lu",
+                     (unsigned)desk_fresh, (unsigned)desk->moving, (unsigned)keyboard->moving,
+                     (unsigned)view->controls_idle, (unsigned)desk->online, (unsigned)desk->height_valid,
+                     (long)desk_age_ms, (long)keyboard_age_ms, (unsigned long)view->now_ms,
+                     (unsigned long)keyboard->sampled_ms);
+        }
         /* 运动或控制非空闲会中断越限自动收敛计时，避免沿用旧起点立即收敛。 */
         if (s_guard.stationary_idle_valid) {
             s_guard.stationary_idle_valid = false;
@@ -549,6 +574,19 @@ static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
     }
     const bool feedback_valid = prv_calibration_feedback_is_valid(view);
     if (!feedback_valid) {
+        /* 诊断日志：限频记录反馈失效的具体原因与跨任务时间戳，确认是否存在未来时间戳导致无符号下溢。 */
+        if (s_guard.last_feedback_log_ms == 0U || view->now_ms - s_guard.last_feedback_log_ms >= 1000U) {
+            s_guard.last_feedback_log_ms = view->now_ms;
+            const od2_desk_snapshot_t *desk = view->desk;
+            const od2_keyboard_snapshot_t *keyboard = view->keyboard;
+            const int32_t keyboard_age_ms = (int32_t)(view->now_ms - keyboard->sampled_ms);
+            APP_LOGI(TAG,
+                     "Pressure feedback invalid keyboard_online=%u keyboard_age_ms=%ld keyboard_fault=%u "
+                     "now_ms=%lu keyboard_sampled_ms=%lu desk_error_valid=%u desk_error_code=%u",
+                     (unsigned)keyboard->online, (long)keyboard_age_ms, (unsigned)keyboard->fault,
+                     (unsigned long)view->now_ms, (unsigned long)keyboard->sampled_ms,
+                     (unsigned)desk->error_valid, (unsigned)desk->error_code);
+        }
         /* 反馈失效同样清零静止计时，恢复后需重新累计 5 s。 */
         if (s_guard.stationary_idle_valid) {
             s_guard.stationary_idle_valid = false;
@@ -574,11 +612,24 @@ static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
         feedback_valid && (((obstacle_mask & BSP_PRESSURE_FILM_CHANNEL_B_MASK) == 0U) || converge_ready);
     if ((!automatic_allowed_a || !automatic_allowed_b) &&
         (s_calibration_gate_log_ms == 0U || view->now_ms - s_calibration_gate_log_ms >= 1000U)) {
-        /* 限频记录自动提交被越限门控拦截的现场状态，便于判断候选是否被阻止提交。 */
+        /* 诊断日志：限频输出越限门控状态、静止计时进度与 A/B 候选窗口，定位 B 路长期不提交原因。 */
         s_calibration_gate_log_ms = view->now_ms;
-        APP_LOGD(TAG, "Pressure auto calibration gated mask=%u delta=%u converge_ready=%u feedback_valid=%u",
+        const uint32_t idle_elapsed_ms =
+            s_guard.stationary_idle_valid ? view->now_ms - s_guard.stationary_idle_since_ms : 0U;
+        APP_LOGI(TAG,
+                 "Pressure auto calibration gated mask=%u delta=%u converge_ready=%u feedback_valid=%u "
+                 "stationary_valid=%u idle_elapsed_ms=%lu allow_a=%u allow_b=%u cand_a_count=%u "
+                 "cand_b_count=%u cand_a_span=%u cand_b_span=%u",
                  (unsigned)obstacle_mask, (unsigned)s_guard.delta_raw, (unsigned)converge_ready,
-                 (unsigned)feedback_valid);
+                 (unsigned)feedback_valid, (unsigned)s_guard.stationary_idle_valid,
+                 (unsigned long)idle_elapsed_ms, (unsigned)automatic_allowed_a, (unsigned)automatic_allowed_b,
+                 (unsigned)s_guard.calibration_a.sample_count, (unsigned)s_guard.calibration_b.sample_count,
+                 (unsigned)(s_guard.calibration_a.sample_count != 0U
+                                ? s_guard.calibration_a.max_raw - s_guard.calibration_a.min_raw
+                                : 0U),
+                 (unsigned)(s_guard.calibration_b.sample_count != 0U
+                                ? s_guard.calibration_b.max_raw - s_guard.calibration_b.min_raw
+                                : 0U));
     }
     const bool a_completed = prv_update_calibration(0U, view->now_ms);
     const bool b_completed = prv_update_calibration(1U, view->now_ms);

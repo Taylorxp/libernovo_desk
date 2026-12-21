@@ -1,3 +1,24 @@
+# 压力膜跨任务时间戳负年龄导致反馈误判断线（2026-12-21，已修改待用户编译验证）
+
+- 需求：修复 `log_20261221145632.log` 中 `Pressure feedback invalid ... keyboard_age_ms=-1/-2` 反复清零静止计时，导致 B 路基准越限后长期不收敛的问题。
+- 直接证据：23 次 `Pressure feedback invalid` 全部为 `keyboard_online=1 keyboard_fault=0` 且 `keyboard_age_ms=-1/-2`；`converge_ready=1` 全程 0 次，`idle_elapsed_ms` 最大 4927 ms 即被下一次反馈失效清零；`raw_b` 回到 delta 内后基准立即提交（如 `previous=2274 current=1326`、`previous=2284 current=1293`）。
+- `applications/od2_pressure_guard/src/od2_pressure_guard.c`：`prv_keyboard_feedback_is_fresh()` 与 `prv_calibration_feedback_is_valid()` 将 `now_ms - sampled_ms` 无符号比较改为带符号差值判断，负年龄（快照刚被另一任务刷新）按 0 年龄处理，仅超过 500 ms 或非法状态才判失效。
+- 不变项：采样/上报频率、滤波、触发确认、基准提交算法、5 s 越限收敛门限、保护状态机均未改；此前新增的 4 条 INFO 诊断日志暂时保留用于复测确认。
+- 影响范围：仅压力膜组件对小桌板反馈新鲜度（停稳确认、失败恢复、校准/静止前提）的判定；桌面反馈比较 `desk->sampled_ms` 与 `now_ms` 来自同一控制任务时间戳，未修改。
+- 验证情况：仅源码静态检查，未编译、烧录或实机验证。待复测：B 路越限并静止 >5 s 后日志出现 `converge_ready=1` 且 `Pressure baseline updated` 收敛到当前静态值；`Pressure feedback invalid` 不再出现负 `keyboard_age_ms`；确认稳定后可将新增 INFO 诊断日志降级或移除。
+
+# 压力膜越限 B 路基准长期不更新诊断日志（2026-12-21，已修改待用户编译验证）
+
+- 需求：实机日志 `log_20261221115713.log` 显示 B 路基线降到 962 后，raw_b 回到约 2300 越限持续 20.3 s 未自动收敛，A 路同期约每 142 ms 提交一次但出现 18 次约 280 ms 的翻倍间隔；先加 INFO 日志定位静止计时和候选窗口被反复清零的具体原因。
+- `applications/od2_pressure_guard/src/od2_pressure_guard.c`：
+  - `pressure_film_guard_state_t` 新增 `last_stationary_log_ms`、`last_feedback_log_ms` 静态限频字段（RAM +8 B）。
+  - `prv_calibrate_stationary()` 中静止前提失败、反馈无效两处新增限频 1 s 的 INFO 日志，打印 desk/keyboard 各判定条件、`desk_age_ms`/`keyboard_age_ms`（带符号差值）以及 `now_ms`/`keyboard_sampled_ms`，用于确认是否存在跨任务未来时间戳导致无符号下溢。
+  - 越限门控日志改为 INFO 并扩展字段：`stationary_valid`、`idle_elapsed_ms`、`allow_a/allow_b`、A/B 候选计数与极差。
+  - `prv_update_calibration()` 窗口极差重置日志由 DEBUG 提升为 INFO。
+- 不变项：采样/上报频率、滤波、触发确认、基准提交算法和 5 s 越限收敛门限均未修改，仅增加诊断输出。
+- 资源影响：仅新增 8 字节静态状态和限频 1 s 的日志输出，不新增任务、队列、缓冲区或动态内存。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待复现 B 路越限 5 s 以上场景，确认日志出现 `Pressure stationary failed ...` / `Pressure feedback invalid ...` / `Pressure auto calibration gated ...` / `Pressure calibration window reset ...`，重点核对 `keyboard_age_ms` 是否为负值或 `keyboard_sampled_ms > now_ms`。
+
 # 直连广播请求 +12 dBm 发射功率（2026-12-17，已修改待验证）
 
 - 需求：提高直连扩展广播发射功率，同时不影响 Mesh 广播功率。
