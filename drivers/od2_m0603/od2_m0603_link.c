@@ -22,8 +22,8 @@ enum {
 };
 
 enum {
-    /* 母线遇阻只看电流本身，连续 3 个新鲜母线样本超阈值即确认。 */
-    BUS_STALL_CONFIRM_SAMPLES = 3U,
+    /* 母线遇阻只看电流本身，连续 2 个新鲜母线样本超阈值即确认，缩短触发延迟。 */
+    BUS_STALL_CONFIRM_SAMPLES = 2U,
     /* 普通定位最后 20 mm 进入减速区，仍需确认位置是否真的停滞。 */
     PROGRESS_STALL_DECEL_MARGIN_MM = 20,
     PROGRESS_STALL_CONFIRM_MS = 120U,
@@ -242,11 +242,11 @@ static bool detect_bus_stall(void)
     s_bus_stall_sample_count = 0U;
     APP_LOGW(TAG,
              "Bus stall detected: bus_raw=%d bus_ma=%.1f threshold_raw=%u iq_raw=%d "
-             "position_mm=%.3f target_mm=%.3f speed_rpm=%.1f",
+             "position_mm=%.3f target_mm=%.3f speed_rpm=%.1f confirm_samples=%u",
              snapshot.bus_current_raw, raw_current_to_ma(snapshot.bus_current_raw),
              (unsigned int)threshold_raw, snapshot.iq_current_raw,
              (double)snapshot.position_mm, (double)snapshot.target_mm,
-             (double)snapshot.velocity_rpm);
+             (double)snapshot.velocity_rpm, (unsigned int)BUS_STALL_CONFIRM_SAMPLES);
     return true;
 }
 
