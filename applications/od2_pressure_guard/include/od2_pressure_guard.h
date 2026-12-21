@@ -61,7 +61,7 @@ void od2_pressure_guard_stop(void);
  *
  * @param[in] view 控制任务系统视图，非空。
  * @param[out] action 本拍动作输出，非空；无动作时全部为 false。
- * @note 只能在控制任务上下文串行调用，内部每 20 ms 实际采样一次。
+ * @note 只能在控制任务上下文串行调用，内部每 10 ms 实际采样一次。
  */
 void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
                              od2_pressure_guard_action_t *action);
@@ -113,7 +113,7 @@ esp_err_t od2_pressure_guard_set_level(uint8_t level);
  * @return 通道非法返回 ESP_ERR_INVALID_ARG；组件未启动、保护事务进行中或该路校准
  *         已在进行时返回 ESP_ERR_INVALID_STATE；受理成功返回 ESP_OK。
  * @note 只能在控制任务上下文调用（与 od2_pressure_guard_tick 串行）。
- *       校准只在保护空闲且桌面、小桌板静止时推进，约 200 ms 完成，2 s 超时失败；
+ *       校准只在保护空闲且桌面、小桌板静止时推进，约 100 ms 完成，2 s 超时失败；
  *       校准期间遥测快照对应基准上报 -1，失败或超时保持旧基准不变。
  *       基准只在内存中生效，不写入 NVS。
  */

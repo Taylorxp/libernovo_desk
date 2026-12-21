@@ -16,12 +16,12 @@
 
 /** 压力膜保护参数；delta 沿用参考工程默认值，最终值需实机标定。 */
 enum {
-    PRESSURE_FILM_SAMPLE_PERIOD_MS = 20,              /**< 控制任务实际采样周期，单位 ms。 */
+    PRESSURE_FILM_SAMPLE_PERIOD_MS = 10,              /**< 控制任务实际采样周期，单位 ms；与 10 ms 控制拍对齐。 */
     PRESSURE_FILM_REPORT_PERIOD_MS = 1000,            /**< 诊断日志周期，单位 ms。 */
     PRESSURE_FILM_FILTER_SCALE = 256,                 /**< Q8 一阶低通定点缩放。 */
     PRESSURE_FILM_FILTER_DIVISOR = 2,                 /**< 一阶低通分频系数，对应 alpha=0.5。 */
     PRESSURE_FILM_MEDIAN_HISTORY_COUNT = 6,           /**< 7 帧中值滤波保存的历史帧数，可剔除连续 3 帧毛刺。 */
-    PRESSURE_FILM_TRIGGER_CONFIRM_SAMPLES = 3,        /**< 连续越限确认采样点数，约 60 ms，用于剔除短脉冲毛刺。 */
+    PRESSURE_FILM_TRIGGER_CONFIRM_SAMPLES = 3,        /**< 连续越限确认采样点数，约 30 ms，用于剔除短脉冲毛刺。 */
     PRESSURE_FILM_CALIBRATION_SAMPLES = 10,           /**< 空载候选连续样本数。 */
     PRESSURE_FILM_CALIBRATION_RETAINED = 8,           /**< 去一高一低后保留的样本数。 */
     PRESSURE_FILM_CALIBRATION_SPAN_A_RAW = 128,       /**< A 路候选窗口允许极差。 */
@@ -314,7 +314,7 @@ static uint8_t prv_obstacle_channel_mask(void)
     return mask;
 }
 
-/* 按 20 ms 采样点累计连续越限帧数；通道组合变化或恢复未越限时重新计数。 */
+/* 按 10 ms 采样点累计连续越限帧数；通道组合变化或恢复未越限时重新计数。 */
 static uint8_t prv_confirm_trigger_mask(uint8_t raw_mask, bool sample_updated)
 {
     if (!sample_updated) {
@@ -1145,7 +1145,7 @@ void od2_pressure_guard_snapshot(od2_pressure_guard_snapshot_t *snapshot)
     portEXIT_CRITICAL(&s_telemetry_lock);
 }
 
-/* 推进一次采样和保护状态机；控制任务每 10 ms 调用，内部按 20 ms 采样。 */
+/* 推进一次采样和保护状态机；控制任务每 10 ms 调用，内部按 10 ms 采样。 */
 void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
                              od2_pressure_guard_action_t *action)
 {
@@ -1166,7 +1166,7 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
         sample_updated = true;
     }
     prv_log_status(now_ms);
-    /* 每拍发布一次遥测快照；协议任务按 20 ms 读取，滞后一拍基准不影响波形。 */
+    /* 每拍发布一次遥测快照；协议任务按 10 ms 读取，滞后一拍基准不影响波形。 */
     prv_publish_telemetry();
 
     if (s_guard.phase == PRESSURE_FILM_PHASE_IDLE) {
@@ -1274,8 +1274,11 @@ esp_err_t od2_pressure_guard_start(void)
     };
     portEXIT_CRITICAL(&s_telemetry_lock);
     s_is_started = true;
-    APP_LOGI(TAG, "Pressure guard started delta=%u level=%u", (unsigned)s_guard.delta_raw,
-             (unsigned)od2_pressure_level_from_delta_raw(s_guard.delta_raw));
+    /* 启动日志带出采样周期和基准候选窗口时长，便于现场确认频率配置。 */
+    APP_LOGI(TAG, "Pressure guard started delta=%u level=%u sample_ms=%u baseline_window_ms=%u",
+             (unsigned)s_guard.delta_raw, (unsigned)od2_pressure_level_from_delta_raw(s_guard.delta_raw),
+             (unsigned)PRESSURE_FILM_SAMPLE_PERIOD_MS,
+             (unsigned)(PRESSURE_FILM_SAMPLE_PERIOD_MS * PRESSURE_FILM_CALIBRATION_SAMPLES));
     return ESP_OK;
 }
 

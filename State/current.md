@@ -19,6 +19,17 @@
 - 资源影响：仅新增 8 字节静态状态和限频 1 s 的日志输出，不新增任务、队列、缓冲区或动态内存。
 - 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待复现 B 路越限 5 s 以上场景，确认日志出现 `Pressure stationary failed ...` / `Pressure feedback invalid ...` / `Pressure auto calibration gated ...` / `Pressure calibration window reset ...`，重点核对 `keyboard_age_ms` 是否为负值或 `keyboard_sampled_ms > now_ms`。
 
+# 压力膜采样与串口上报提速到 10 ms（2026-12-18，已修改待用户编译验证）
+
+- 需求：将压力膜采样周期由 20 ms 提升到 10 ms，串口状态帧上报周期由 20 ms 提升到 10 ms，自动基准候选窗口随采样自然变为约 100 ms，其余滤波、触发确认点数、档位和超时均不变。
+- `applications/od2_pressure_guard/src/od2_pressure_guard.c`：`PRESSURE_FILM_SAMPLE_PERIOD_MS` 由 20 改为 10；启动日志追加 `sample_ms=10 baseline_window_ms=100`；同步更新采样、触发确认和遥测读取相关注释。
+- `applications/od2_pressure_guard/include/od2_pressure_guard.h`：同步采样周期与手动校准约 100 ms 的接口说明。
+- `applications/od2_serial_protocol/src/od2_serial_protocol.c`、`applications/od2_serial_protocol/README.md`：`PROTOCOL_PERIOD_MS` 由 20 改为 10，状态帧约 100 Hz；启动日志 `Binary protocol started: period_ms=10` 直接反映新值。
+- 文档：`docs/压力膜/防撞逻辑说明.md`、`docs/protocol/od2_binary_protocol_v2.zh.md` 同步采样周期、上报频率、触发确认约 30 ms、基准候选窗口约 100 ms 和串口带宽约 6.4 KB/s。
+- 不变项：7 帧中值滤波、Q8 一阶低通、连续 3 点触发确认、5 s 越限收敛门槛、保护阶段超时、状态帧格式与字段偏移均不变。
+- 影响范围：控制任务每 10 ms 执行一次双路各 32 次 ADC 转换，ADC 负载翻倍；保护响应和自动/手动基准更新约提速一倍，抗毛刺时间窗口同步减半；串口状态帧带宽由约 3.2 KB/s 增至约 6.4 KB/s。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待确认启动日志 `Pressure guard started ... sample_ms=10 baseline_window_ms=100`、`Binary protocol started: period_ms=10`，上位机/网页端可正常接收 100 Hz 状态帧，压力波形刷新正常，空载静止约 100 ms 内建立基准，且长时间静态与小桌板运动中无压力误触发。
+
 # 直连广播请求 +12 dBm 发射功率（2026-12-17，已修改待验证）
 
 - 需求：提高直连扩展广播发射功率，同时不影响 Mesh 广播功率。
