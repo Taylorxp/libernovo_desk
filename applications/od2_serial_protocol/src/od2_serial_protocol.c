@@ -30,7 +30,7 @@
 enum {
     PROTOCOL_TASK_STACK_BYTES = 4096U,
     PROTOCOL_TASK_PRIORITY = 3U,
-    PROTOCOL_PERIOD_MS = 20U,
+    PROTOCOL_PERIOD_MS = 10U, /**< 状态帧周期与压力膜 10 ms 采样对齐。 */
     FRAME_MAX_BYTES = 64U,
     /* 43 字节基础状态 + 15 字节压力膜遥测（43..57），总长 58。 */
     STATE_PAYLOAD_BYTES = 58U,
@@ -527,7 +527,7 @@ static bool protocol_control(bool enabled)
     return true;
 }
 
-/* 协议主任务：固定 20 ms 输出一帧状态，停止后自删。 */
+/* 协议主任务：固定 10 ms 输出一帧状态，停止后自删。 */
 static void protocol_task(void *context)
 {
     (void)context;

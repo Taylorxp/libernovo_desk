@@ -24,6 +24,48 @@
 - 验证情况：仅完成调用链核对和 `git diff --check` 静态检查，未编译、烧录或实机验证。待用户构建后确认 OS `position_mm=0` 日志为普通 `Motion profile accepted`，不出现 `Homing requested`、`Retract limit active` 或 `MOTOR_HOMING_LIMIT_SETTLING`，到达 0 mm 附近恢复电流环，并回归上电回零和显式 HOME。
 - 遗留风险：若普通 0 mm 定位因惯性越过 0 mm，现有下限与位置有效性检查仍会按原逻辑处理，需实机确认实际停点和上层完成回执。
 
+# 小桌板母线电流防撞确认样本数由 3 改为 2（2026-12-21，已修改待验证）
+
+- 需求：根据 `log_20261221181432.log` 判定，希望母线电流防撞更早触发，经用户确认采用方案 A：确认样本数 3 → 2。
+- 直接依据：该日志 8 次 `Bus stall detected` 的 `bus_raw` 均等于第 3 个连续超阈值新鲜母线样本；新鲜母线样本间隔约 41～57 ms；18:15:16 为 1090 → 1171 两个超阈值样本后回落 947，按方案 A 会新增一次停车。
+- 修改文件与函数：
+  - `drivers/od2_m0603/od2_m0603_link.c`：枚举 `BUS_STALL_CONFIRM_SAMPLES` 由 `3U` 改为 `2U`，更新注释说明缩短触发延迟；`detect_bus_stall()` 的 `Bus stall detected` 日志追加 `confirm_samples=%u` 字段便于实机核对。
+  - `drivers/od2_m0603/README.md`、`docs/压力膜/防撞逻辑说明.md`：同步“连续 2 个新鲜母线样本”说明。
+- 影响范围：仅 M0603 速度环母线电流遇阻确认窗口缩短 1 个母线反馈周期（本日志实测约 41～57 ms），不改变阈值、方向判断、位置进度看门狗和模式切换流程；无新增字段、任务、队列或动态内存。
+- 验证情况：仅完成源码与文档修改，未编译、烧录和实机验证；待重新编译烧录后确认 8 次外伸遇阻的 `Bus stall detected` 值变为第 2 个超阈值样本（如 1635/1579/1599 等），以及 18:15:16 类短时超阈尖峰会触发并切回电流环。
+
+# 压力膜跨任务时间戳负年龄导致反馈误判断线（2026-12-21，已修改待用户编译验证）
+
+- 需求：修复 `log_20261221145632.log` 中 `Pressure feedback invalid ... keyboard_age_ms=-1/-2` 反复清零静止计时，导致 B 路基准越限后长期不收敛的问题。
+- 直接证据：23 次 `Pressure feedback invalid` 全部为 `keyboard_online=1 keyboard_fault=0` 且 `keyboard_age_ms=-1/-2`；`converge_ready=1` 全程 0 次，`idle_elapsed_ms` 最大 4927 ms 即被下一次反馈失效清零；`raw_b` 回到 delta 内后基准立即提交（如 `previous=2274 current=1326`、`previous=2284 current=1293`）。
+- `applications/od2_pressure_guard/src/od2_pressure_guard.c`：`prv_keyboard_feedback_is_fresh()` 与 `prv_calibration_feedback_is_valid()` 将 `now_ms - sampled_ms` 无符号比较改为带符号差值判断，负年龄（快照刚被另一任务刷新）按 0 年龄处理，仅超过 500 ms 或非法状态才判失效。
+- 不变项：采样/上报频率、滤波、触发确认、基准提交算法、5 s 越限收敛门限、保护状态机均未改；此前新增的 4 条 INFO 诊断日志暂时保留用于复测确认。
+- 影响范围：仅压力膜组件对小桌板反馈新鲜度（停稳确认、失败恢复、校准/静止前提）的判定；桌面反馈比较 `desk->sampled_ms` 与 `now_ms` 来自同一控制任务时间戳，未修改。
+- 验证情况：仅源码静态检查，未编译、烧录或实机验证。待复测：B 路越限并静止 >5 s 后日志出现 `converge_ready=1` 且 `Pressure baseline updated` 收敛到当前静态值；`Pressure feedback invalid` 不再出现负 `keyboard_age_ms`；确认稳定后可将新增 INFO 诊断日志降级或移除。
+
+# 压力膜越限 B 路基准长期不更新诊断日志（2026-12-21，已修改待用户编译验证）
+
+- 需求：实机日志 `log_20261221115713.log` 显示 B 路基线降到 962 后，raw_b 回到约 2300 越限持续 20.3 s 未自动收敛，A 路同期约每 142 ms 提交一次但出现 18 次约 280 ms 的翻倍间隔；先加 INFO 日志定位静止计时和候选窗口被反复清零的具体原因。
+- `applications/od2_pressure_guard/src/od2_pressure_guard.c`：
+  - `pressure_film_guard_state_t` 新增 `last_stationary_log_ms`、`last_feedback_log_ms` 静态限频字段（RAM +8 B）。
+  - `prv_calibrate_stationary()` 中静止前提失败、反馈无效两处新增限频 1 s 的 INFO 日志，打印 desk/keyboard 各判定条件、`desk_age_ms`/`keyboard_age_ms`（带符号差值）以及 `now_ms`/`keyboard_sampled_ms`，用于确认是否存在跨任务未来时间戳导致无符号下溢。
+  - 越限门控日志改为 INFO 并扩展字段：`stationary_valid`、`idle_elapsed_ms`、`allow_a/allow_b`、A/B 候选计数与极差。
+  - `prv_update_calibration()` 窗口极差重置日志由 DEBUG 提升为 INFO。
+- 不变项：采样/上报频率、滤波、触发确认、基准提交算法和 5 s 越限收敛门限均未修改，仅增加诊断输出。
+- 资源影响：仅新增 8 字节静态状态和限频 1 s 的日志输出，不新增任务、队列、缓冲区或动态内存。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待复现 B 路越限 5 s 以上场景，确认日志出现 `Pressure stationary failed ...` / `Pressure feedback invalid ...` / `Pressure auto calibration gated ...` / `Pressure calibration window reset ...`，重点核对 `keyboard_age_ms` 是否为负值或 `keyboard_sampled_ms > now_ms`。
+
+# 压力膜采样与串口上报提速到 10 ms（2026-12-18，已修改待用户编译验证）
+
+- 需求：将压力膜采样周期由 20 ms 提升到 10 ms，串口状态帧上报周期由 20 ms 提升到 10 ms，自动基准候选窗口随采样自然变为约 100 ms，其余滤波、触发确认点数、档位和超时均不变。
+- `applications/od2_pressure_guard/src/od2_pressure_guard.c`：`PRESSURE_FILM_SAMPLE_PERIOD_MS` 由 20 改为 10；启动日志追加 `sample_ms=10 baseline_window_ms=100`；同步更新采样、触发确认和遥测读取相关注释。
+- `applications/od2_pressure_guard/include/od2_pressure_guard.h`：同步采样周期与手动校准约 100 ms 的接口说明。
+- `applications/od2_serial_protocol/src/od2_serial_protocol.c`、`applications/od2_serial_protocol/README.md`：`PROTOCOL_PERIOD_MS` 由 20 改为 10，状态帧约 100 Hz；启动日志 `Binary protocol started: period_ms=10` 直接反映新值。
+- 文档：`docs/压力膜/防撞逻辑说明.md`、`docs/protocol/od2_binary_protocol_v2.zh.md` 同步采样周期、上报频率、触发确认约 30 ms、基准候选窗口约 100 ms 和串口带宽约 6.4 KB/s。
+- 不变项：7 帧中值滤波、Q8 一阶低通、连续 3 点触发确认、5 s 越限收敛门槛、保护阶段超时、状态帧格式与字段偏移均不变。
+- 影响范围：控制任务每 10 ms 执行一次双路各 32 次 ADC 转换，ADC 负载翻倍；保护响应和自动/手动基准更新约提速一倍，抗毛刺时间窗口同步减半；串口状态帧带宽由约 3.2 KB/s 增至约 6.4 KB/s。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待确认启动日志 `Pressure guard started ... sample_ms=10 baseline_window_ms=100`、`Binary protocol started: period_ms=10`，上位机/网页端可正常接收 100 Hz 状态帧，压力波形刷新正常，空载静止约 100 ms 内建立基准，且长时间静态与小桌板运动中无压力误触发。
+
 # 近目标进度停滞改为受阻上报并增加最低爬行速度（2026-12-18 已修改，2026-12-21 实机部分验证）
 
 - 需求：针对 `log_20261218193453.log` 中母线阈值 600 raw 下仍触发 `speed loop progress stall` 且误报外端故障的问题，按用户确认的 A+B 方案：保留进度看门狗但不再把近目标低速停滞锁存为外端结构极限，同时为普通定位增加近目标最低爬行速度。
