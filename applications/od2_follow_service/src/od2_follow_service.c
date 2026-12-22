@@ -681,6 +681,9 @@ esp_err_t od2_follow_service_set_enabled(bool follow_enabled)
         prv_publish_status();
         return ESP_OK;
     }
+    if (!follow_enabled && !s_follow_enabled) {
+        return ESP_OK;
+    }
     if (!follow_enabled) {
         od2_follow_service_cancel_cycle();
     }
@@ -739,17 +742,19 @@ esp_err_t od2_follow_service_set_height_delta(uint16_t height_delta_mm)
     return ESP_OK;
 }
 
-/* 取消活动周期并生成一次取消终态，后续等待新的桌高变化。 */
-void od2_follow_service_cancel_cycle(void)
+/* 结束当前随动周期；停止输出由外部取消或新命令提交方决定。 */
+static void prv_finish_cycle(bool should_stop_motion, bool canceled_by_stop)
 {
     if (!s_started) {
         return;
     }
     if (s_cycle_active) {
-        (void)od2_keyboard_stop_motion();
+        if (should_stop_motion) {
+            (void)od2_keyboard_stop_motion();
+        }
         /* 先写取消原因再生成序号，终态快照才能携带 SUPERSEDED。 */
         s_completion_error = ESP_ERR_INVALID_STATE;
-        s_completion_os_error = OD2_ERROR_SUPERSEDED;
+        s_completion_os_error = canceled_by_stop ? OD2_ERROR_CANCELED_BY_STOP : OD2_ERROR_SUPERSEDED;
         prv_mark_cycle_completed(false);
     }
     s_cycle_active = false;
@@ -763,6 +768,18 @@ void od2_follow_service_cancel_cycle(void)
     prv_publish_status();
     APP_LOGI(TAG, "Follow cycle cancelled cycle=%lu enabled=%u",
              (unsigned long)s_motion_cycle_id, (unsigned)s_follow_enabled);
+}
+
+/* 显式取消随动周期时停止小桌板。 */
+void od2_follow_service_cancel_cycle(void)
+{
+    prv_finish_cycle(true, true);
+}
+
+/* 新控制命令已经接管输出时只结束旧周期，避免停止新目标。 */
+void od2_follow_service_abandon_cycle(bool canceled_by_stop)
+{
+    prv_finish_cycle(false, canceled_by_stop);
 }
 
 /* 按是否存在活动周期选择控制任务调度频率。 */

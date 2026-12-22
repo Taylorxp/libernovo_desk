@@ -144,7 +144,7 @@ typedef struct od2_command {
     od2_command_source_t source;
     int32_t int_value;
     float float_value;
-    bool bool_value; /**< 键盘 0 mm 定位是否由用户显式请求物理回零。 */
+    bool bool_value; /**< 设备命令布尔参数；位置目标不再用它切换物理回零。 */
     uint32_t request_id;
     char request_text[OD2_REQUEST_ID_BYTES];
 } od2_command_t;
@@ -195,6 +195,16 @@ typedef enum od2_gear_action_status {
     OD2_GEAR_ACTION_CANCELED,
 } od2_gear_action_status_t;
 
+/** 命令终态分类。 */
+typedef enum od2_command_outcome {
+    OD2_COMMAND_OUTCOME_NONE = 0,
+    OD2_COMMAND_OUTCOME_COMPLETED,
+    OD2_COMMAND_OUTCOME_CANCELED_BY_STOP,
+    OD2_COMMAND_OUTCOME_SUPERSEDED,
+    OD2_COMMAND_OUTCOME_REJECTED,
+    OD2_COMMAND_OUTCOME_FAULTED,
+} od2_command_outcome_t;
+
 /** BLE 可读取的档位动作状态。 */
 typedef struct od2_gear_action_snapshot {
     od2_gear_action_status_t status;
@@ -218,6 +228,11 @@ typedef struct od2_control_snapshot {
     od2_gear_action_snapshot_t gear_action;
     uint16_t gear_heights_mm[OD2_GEAR_COUNT];
     float gear_keyboard_mm[OD2_GEAR_COUNT];
+    bool command_active;
+    od2_command_type_t active_command_type;
+    char active_command_id[OD2_REQUEST_ID_BYTES];
+    od2_command_outcome_t last_command_outcome;
+    uint32_t last_command_os_error;
 } od2_control_snapshot_t;
 
 /** 小桌板驱动通用能力。 */
@@ -241,6 +256,20 @@ typedef enum od2_keyboard_state {
     OD2_KEYBOARD_FAULT,
     OD2_KEYBOARD_OUTER_LIMIT,
 } od2_keyboard_state_t;
+
+/** 小桌板运动阶段，和原点、位置、健康状态正交。 */
+typedef enum od2_keyboard_motion_phase {
+    OD2_KEYBOARD_MOTION_STOPPED = 0,
+    OD2_KEYBOARD_MOTION_HOMING,
+    OD2_KEYBOARD_MOTION_MOVING,
+} od2_keyboard_motion_phase_t;
+
+/** 小桌板健康分类。 */
+typedef enum od2_keyboard_health {
+    OD2_KEYBOARD_HEALTH_NONE = 0,
+    OD2_KEYBOARD_HEALTH_HOMING_FAILED,
+    OD2_KEYBOARD_HEALTH_HARDWARE_FAULT,
+} od2_keyboard_health_t;
 
 /** 一轮运动的失败原因；非零值保持到下一轮，避免遇阻后被刷新目标重启。 */
 typedef enum od2_keyboard_motion_failure {
@@ -292,6 +321,9 @@ typedef struct od2_keyboard_snapshot {
     uint32_t position_sampled_ms; /**< 原始位置反馈时刻，单位 ms，不使用快照复制时间代替。 */
     uint32_t motion_cycle_id; /**< 当前或最近一次随动运动周期，0 表示普通运动。 */
     od2_keyboard_motion_failure_t motion_failure; /**< 对应周期的持久失败结果。 */
+    bool position_valid; /**< 逻辑位置是否可用于定位判断。 */
+    od2_keyboard_motion_phase_t motion_phase; /**< 当前执行阶段。 */
+    od2_keyboard_health_t health; /**< 当前健康分类。 */
 } od2_keyboard_snapshot_t;
 
 /** 小桌板驱动回调表，所有函数在应用控制任务上下文串行调用。 */
@@ -377,6 +409,9 @@ typedef enum od2_error_code {
     OD2_ERROR_POSITION_NOT_REACHED = 0x100A,
     OD2_ERROR_SUPERSEDED = 0x100B,
     OD2_ERROR_PRESSURE_PROTECTION = 0x100C,
+    OD2_ERROR_HOMING_IN_PROGRESS = 0x100D,
+    OD2_ERROR_COMMAND_ID_CONFLICT = 0x100E,
+    OD2_ERROR_CANCELED_BY_STOP = 0x100F,
 } od2_error_code_t;
 
 /** 编译期检查系统通知框架可承载命令对象。 */

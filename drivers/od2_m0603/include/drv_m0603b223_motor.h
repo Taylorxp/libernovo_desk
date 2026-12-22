@@ -66,7 +66,7 @@ bool drv_m0603b223_motor_init(void);
 void drv_m0603b223_motor_deinit(void);
 /** @brief 在控制任务中周期调用。 */
 void drv_m0603b223_motor_poll(void);
-/** @brief 设置以机械限位为零点的伸出目标位置，单位微米。 */
+/** @brief 设置普通行程目标位置，单位微米；0 mm 按位置容差完成，不进入回零校准。 */
 bool drv_m0603b223_motor_set_target(int32_t target_um);
 /**
  * @brief 整体受理目标和减速参数，原点与位置反馈必须有效。

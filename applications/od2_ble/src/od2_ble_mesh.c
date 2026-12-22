@@ -94,6 +94,7 @@ static uint32_t s_tx_tid;
 static uint32_t s_last_prov_retry_ms;
 static uint32_t s_provisioning_due_ms;
 static bool s_provisioning_pending;
+static bool s_direct_connection_active;
 static StaticQueue_t s_notify_queue_control;
 static uint8_t s_notify_queue_storage[MESH_NOTIFY_QUEUE_LENGTH * sizeof(sys_notify_message_t)];
 static QueueHandle_t s_notify_queue;
@@ -512,6 +513,7 @@ esp_err_t od2_ble_mesh_start(void)
         ESP_LOGW(TAG, "Mesh device name setup failed");
     }
     s_initialized = true;
+    s_direct_connection_active = false;
     esp_err_t prov_error = ESP_OK;
     if (!esp_ble_mesh_node_is_provisioned()) {
         prov_error = esp_ble_mesh_node_prov_enable(ESP_BLE_MESH_PROV_ADV | ESP_BLE_MESH_PROV_GATT);
@@ -531,6 +533,7 @@ void od2_ble_mesh_stop(void)
     s_initialized = false;
     clear_broadcast_state(false);
     s_provisioning_pending = false;
+    s_direct_connection_active = false;
     s_provisioning_due_ms = 0U;
     portENTER_CRITICAL(&s_reset_lock);
     s_reset_phase = MESH_RESET_IDLE;
@@ -556,6 +559,28 @@ static void service_gear_broadcast(uint32_t now_ms)
     }
 }
 
+void od2_ble_mesh_set_direct_connection(bool connected)
+{
+    if (!s_initialized) {
+        return;
+    }
+    portENTER_CRITICAL(&s_reset_lock);
+    const bool changed = s_direct_connection_active != connected;
+    s_direct_connection_active = connected;
+    portEXIT_CRITICAL(&s_reset_lock);
+    if (!changed || esp_ble_mesh_node_is_provisioned()) {
+        return;
+    }
+    if (connected) {
+        const esp_err_t error = esp_ble_mesh_node_prov_disable(ESP_BLE_MESH_PROV_ADV);
+        ESP_LOGI(TAG, "Mesh PB-ADV paused while direct BLE connected result=%s", esp_err_to_name(error));
+        return;
+    }
+    const esp_err_t error = esp_ble_mesh_node_prov_enable(ESP_BLE_MESH_PROV_ADV | ESP_BLE_MESH_PROV_GATT);
+    s_provisioning_pending = error != ESP_OK;
+    ESP_LOGI(TAG, "Mesh PB-ADV resumed after direct BLE disconnect result=%s", esp_err_to_name(error));
+}
+
 void od2_ble_mesh_tick(uint32_t now_ms)
 {
     if (!s_initialized) {
@@ -564,6 +589,12 @@ void od2_ble_mesh_tick(uint32_t now_ms)
     (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_MESH, 0U);
     service_gear_broadcast(now_ms);
     service_mesh_reset();
+    portENTER_CRITICAL(&s_reset_lock);
+    const bool direct_connected = s_direct_connection_active;
+    portEXIT_CRITICAL(&s_reset_lock);
+    if (direct_connected) {
+        return;
+    }
     if (!s_provisioning_pending || esp_ble_mesh_node_is_provisioned()) {
         return;
     }

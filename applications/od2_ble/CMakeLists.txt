@@ -1,6 +1,7 @@
-# BLE 直连与 BLE Mesh 共用单一 NimBLE Host 和设备广播身份。
+# BLE 直连与 BLE Mesh 共用单一 NimBLE Host，广播使用各自独立的身份地址。
 idf_component_register(
-    SRCS "src/od2_ble.c" "src/od2_ble_protocol.c" "src/od2_ble_mesh.c" "src/od2_ble_ota.c" "src/mesh_uuid.c"
+    SRCS "src/od2_ble.c" "src/od2_ble_protocol.c" "src/od2_ble_mesh.c" "src/od2_ble_mesh_address.c"
+         "src/od2_ble_ota.c" "src/mesh_uuid.c"
     INCLUDE_DIRS "include"
     REQUIRES od2_contracts od2_sys_notify od2_control od2_desk_service od2_keyboard od2_follow_service
              od2_tof_service od2_supervisor od2_console desk_ble ble_mesh_protocol cjson bt

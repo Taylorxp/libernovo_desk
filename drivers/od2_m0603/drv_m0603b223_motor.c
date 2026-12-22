@@ -20,7 +20,8 @@
 #define MODE_QUERY_PENDING_MS        50U
 #define MODE_COMMAND_RETRY_MS        100U
 #define MODE_COMMAND_RETRY_MAX       3U
-#define CURRENT_MODE_CONFIRM_TIMEOUT_MS 350U
+/* 电流环模式确认窗口不超过 200 ms，避免拉长动作终态。 */
+#define CURRENT_MODE_CONFIRM_TIMEOUT_MS 200U
 #define MODE_SWITCH_POWER_OFF_DELAY_MS 50U
 #define MODE_FAILED_RETRY_MS         500U
 #define ID_SETTLE_MS                 50U
@@ -1717,7 +1718,7 @@ static int16_t desired_speed(uint32_t now_ms)
 {
     const bool    limit_active       = motor_.homing.limit_stable_active;
     const int64_t error              = (int64_t)motor_.motion.target_um - motor_.telemetry.position_um;
-    /* 普通内收须真实触发限位；TOF 后退到 0 mm 不重新寻找原点。 */
+    /* 仅显式寻找原点的零目标须触发限位；普通位置目标按容差完成。 */
     if (motor_.motion.seek_retract_limit && motor_.motion.target_um == 0 && prv_limit_confirmed(now_ms)) {
         begin_limit_settle(now_ms);
         return 0;
@@ -2349,7 +2350,8 @@ bool drv_m0603b223_motor_set_target(int32_t target_um)
     const drv_m0603b223_motion_request_t request = {
         .target_um = target_um,
         .settle_ms = TARGET_SETTLE_MS,
-        .seek_retract_limit = target_um == 0,
+        /* 普通位置目标（含 0 mm）按位置容差完成，不进入回零点确认流程。 */
+        .seek_retract_limit = false,
     };
     return drv_m0603b223_motor_set_motion(&request);
 }

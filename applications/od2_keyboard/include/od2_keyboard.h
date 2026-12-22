@@ -18,6 +18,7 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command);
 void od2_keyboard_tick(uint32_t now_ms);
 bool od2_keyboard_snapshot(od2_keyboard_snapshot_t *snapshot);
 bool od2_keyboard_is_ready(void);
+bool od2_keyboard_is_homing(void);
 
 /** 返回当前注册驱动的稳定标识。 */
 const char *od2_keyboard_driver_identifier(void);

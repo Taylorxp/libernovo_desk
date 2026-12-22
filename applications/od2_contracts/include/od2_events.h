@@ -71,6 +71,7 @@ typedef struct od2_operation_outcome {
     od2_command_type_t command_type;
     esp_err_t error;
     uint32_t os_error;
+    od2_command_outcome_t outcome;
     char action_id[OD2_REQUEST_ID_BYTES];
 } od2_operation_outcome_t;
 

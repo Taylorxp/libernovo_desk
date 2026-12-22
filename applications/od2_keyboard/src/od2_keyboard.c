@@ -34,6 +34,26 @@ static bool s_manual_limit_recovery_required;
 static bool s_started;
 static portMUX_TYPE s_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
 
+/* 用当前应用状态补齐正交公共事实，避免调用方从单一故障或运动枚举反推。 */
+static void prv_fill_public_state(od2_keyboard_snapshot_t *snapshot)
+{
+    snapshot->position_valid = snapshot->origin_valid && isfinite(snapshot->position_mm) && snapshot->position_mm >= 0.0F;
+    if (s_state == KEYBOARD_APP_WAIT_READY || s_state == KEYBOARD_APP_HOMING) {
+        snapshot->motion_phase = OD2_KEYBOARD_MOTION_HOMING;
+    } else if (snapshot->moving) {
+        snapshot->motion_phase = OD2_KEYBOARD_MOTION_MOVING;
+    } else {
+        snapshot->motion_phase = OD2_KEYBOARD_MOTION_STOPPED;
+    }
+    if (snapshot->homing_failed) {
+        snapshot->health = OD2_KEYBOARD_HEALTH_HOMING_FAILED;
+    } else if (snapshot->fault || snapshot->fault_latched) {
+        snapshot->health = OD2_KEYBOARD_HEALTH_HARDWARE_FAULT;
+    } else {
+        snapshot->health = OD2_KEYBOARD_HEALTH_NONE;
+    }
+}
+
 /* 读取驱动快照并推进应用状态机。 */
 static void refresh_snapshot(uint32_t now_ms)
 {
@@ -53,6 +73,7 @@ static void refresh_snapshot(uint32_t now_ms)
         }
         s_state = KEYBOARD_APP_OUTER_LIMIT;
         next.state = OD2_KEYBOARD_OUTER_LIMIT;
+        prv_fill_public_state(&next);
         portENTER_CRITICAL(&s_snapshot_lock);
         s_snapshot = next;
         portEXIT_CRITICAL(&s_snapshot_lock);
@@ -69,6 +90,7 @@ static void refresh_snapshot(uint32_t now_ms)
         } else {
             s_state = KEYBOARD_APP_FAULT;
         }
+        prv_fill_public_state(&next);
         portENTER_CRITICAL(&s_snapshot_lock);
         s_snapshot = next;
         portEXIT_CRITICAL(&s_snapshot_lock);
@@ -83,6 +105,7 @@ static void refresh_snapshot(uint32_t now_ms)
         if (next.origin_valid && next.current_loop_active && !next.moving) {
             s_state = KEYBOARD_APP_READY;
         }
+        prv_fill_public_state(&next);
         portENTER_CRITICAL(&s_snapshot_lock);
         s_snapshot = next;
         portEXIT_CRITICAL(&s_snapshot_lock);
@@ -106,9 +129,16 @@ static void refresh_snapshot(uint32_t now_ms)
     } else if (s_state == KEYBOARD_APP_READY && next.moving) {
         s_state = KEYBOARD_APP_MOVING;
     }
+    prv_fill_public_state(&next);
     portENTER_CRITICAL(&s_snapshot_lock);
     s_snapshot = next;
     portEXIT_CRITICAL(&s_snapshot_lock);
+}
+
+/* 判断上电回零校准是否正在进行；等待驱动就绪也属于校准窗口。 */
+bool od2_keyboard_is_homing(void)
+{
+    return s_started && (s_state == KEYBOARD_APP_WAIT_READY || s_state == KEYBOARD_APP_HOMING);
 }
 
 esp_err_t od2_keyboard_start(const od2_keyboard_driver_t *driver)
@@ -166,6 +196,11 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
     if (command == NULL || !s_started) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (od2_keyboard_is_homing()) {
+        APP_LOGW(TAG, "Keyboard command rejected: homing calibration in progress type=%u",
+                 (unsigned int)command->type);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (s_manual_limit_recovery_required &&
         (command->type == OD2_CMD_KEYBOARD_HOME ||
          command->type == OD2_CMD_KEYBOARD_POSITION ||
@@ -194,20 +229,13 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
             portENTER_CRITICAL(&s_snapshot_lock);
             current = s_snapshot;
             portEXIT_CRITICAL(&s_snapshot_lock);
-            if (command->float_value <= 0.0F && command->bool_value) {
-                s_last_home_request_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-                const esp_err_t error =
-                    s_driver->ops->home != NULL ? s_driver->ops->home(s_driver->context) : ESP_ERR_NOT_SUPPORTED;
-                if (error == ESP_OK) {
-                    s_state = KEYBOARD_APP_HOMING;
-                } else {
-                    APP_LOGW(TAG, "Keyboard zero target homing rejected: %s", esp_err_to_name(error));
-                }
-                return error;
-            }
             if (!current.origin_valid) {
                 APP_LOGW(TAG, "Keyboard position rejected: origin not valid");
                 return ESP_ERR_INVALID_STATE;
+            }
+            if (s_state == KEYBOARD_APP_MOVING && fabsf(current.target_mm - command->float_value) <= 0.01F) {
+                APP_LOGI(TAG, "Keyboard position already active target_mm=%.3f", (double)command->float_value);
+                return ESP_OK;
             }
             /* 外端锁存期间的新位置命令允许任意方向，驱动受理后解除锁存重新控制。 */
             if (s_state == KEYBOARD_APP_OUTER_LIMIT) {
@@ -236,6 +264,14 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
             command->int_value > (int32_t)OD2_KEYBOARD_MAX_ACCELERATION_MS_PER_RPM) {
             return ESP_ERR_INVALID_ARG;
         }
+        {
+            od2_keyboard_snapshot_t current = { 0 };
+
+            (void)od2_keyboard_snapshot(&current);
+            if (current.acceleration_ms_per_rpm == (uint8_t)command->int_value) {
+                return ESP_OK;
+            }
+        }
         return s_driver->ops->set_acceleration_ms_per_rpm != NULL
                    ? s_driver->ops->set_acceleration_ms_per_rpm(
                          s_driver->context, (uint8_t)command->int_value)
@@ -244,6 +280,14 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
         if (command->int_value < (int32_t)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW ||
             command->int_value > (int32_t)OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW) {
             return ESP_ERR_INVALID_ARG;
+        }
+        {
+            od2_keyboard_snapshot_t current = { 0 };
+
+            (void)od2_keyboard_snapshot(&current);
+            if (current.speed_loop_stall_bus_current_raw == (uint16_t)command->int_value) {
+                return ESP_OK;
+            }
         }
         return s_driver->ops->set_speed_loop_stall_bus_current_raw != NULL
                    ? s_driver->ops->set_speed_loop_stall_bus_current_raw(
@@ -260,6 +304,14 @@ esp_err_t od2_keyboard_handle(const od2_command_t *command)
             const uint16_t level_raw = od2_keyboard_stall_level_raw(level);
             if (level_raw == 0U || s_driver->ops->set_speed_loop_stall_bus_current_raw == NULL) {
                 return ESP_ERR_NOT_SUPPORTED;
+            }
+            {
+                od2_keyboard_snapshot_t current = { 0 };
+
+                (void)od2_keyboard_snapshot(&current);
+                if (current.speed_loop_stall_bus_current_raw == level_raw) {
+                    return ESP_OK;
+                }
             }
             const esp_err_t level_error =
                 s_driver->ops->set_speed_loop_stall_bus_current_raw(s_driver->context, level_raw);
@@ -341,8 +393,8 @@ float od2_keyboard_structural_max_mm(void)
 
 esp_err_t od2_keyboard_set_target_mm(float target_mm)
 {
-    if (s_driver == NULL || s_driver->ops->set_target_um == NULL || target_mm < 0.0F ||
-        s_manual_limit_recovery_required) {
+    if (od2_keyboard_is_homing() || s_driver == NULL || s_driver->ops->set_target_um == NULL ||
+        target_mm < 0.0F || s_manual_limit_recovery_required) {
         return ESP_ERR_INVALID_STATE;
     }
     const float clamped_mm = fminf(target_mm, s_driver->command_max_mm);
@@ -357,8 +409,8 @@ esp_err_t od2_keyboard_set_target_mm(float target_mm)
 /* 随动请求使用驱动注册接口，正常行程限制与具体驱动型号无关。 */
 esp_err_t od2_keyboard_set_motion(const od2_keyboard_motion_request_t *request)
 {
-    if (!s_started || s_driver == NULL || s_driver->ops->set_motion == NULL ||
-        s_manual_limit_recovery_required) {
+    if (!s_started || od2_keyboard_is_homing() || s_driver == NULL ||
+        s_driver->ops->set_motion == NULL || s_manual_limit_recovery_required) {
         return ESP_ERR_INVALID_STATE;
     }
     if (request == NULL || request->cycle_id == 0U || request->target_um < 0 ||
@@ -375,14 +427,14 @@ esp_err_t od2_keyboard_set_motion(const od2_keyboard_motion_request_t *request)
 
 esp_err_t od2_keyboard_stop_motion(void)
 {
-    return s_driver != NULL && s_driver->ops->stop_motion != NULL
+    return !od2_keyboard_is_homing() && s_driver != NULL && s_driver->ops->stop_motion != NULL
                ? s_driver->ops->stop_motion(s_driver->context)
                : ESP_ERR_INVALID_STATE;
 }
 
 esp_err_t od2_keyboard_emergency_stop(void)
 {
-    if (s_driver == NULL) {
+    if (od2_keyboard_is_homing() || s_driver == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     if (s_driver->ops->emergency_stop != NULL) {
@@ -393,7 +445,7 @@ esp_err_t od2_keyboard_emergency_stop(void)
 
 esp_err_t od2_keyboard_clear_fault(void)
 {
-    if (s_driver == NULL) {
+    if (od2_keyboard_is_homing() || s_driver == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     return s_driver->ops->clear_fault != NULL

@@ -1,3 +1,29 @@
+# 控制命令即时回执与动作终态即时状态（2026-12-21，已修改待验证）
+
+- 需求：固件收到命令后立即返回受理回执，动作执行结束后立即发送终态回执，不等待 500 ms 周期状态；动作链路阻塞等待不超过 200 ms。
+- 修改文件与函数：
+  - `applications/od2_control/src/od2_control.c`：`execute_command()` 在命令完成准入和异步提交后立即调用 `publish_result()`，档位/随动接管、旧操作收尾、状态刷新和 NVS 持久化放到回执后；晚到的持久化错误记录命令历史并发布失败终态。
+  - `applications/od2_ble/src/od2_ble_protocol.c`：`operation_outcome_callback()` 发送 `OD2_OPERATION_COMPLETED/FAULTED/CANCELED_BY_STOP/SUPERSEDED` 事件后立即调用 `send_state()`，提供最终状态证据。
+  - `drivers/od2_m0603/drv_m0603b223_motor.c`：`CURRENT_MODE_CONFIRM_TIMEOUT_MS` 从 350 ms 收紧到 200 ms。
+- 文档同步：`applications/od2_ble/README.md`、`applications/od2_control/README.md`、`drivers/od2_m0603/README.md`、`docs/OD2新板功能实现总结.md`。
+- 不变项：500 ms 周期状态保留为断线或丢包兜底；控制任务 10 ms、BLE 协议任务 20 ms、模式切换 50 ms 固定延时、回零/故障安全看门狗、电机 200 ms target settle 和周期遥测保持不变。
+- 资源影响：不新增任务、队列、定时器、结构体字段或动态内存；正常命令后处理由持久化完成后移至回执后。
+- 验证情况：完成源码和差异静态检查，`git diff --check` 通过；未编译、烧录、串口监视或实机验证。
+- 遗留风险：异步提交后受理回执与硬件任务启动可能并发，协议不保证 OS 先收到 ACK 后机械才启动；持久化失败会在 accepted 后通过终态事件报告。
+
+# OS 行程目标 0 mm 改走普通位置控制（2026-12-21，已修改待验证）
+
+- 需求：上电自动物理回零保持现状；OS 通过普通行程控制小桌板到 0 mm 时按普通位置目标定位，不进入 `home()`、`MOTOR_HOMING_*` 回零校准，也不以 GPIO41 触发作为到位条件。
+- 修改文件与函数：
+  - `drivers/od2_m0603/drv_m0603b223_motor.c`：`drv_m0603b223_motor_set_target()` 将普通位置请求的 `.seek_retract_limit` 从 `target_um == 0` 改为固定 `false`；`desired_speed()` 注释同步为仅显式寻找原点的零目标须触发限位。
+  - `drivers/od2_m0603/include/drv_m0603b223_motor.h`：`drv_m0603b223_motor_set_target()` 接口说明明确 0 mm 按位置容差完成，不进入回零校准。
+  - `applications/od2_control/src/od2_control.c`：`keyboard_reached_target()` 注释区分普通 0 mm 容差完成与显式 HOME 的 GPIO41 确认。
+- 文档同步：`drivers/od2_m0603/README.md`、`applications/od2_keyboard/README.md`、`applications/od2_follow_service/README.md`。
+- 不变项：上电自动回零、显式 `OD2_CMD_KEYBOARD_HOME`、回零失败恢复及其 GPIO41 门禁不变；随动专用 `od2_m0603_motion_request_t.seek_retract_limit=true` 路径保持原样透传。普通 0 mm 移动仍可被 STOP 或新目标接管，并保留已确认原点和实际停点。
+- 影响范围：仅普通位置目标对 0 mm 的完成判据由 GPIO41 限位确认改为原有普通位置容差与 200 ms 停稳确认；未增加字段、任务、队列、栈或动态内存，不改变普通非零目标和专用回零入口。
+- 验证情况：仅完成调用链核对和 `git diff --check` 静态检查，未编译、烧录或实机验证。待用户构建后确认 OS `position_mm=0` 日志为普通 `Motion profile accepted`，不出现 `Homing requested`、`Retract limit active` 或 `MOTOR_HOMING_LIMIT_SETTLING`，到达 0 mm 附近恢复电流环，并回归上电回零和显式 HOME。
+- 遗留风险：若普通 0 mm 定位因惯性越过 0 mm，现有下限与位置有效性检查仍会按原逻辑处理，需实机确认实际停点和上层完成回执。
+
 # 小桌板母线电流防撞确认样本数由 3 改为 2（2026-12-21，已修改待验证）
 
 - 需求：根据 `log_20261221181432.log` 判定，希望母线电流防撞更早触发，经用户确认采用方案 A：确认样本数 3 → 2。
@@ -69,6 +95,19 @@
 - 验证情况：2026-12-21 在 COM5 实测档位 2（`desk gear run 2`）外伸遇阻时，`drv_m0603b223_motor_stop()` 命中 `Motor stop follows active current-mode switch: phase=1`；随后 `Motor mode switch confirmed: mode=1 elapsed_ms=118`、`Current loop restored: elapsed_ms=118`，未出现 `Motor disable frame resent`、`Motor mode switch failed` 或 `DISABLING` 卡死。压力膜保护接管时同样出现 `phase=2` 并完成切环（102 ms）。普通定位 `keyboard stop` 也正常回到电流环。
 - 遗留事项：物理上为何在 184.38 mm 处推进停滞仍需单独确认。
 
+# Mesh 工厂随机静态地址与直连公共地址分离（2026-12-21，已修改待编译验证）
+
+- 需求：直连继续使用蓝牙公共地址，Adapter 的 `ble:p:<MAC>`、Windows 配对和回连键保持不变；Mesh 的 PB-ADV、PB-GATT、Proxy 及通用扩展广播统一使用工厂分配并持久化到 NVS 的随机静态地址。
+- 新增 `applications/od2_ble/src/od2_ble_mesh_address.c`，在 NVS 命名空间 `od2_ble` 的 `mesh_addr` 键保存 6 字节地址；`od2_ble_mesh_address_load()` 和 `od2_ble_mesh_address_save()` 校验最高两位为 `11`、其余 46 位不全为 0 或全为 1，非法或长度不符的 NVS 内容不会生效。
+- `applications/od2_ble/src/od2_ble.c` 的 `start_advertising()` 改为显式使用 `BLE_OWN_ADDR_PUBLIC`；新增 `prv_start_mesh()` 在 Host 同步后读取 NVS 地址并调用 `ble_hs_id_set_rnd()`，成功设置后才启动 Mesh。地址缺失或非法时仅跳过 Mesh 并记录 `OD2_COMPONENT_MESH` 失败，直连公共地址继续工作。
+- 新增 USB 终端 `meshaddr show` 与 `meshaddr set XX:XX:XX:XX:XX:XX` 命令，也接受连续 12 位十六进制输入；写入成功提示执行 `reboot`，不提供清除命令。新增函数为 `prv_hex_digit_value()`、`prv_parse_mesh_address()`、`prv_format_mesh_address()` 和 `prv_handle_mesh_address_command()`；`od2_ble_register_console_commands()` 同时登记两个静态命令描述。
+- `cmake/od2_mesh_mtu_fix.cmake` 在既有构建期 `nimble_host/adapter.c` 副本中，把 `bt_le_ext_adv_start()` 和 `bt_mesh_ble_ext_adv_start()` 的扩展广播地址类型改为 `BLE_OWN_ADDR_RANDOM`，覆盖 PB-ADV、PB-GATT、Proxy 及通用 BLE 扩展广播；不修改 ESP-IDF 安装目录，精确匹配失败会中止配置。
+- 构建修复：`od2_mesh_mtu_fix.cmake` 不再用 `string(REGEX MATCHALL)` 检查带末尾分号的赋值语句，改为完整字符串 `string(FIND)` 存在性检查后精确替换，避免 CMake 把匹配结果中的分号拆成两个列表项而误报不支持的 IDF 实现。
+- 新增 `docs/Mesh静态随机地址分配表.xlsx`：主表 `地址分配表` 预置 13 列表头和 200 行空记录区，包含直连公共地址、Mesh 随机静态地址、分配状态、写入时间、复读校验等字段，并对直连/Mesh 地址设置重复值提示；`填写说明` 说明地址规则、状态选项和 USB 命令。
+- 影响范围与资源：不新增任务、队列、定时器或动态内存；新增文件作用域仅命令描述和解析逻辑，启动路径增加两个 6 字节栈数组及 NVS 读取。直连业务协议、配对存储和 Mesh 网络协议不变。
+- 验证情况：仅完成源码静态检查、CMake 匹配条件核对和 Excel 重开检查，未编译、烧录或实机运行。待验证启动日志打印 `BLE Mesh static random address=...`、直连公共地址仍为 `ble:p:<MAC>`、PB-ADV/PB-GATT/Proxy 空口地址与台账一致，以及重启、写入非法地址和缺失 NVS 地址时的行为。
+- 遗留事项：工厂必须保证台账地址唯一，固件只校验单地址格式；未配置地址的旧设备升级后默认只有直连，需在产线执行 `meshaddr set` 后重启启用 Mesh。
+
 # 直连广播请求 +12 dBm 发射功率（2026-12-17，已修改待验证）
 
 - 需求：提高直连扩展广播发射功率，同时不影响 Mesh 广播功率。
@@ -108,6 +147,15 @@
 - 不变项：直连 BLE 名称及广播布局不变；SET/STATUS 仍使用独立操作码，Relay 保持关闭，TID 仍为 RAM 递增，不恢复 NVS 持久化、pending 表或受理后回复逻辑。
 - 资源影响：新增 17 字节名称缓冲区和单槽广播状态，不新增任务、队列、定时器或动态分配；发送间隔受现有协议任务 20 ms 节拍影响，实际为 200～220 ms。
 - 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待确认启动日志出现 `Mesh device name ready name=ODM_...`，一次档位执行出现 5 条同一 TID 的 `Mesh gear broadcast attempt` 且间隔约 200 ms。
+# 回零校准门禁、位置零定位与设备命令幂等（2026-12-18，待编译与实机验证）
+
+- 上电回零 `HOMING` 窗口只允许状态查询；STOP、取消、急停、位置、HOME、配置、随动和档位命令均由设备拒绝，并返回 `HOMING_IN_PROGRESS`，不再把取消回零记为 `fail_homing`。失败状态通过 `keyboard_move_error=HOMING_FAILED` 同步给上层用于提示手动恢复。
+- `keyboard_position_mm=0` 改为普通目标位置，取消后保留原点和实际停点；物理回零只由显式 HOME 命令进入。2026-12-21 起普通位置接口（含 0 mm）固定使用位置容差，不进入 GPIO41 限位确认；相同位置目标、相同档位启动、重复配置值、重复 STOP 和重复跟随关闭保持幂等。
+- `od2_control` 仅在新命令受理成功后结束被替代的旧操作；新命令被拒绝时保留旧操作记录。带动作标识的命令增加 8 槽有界历史，同标识同参数复用原回执、同标识不同参数返回 `COMMAND_ID_CONFLICT`；静态内存增量约 0.7 KiB，无新增任务、队列或栈开销。BLE 同步拒绝码改为稳定的 `HOMING_IN_PROGRESS`。
+- 公共状态新增独立 `motion_phase`、`position_valid`、`health`、活动命令及最近命令终态；操作终态区分 `completed/canceled_by_stop/superseded/faulted`，正常取消和替代不再借用 `ESP_ERR_INVALID_STATE`。
+- 手动命令改为先下发并确认受理成功，再清理旧档位和随动周期；通过 `abandon` 路径只停止未被新命令接管的轴，避免覆盖新目标。档位启动先提交新档位目标，失败时旧档位不变。
+- 修改文件：`od2_contracts.h`、`od2_keyboard.c/.h`、`od2_control.c`、`od2_ble_protocol.c`、`od2_follow_service.c` 及对应 README。
+- 验证情况：已用 ESP-IDF 6.0.1 完整构建通过，`build/od2_new.bin` 为 `0xd2b50`，应用分区剩余 78%，生成 `build/factory.bin`；尚未烧录或实机运行。
 
 # 触发 GPIO41 限位后立即清零小桌板位置（2026-12-18，已修改待用户编译验证）
 
@@ -115,7 +163,7 @@
 - 修改内容：
   - `drivers/od2_m0603/drv_m0603b223_motor.c`：`motor_position_t` 新增 `limit_zero_latched` 标志；新增 `prv_zero_position_at_limit()`，在 `prv_limit_confirmed()` 去抖确认后立即以当前 `raw_ticks` 重新锚定 `origin_ticks` 并置 `position_um=0`，输出 `Position zeroed at GPIO41 limit` 日志；限位真实释放后解除锁存，每次触发仅清零一次；`drv_m0603b223_motor_poll()` 在 `sample_limit()` 后调用该函数。
   - `drivers/od2_m0603/README.md`：同步限位去抖确认后立即清零原点的说明。
-- 行为说明：原点已建立时，手动推拉（电流环助力）、自动 0 mm 内收、普通内收回限位及重新回零等所有触发场景均在 50 ms 去抖确认后立即清零位置；上电首次回零和回零失败恢复在原点未建立时保持原有停稳确认后由 `confirm_origin()` 建立零点的流程。
+- 行为说明：原点已建立时，任何实际触发 GPIO41 的场景均在 50 ms 去抖确认后立即清零位置；2026-12-21 起 OS 普通 0 mm 位置目标不再主动寻找 GPIO41，随动专用限位确认、手动推拉和重新回零仍适用立即清零。上电首次回零和回零失败恢复在原点未建立时保持原有停稳确认后由 `confirm_origin()` 建立零点的流程。
 - 验证情况：源码与文档已修改，未编译、未烧录、未实机验证；待用户编译烧录后验证手动推至限位位置立即显示 0 mm，并回归自动内收与上电回零流程。
 
 # 上位机与网页移除防撞增量入口（2026-12-18，已修改待验证）
@@ -763,7 +811,7 @@
 - 回零失败后的电流环保持策略已由 12 月 11 日流程取代：失败立即失能，稳定触发 GPIO41 后重新使能、同步参数、确认电流环并采集 5 个新鲜零速样本。
 - 速度环停车原因区分 Iq 阈值、位置进度和外伸极限；手动限位恢复日志改为“请求已提交，等待驱动确认”。
 - 速度运动阶段首次无推进 200 ms、推进后停滞 120 ms触发恢复；高 Iq 通用确认 120 ms，外伸确认默认 150 ms。
-- 电流环待确认模式查询改为 50 ms、模式重试改为 100 ms、总确认窗口改为 350 ms；确认后打印 `Current loop restored elapsed_ms`。
+- 电流环待确认模式查询改为 50 ms、模式重试改为 100 ms、总确认窗口改为 350 ms（2026-12-21 收紧为 200 ms）；确认后打印 `Current loop restored elapsed_ms`。
 - M0603 参数表当前为 v10；旧默认外伸确认 500 ms 的迁移规则在 v5 引入，并保留到当前迁移链。
 - `mode_failed` 不再永久阻止普通恢复；回零失败态例外，必须由 GPIO41 恢复状态机解除使能门禁，避免自动重试绕过安全等待。
 - 零位置请求优先作为物理回零处理，不再因原点无效被位置检查提前拒绝。
@@ -775,7 +823,7 @@
 - 随动外伸目标保持基于实时小桌板位置计算，目标死区由 3 mm 收紧到 1 mm，并在每次实际覆盖目标时打印位置和目标。
 - M0603 速度环快照改为表示已确认的 `mode=0x02`，不再要求当前存在 moving/settling；速度环控制帧固定请求 Iq，并每 50 ms发送零速保持帧维持诊断样本。
 - 通用 Iq 堵转检测移除 `velocity_rpm <= 5` 条件；位置进度看门狗在已有推进后 120 ms 无进展、首次完全无推进 200 ms 时强制停车并请求电流环。
-- 电流环请求最长等待 350 ms，每 100 ms 重发零速和模式切换；目标已到但速度环异常空闲时主动请求电流环，模式握手失败会显式上报并允许新请求恢复。
+- 电流环请求最长等待 350 ms（2026-12-21 收紧为 200 ms），每 100 ms 重发零速和模式切换；目标已到但速度环异常空闲时主动请求电流环，模式握手失败会显式上报并允许新请求恢复。
 - 控制层删除随动和升降联动重复状态副本，统一从随动服务读取权威值；USB、手控器、BLE 和 adapter 的配置命令受理后发布 `OD2_EVENT_STATE_CHANGED`。
 - BLE/adapter 订阅状态变化后立即发送全量状态，500 ms 周期广播保留兜底；数码管 SW6 不再乐观改值，始终显示随动服务确认状态。
 - 未新增任务、队列深度或任务栈；新增状态事件载荷为 8 字节。当前尚未编译、烧录和实机验证。
@@ -1039,3 +1087,21 @@
 - SW5 清理完成后直连和 Mesh 配网广播都等待两秒再恢复，降低电脑系统尚未完成解绑就立即重连旧绑定的概率。
 - BLE 控制器最大活动数 `CONFIG_BT_CTRL_BLE_MAX_ACT` 由 6 调整为 10，增加约 3.3 KiB 内部 RAM 占用，用于减少 Mesh 与直连并发时的 `err 519`。
 - 当前仅完成源码、文档和外置库替换，尚未编译、烧录和实机验证；需重点验证 Adapter 可从扫描响应识别服务 UUID，并观察两个资源统计周期。
+
+## BLE 回执 ACK 与三次重发（2026-12-21，待编译与实机验证）
+
+- `od2_ble_protocol.c` 为每个命令回执保留 `request_id`、`message_id`、`result` 与错误码，初始发送后在 50 ms 间隔检查 ACK，最多重发 3 次。
+- Adapter 返回同 `request_id` 和 `message_id` 的 RESPONSE ACK 后立即清除待重发项，旧回执 ACK 不会误清新回执。
+- 新增 8 项待确认状态，预计增加约 1.3 KiB 静态 RAM，不增加队列深度，不提高协议任务 8 KiB 栈。
+- 验证情况：仅完成源码与 `git diff --check`，未执行固件编译、烧录或设备运行；待实机检查 ACK 断包重发、堆与任务栈高水位。
+
+## BLE 状态全量分频、增量与全量优先（2026-12-22，实机验证通过）
+
+- od2_ble_protocol.c 将周期全量调整为 3000 ms；单一状态变化按 200 ms 去重后只编码变化字段，增量携带 base_state_seq，基于最近一次全量快照计算。
+- 全量状态继续携带 LegacyObject 与全部原生字段；单个全量消息的分片之间间隔 100 ms，发送锁覆盖整条消息，增量不会插入同一条全量消息的分片之间。
+- 状态变化进入现有 sys_notify 队列，全量发送完成后才处理，因此全量优先；全量期间发生的变化会对比最新快照后发送，最终状态不丢失。
+- 首帧订阅、连接恢复和 GET_STATE 仍立即发送完整状态；未变化时不产生增量。
+- 验证情况：固件已完成构建烧录；真机全功能烟测 33 项全部通过。串口记录显示稳定期全量间隔约 3000 ms，运动增量约 210 ms，全量分片间隔约 101 ms；全量 seq=91 后立即出现增量 seq=92。
+- 证据日志：D:\Code\novos-adapter-desk-c\logs\tests\2026-12-22-full-smoke\serial-preflight-actions.log。
+- 遗留风险：adapter 当前 2 s 空闲新鲜度诊断会把 3 s 全量周期标记为 state_report_delayed，不影响 state_ready，阈值是否调整待确认。
+- 联合录屏：adapter 与固件 33/33 全功能烟测通过，视频位于 D:\Code\novos-adapter-desk-c\logs\tests\2026-12-22-full-smoke\od2-full-smoke.webm。

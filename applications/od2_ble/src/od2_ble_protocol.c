@@ -4,6 +4,7 @@
  */
 #include "od2_ble_internal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,9 +44,13 @@ enum {
     BLE_NOTIFY_QUEUE_LENGTH = 8U,
     BLE_PENDING_COUNT = 8U,
     BLE_PENDING_LIFETIME_MS = 180000U,
+    BLE_NOTIFY_RETRY_TIMEOUT_MS = 100U,
+    BLE_NOTIFY_RETRY_INTERVAL_MS = 5U,
     BLE_PROTOCOL_STACK_BYTES = 8192U,
     BLE_PROTOCOL_PRIORITY = 5U,
-    BLE_STATE_PERIOD_MS = 500U,
+    BLE_FULL_STATE_PERIOD_MS = 3000U,
+    BLE_STATE_DELTA_DEBOUNCE_MS = 200U,
+    BLE_FULL_STATE_FRAGMENT_INTERVAL_MS = 100U,
     /* Host 维护和删除失败按一秒节流重试。 */
     BLE_UNPAIR_RETRY_MS = 1000U,
     BLE_UNPAIR_DRAIN_TIMEOUT_MS = 2000U,
@@ -108,8 +113,13 @@ static uint8_t s_encoded_buffer[BLE_MESSAGE_LIMIT];
 static uint8_t s_legacy_buffer[BLE_MESSAGE_LIMIT];
 static uint64_t s_message_id;
 static uint64_t s_state_sequence;
+static uint64_t s_last_full_state_seq;
+static uint32_t s_last_full_state_ms;
+static uint32_t s_last_delta_eval_ms;
+static cJSON *s_last_state_json;
 static pending_request_t s_pending[BLE_PENDING_COUNT];
 static portMUX_TYPE s_meta_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool s_state_send_pending;
 static StaticSemaphore_t s_send_lock_storage;
 static SemaphoreHandle_t s_send_lock;
 static char s_device_id[65];
@@ -120,6 +130,14 @@ static uint32_t s_unpair_generation;
 static uint32_t s_advertising_resume_ms;
 static bool s_advertising_delay_started;
 static char s_unpair_request_id[48];
+
+/** @brief 请求协议任务尽快发送一帧当前状态。 */
+void od2_ble_protocol_request_state(void)
+{
+    portENTER_CRITICAL(&s_meta_lock);
+    s_state_send_pending = true;
+    portEXIT_CRITICAL(&s_meta_lock);
+}
 
 /* 生成线程安全的 BLE 消息序号。 */
 static uint64_t next_message_id(void)
@@ -422,6 +440,7 @@ static esp_err_t send_message_control(const desk_ble_message_t *message, bool al
     }
     s_fragment_mtu_logged = false;
     const uint32_t count = (uint32_t)((output.size + fragment_capacity - 1U) / fragment_capacity);
+    const uint32_t retry_deadline_ms = (uint32_t)(esp_timer_get_time() / 1000) + BLE_NOTIFY_RETRY_TIMEOUT_MS;
     for (uint32_t index = 0U; index < count; ++index) {
         const size_t offset = (size_t)index * fragment_capacity;
         const size_t size = output.size - offset > fragment_capacity ? fragment_capacity : output.size - offset;
@@ -438,9 +457,30 @@ static esp_err_t send_message_control(const desk_ble_message_t *message, bool al
             .bytes = s_encoded_buffer,
             .capacity = BLE_FRAME_LIMIT,
         };
-        if (!desk_ble_frame_encode(&frame, &encoded) || od2_ble_notify(encoded.bytes, encoded.size) != ESP_OK) {
+        if (!desk_ble_frame_encode(&frame, &encoded)) {
             (void)xSemaphoreGive(s_send_lock);
             return ESP_FAIL;
+        }
+        esp_err_t notify_result = ESP_ERR_NO_MEM;
+        while (notify_result == ESP_ERR_NO_MEM) {
+            notify_result = od2_ble_notify(encoded.bytes, encoded.size);
+            const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+            if (notify_result != ESP_ERR_NO_MEM || (int32_t)(now_ms - retry_deadline_ms) >= 0) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(BLE_NOTIFY_RETRY_INTERVAL_MS));
+        }
+        if (notify_result != ESP_OK) {
+            if (notify_result != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(TAG, "BLE message send failed kind=%u fragment=%u/%u result=%d", (unsigned)message->kind,
+                         (unsigned)index, (unsigned)count, notify_result);
+            }
+            (void)xSemaphoreGive(s_send_lock);
+            return notify_result == ESP_ERR_INVALID_STATE ? notify_result : ESP_FAIL;
+        }
+        // 全量状态按片发送，留出控制器排空窗口，减少连续报文拥挤。
+        if (message->kind == DESK_BLE_MESSAGE_STATE && !message->is_delta && index + 1U < count) {
+            vTaskDelay(pdMS_TO_TICKS(BLE_FULL_STATE_FRAGMENT_INTERVAL_MS));
         }
     }
     (void)xSemaphoreGive(s_send_lock);
@@ -462,8 +502,6 @@ static void send_command_response(const char *request_id, uint32_t result, const
     };
     (void)send_message(&message);
 }
-
-/* 将桌面快照映射为 adapter 使用的稳定运动文字。 */
 static const char *desk_motion_text(const od2_desk_snapshot_t *desk)
 {
     if (desk->error_valid && desk->error_code != 0U) {
@@ -482,6 +520,42 @@ static const char *keyboard_motion_text(const od2_keyboard_snapshot_t *keyboard)
         return "zero";
     }
     return keyboard->moving ? "forward" : "idle";
+}
+
+/* 将小桌板执行阶段映射为稳定文字。 */
+static const char *keyboard_motion_phase_text(od2_keyboard_motion_phase_t phase)
+{
+    return phase == OD2_KEYBOARD_MOTION_HOMING ? "homing"
+           : phase == OD2_KEYBOARD_MOTION_MOVING ? "moving"
+                                                 : "stopped";
+}
+
+/* 将小桌板健康分类映射为稳定文字。 */
+static const char *keyboard_health_text(od2_keyboard_health_t health)
+{
+    return health == OD2_KEYBOARD_HEALTH_HOMING_FAILED ? "homing_failed"
+           : health == OD2_KEYBOARD_HEALTH_HARDWARE_FAULT ? "hardware_fault"
+                                                          : "none";
+}
+
+/* 将命令终态映射为稳定文字。 */
+static const char *command_outcome_text(od2_command_outcome_t outcome)
+{
+    switch (outcome) {
+    case OD2_COMMAND_OUTCOME_COMPLETED:
+        return "completed";
+    case OD2_COMMAND_OUTCOME_CANCELED_BY_STOP:
+        return "canceled_by_stop";
+    case OD2_COMMAND_OUTCOME_SUPERSEDED:
+        return "superseded";
+    case OD2_COMMAND_OUTCOME_REJECTED:
+        return "rejected";
+    case OD2_COMMAND_OUTCOME_FAULTED:
+        return "faulted";
+    case OD2_COMMAND_OUTCOME_NONE:
+    default:
+        return "none";
+    }
 }
 
 /* 将持续随动状态映射为 adapter 可解析的稳定文字。 */
@@ -528,10 +602,373 @@ static const char *gear_action_status_text(od2_gear_action_status_t status)
     }
 }
 
-/* 组装当前状态 LegacyObject 并发送全量状态。 */
-static void send_state(void)
+/* 组装增量状态时同时保存上次已上报值、全量标志和档位数组的临时编码。 */
+typedef struct state_native_builder {
+    const cJSON       *current;
+    const cJSON       *previous;
+    desk_ble_message_t *message;
+    bool               full;
+    bool               changed;
+    uint8_t            gear_heights[20];
+    uint8_t            keyboard_positions[20];
+} state_native_builder_t;
+
+/* 有界写入 packed repeated int32。 */
+typedef struct packed_i32_writer {
+    uint8_t *bytes;
+    size_t   capacity;
+    size_t   size;
+} packed_i32_writer_t;
+
+static bool state_diff_i32(const state_native_builder_t *builder, const char *key, int32_t *value)
 {
-    if (!od2_ble_can_notify()) {
+    const cJSON *current = cJSON_GetObjectItemCaseSensitive(builder->current, key);
+    if (!cJSON_IsNumber(current)) {
+        return false;
+    }
+    const double rounded = round(current->valuedouble);
+    *value = rounded > (double)INT32_MAX ? INT32_MAX : rounded < (double)INT32_MIN ? INT32_MIN : (int32_t)rounded;
+    if (builder->full) {
+        return true;
+    }
+    const cJSON *previous = cJSON_GetObjectItemCaseSensitive(builder->previous, key);
+    if (!cJSON_IsNumber(previous)) {
+        return true;
+    }
+    const double old_rounded = round(previous->valuedouble);
+    const int32_t old_value =
+        old_rounded > (double)INT32_MAX ? INT32_MAX : old_rounded < (double)INT32_MIN ? INT32_MIN : (int32_t)old_rounded;
+    return old_value != *value;
+}
+
+static bool state_diff_u32(const state_native_builder_t *builder, const char *key, uint32_t *value)
+{
+    const cJSON *current = cJSON_GetObjectItemCaseSensitive(builder->current, key);
+    if (!cJSON_IsNumber(current)) {
+        return false;
+    }
+    const double rounded = round(current->valuedouble);
+    *value = rounded <= 0.0 ? 0U : rounded >= (double)UINT32_MAX ? UINT32_MAX : (uint32_t)rounded;
+    if (builder->full) {
+        return true;
+    }
+    const cJSON *previous = cJSON_GetObjectItemCaseSensitive(builder->previous, key);
+    if (!cJSON_IsNumber(previous)) {
+        return true;
+    }
+    const double old_rounded = round(previous->valuedouble);
+    const uint32_t old_value =
+        old_rounded <= 0.0 ? 0U : old_rounded >= (double)UINT32_MAX ? UINT32_MAX : (uint32_t)old_rounded;
+    return old_value != *value;
+}
+
+static bool state_diff_bool(const state_native_builder_t *builder, const char *key, bool *value)
+{
+    const cJSON *current = cJSON_GetObjectItemCaseSensitive(builder->current, key);
+    if (!cJSON_IsBool(current)) {
+        return false;
+    }
+    *value = cJSON_IsTrue(current);
+    if (builder->full) {
+        return true;
+    }
+    const cJSON *previous = cJSON_GetObjectItemCaseSensitive(builder->previous, key);
+    return !cJSON_IsBool(previous) || cJSON_IsTrue(previous) != *value;
+}
+
+static bool state_diff_double(const state_native_builder_t *builder, const char *key, double *value)
+{
+    const cJSON *current = cJSON_GetObjectItemCaseSensitive(builder->current, key);
+    if (!cJSON_IsNumber(current) || !isfinite(current->valuedouble)) {
+        return false;
+    }
+    *value = current->valuedouble;
+    if (builder->full) {
+        return true;
+    }
+    const cJSON *previous = cJSON_GetObjectItemCaseSensitive(builder->previous, key);
+    return !cJSON_IsNumber(previous) || previous->valuedouble != *value;
+}
+
+static bool state_diff_text(const state_native_builder_t *builder, const char *key, desk_ble_optional_text_t *value)
+{
+    const cJSON *current = cJSON_GetObjectItemCaseSensitive(builder->current, key);
+    const char *text = cJSON_GetStringValue(current);
+    if (text == NULL) {
+        return false;
+    }
+    value->value = (desk_ble_bytes_t){ (const uint8_t *)text, strlen(text) };
+    value->present = true;
+    if (builder->full) {
+        return true;
+    }
+    const char *previous = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(builder->previous, key));
+    return previous == NULL || strcmp(previous, text) != 0;
+}
+
+static bool packed_write_i32(packed_i32_writer_t *writer, int32_t value)
+{
+    uint32_t remaining = (uint32_t)value;
+    do {
+        if (writer->size >= writer->capacity) {
+            return false;
+        }
+        uint8_t byte = (uint8_t)(remaining & 0x7fU);
+        remaining >>= 7U;
+        writer->bytes[writer->size++] = (uint8_t)(byte | (remaining != 0U ? 0x80U : 0U));
+    } while (remaining != 0U);
+    return true;
+}
+
+static uint32_t desk_motion_wire_value(const char *text)
+{
+    if (strcmp(text, "up") == 0) return 2U;
+    if (strcmp(text, "down") == 0) return 3U;
+    if (strcmp(text, "moving") == 0) return 4U;
+    if (strcmp(text, "emergency_stop") == 0) return 5U;
+    return 1U;
+}
+
+static uint32_t keyboard_motion_wire_value(const char *text)
+{
+    if (strcmp(text, "stop") == 0) return 2U;
+    if (strcmp(text, "forward") == 0) return 3U;
+    if (strcmp(text, "reverse") == 0) return 4U;
+    if (strcmp(text, "zero") == 0) return 5U;
+    if (strcmp(text, "emergency_stop") == 0) return 6U;
+    return 1U;
+}
+
+static void fill_native_desk(state_native_builder_t *builder)
+{
+    desk_ble_message_t *message = builder->message;
+    int32_t value_i32;
+    uint32_t value_u32;
+    bool value_bool;
+    desk_ble_optional_text_t text;
+    if (state_diff_i32(builder, "desk_height_mm", &value_i32)) {
+        message->desk.position_mm = (desk_ble_optional_i32_t){ value_i32, true };
+        builder->changed = true;
+    }
+    if (state_diff_i32(builder, "desk_target_height_mm", &value_i32)) {
+        message->desk.target_mm = (desk_ble_optional_i32_t){ value_i32, true };
+        builder->changed = true;
+    }
+    if (state_diff_text(builder, "desk_motion", &text)) {
+        message->desk.motion = (desk_ble_optional_u32_t){ desk_motion_wire_value((const char *)text.value.data), true };
+        builder->changed = true;
+    }
+    if (state_diff_bool(builder, "desk_moving", &value_bool)) {
+        message->desk.moving = (desk_ble_optional_bool_t){ value_bool, true };
+        builder->changed = true;
+    }
+    if (state_diff_u32(builder, "desk_error_code", &value_u32)) {
+        message->desk.error_code = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    if (state_diff_u32(builder, "desk_speed_limit", &value_u32)) {
+        message->desk.speed_limit = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    if (state_diff_u32(builder, "desk_run_speed", &value_u32)) {
+        message->desk.run_speed = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    if (state_diff_text(builder, "desk_error", &text)) {
+        message->desk.error_text = text;
+        builder->changed = true;
+    }
+}
+
+static void fill_native_keyboard(state_native_builder_t *builder)
+{
+    desk_ble_message_t *message = builder->message;
+    int32_t value_i32;
+    uint32_t value_u32;
+    bool value_bool;
+    desk_ble_optional_text_t text;
+    if (state_diff_i32(builder, "keyboard_position_mm", &value_i32)) {
+        message->keyboard.position_mm = (desk_ble_optional_i32_t){ value_i32, true };
+        builder->changed = true;
+    }
+    if (state_diff_text(builder, "keyboard_motion", &text)) {
+        message->keyboard.motion =
+            (desk_ble_optional_u32_t){ keyboard_motion_wire_value((const char *)text.value.data), true };
+        builder->changed = true;
+    }
+    if (state_diff_bool(builder, "keyboard_moving", &value_bool)) {
+        message->keyboard.moving = (desk_ble_optional_bool_t){ value_bool, true };
+        builder->changed = true;
+    }
+    if (state_diff_bool(builder, "keyboard_follow_origin_confirmed", &value_bool)) {
+        message->keyboard.follow_origin_confirmed = (desk_ble_optional_bool_t){ value_bool, true };
+        builder->changed = true;
+    }
+    if (state_diff_u32(builder, "keyboard_follow_safe_distance_mm", &value_u32)) {
+        message->keyboard.follow_safe_distance_mm = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    if (state_diff_u32(builder, DESK_BLE_FIELD_KEYBOARD_SPEED_RPM, &value_u32)) {
+        message->keyboard.target_speed_rpm = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    if (state_diff_text(builder, "keyboard_motor_model", &text)) {
+        message->keyboard.motor_model = text;
+        builder->changed = true;
+    }
+    if (state_diff_text(builder, "keyboard_follow_status", &text)) {
+        message->keyboard.follow_status = text;
+        builder->changed = true;
+    }
+    if (state_diff_text(builder, "keyboard_move_error", &text)) {
+        message->keyboard.move_error = text;
+        builder->changed = true;
+    }
+}
+
+static void fill_native_stepper(state_native_builder_t *builder)
+{
+    desk_ble_message_t *message = builder->message;
+    uint32_t value_u32;
+    desk_ble_optional_text_t text;
+    if (state_diff_u32(builder, DESK_BLE_FIELD_KEYBOARD_SPEED_RPM, &value_u32)) {
+        message->stepper.speed_rpm = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    if (state_diff_u32(builder, "keyboard_stepper_acceleration_ms_per_rpm", &value_u32)) {
+        message->stepper.acceleration_ms_per_rpm = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    if (state_diff_text(builder, "keyboard_stepper_fault", &text)) {
+        const bool fault = strcmp((const char *)text.value.data, "fault") == 0;
+        message->stepper.fault = (desk_ble_optional_bool_t){ fault, true };
+        message->stepper.fault_text = text;
+        builder->changed = true;
+    }
+    if (state_diff_u32(builder, "keyboard_motor_error_code", &value_u32)) {
+        message->stepper.error_code = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+}
+
+static void fill_native_gear(state_native_builder_t *builder)
+{
+    desk_ble_message_t *message = builder->message;
+    bool value_bool;
+    uint32_t value_u32;
+    if (state_diff_bool(builder, "gear_sequence_active", &value_bool)) {
+        message->gear.sequence_active = (desk_ble_optional_bool_t){ value_bool, true };
+        builder->changed = true;
+    }
+    if (state_diff_u32(builder, "gear_sequence_phase", &value_u32)) {
+        message->gear.sequence_phase = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    int32_t values[3] = { 0 };
+    bool array_changed = builder->full;
+    for (size_t index = 0U; index < 3U; ++index) {
+        char field[40];
+        (void)snprintf(field, sizeof(field), "desk_gear_%u_height_mm", (unsigned)(index + 1U));
+        const bool changed = state_diff_i32(builder, field, &values[index]);
+        array_changed = array_changed || changed;
+    }
+    if (array_changed) {
+        packed_i32_writer_t writer = { builder->gear_heights, sizeof(builder->gear_heights), 0U };
+        for (size_t index = 0U; index < 3U; ++index) {
+            (void)packed_write_i32(&writer, values[index]);
+        }
+        message->gear.gear_heights_mm = (desk_ble_bytes_t){ builder->gear_heights, writer.size };
+        builder->changed = true;
+    }
+    array_changed = builder->full;
+    for (size_t index = 0U; index < 3U; ++index) {
+        char field[48];
+        (void)snprintf(field, sizeof(field), "keyboard_gear_%u_position_mm", (unsigned)(index + 1U));
+        const bool changed = state_diff_i32(builder, field, &values[index]);
+        array_changed = array_changed || changed;
+    }
+    if (array_changed) {
+        packed_i32_writer_t writer = { builder->keyboard_positions, sizeof(builder->keyboard_positions), 0U };
+        for (size_t index = 0U; index < 3U; ++index) {
+            (void)packed_write_i32(&writer, values[index]);
+        }
+        message->gear.keyboard_positions_mm = (desk_ble_bytes_t){ builder->keyboard_positions, writer.size };
+        builder->changed = true;
+    }
+}
+
+static void fill_native_gear_action(state_native_builder_t *builder)
+{
+    desk_ble_message_t *message = builder->message;
+    const cJSON *action = cJSON_GetObjectItemCaseSensitive(builder->current, "gear_action");
+    const cJSON *previous = builder->previous != NULL
+                              ? cJSON_GetObjectItemCaseSensitive(builder->previous, "gear_action")
+                              : NULL;
+    state_native_builder_t nested = *builder;
+    nested.current = action;
+    nested.previous = previous;
+    int32_t value_i32;
+    uint32_t value_u32;
+    double value_double;
+    desk_ble_optional_text_t text;
+    if (action == NULL) {
+        return;
+    }
+    if (state_diff_u32(&nested, "protocol", &value_u32)) {
+        message->gear_action.protocol = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    if (state_diff_i32(&nested, "target_height_mm", &value_i32)) {
+        message->gear_action.target_height_mm = (desk_ble_optional_i32_t){ value_i32, true };
+        builder->changed = true;
+    }
+    if (state_diff_u32(&nested, "gear", &value_u32)) {
+        message->gear_action.gear = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
+    if (state_diff_double(&nested, "target_keyboard_mm", &value_double)) {
+        message->gear_action.target_keyboard_mm = (desk_ble_optional_double_t){ value_double, true };
+        builder->changed = true;
+    }
+    if (state_diff_text(&nested, "request_id", &text)) {
+        message->gear_action.request_id = text;
+        builder->changed = true;
+    }
+    if (state_diff_text(&nested, "status", &text)) {
+        message->gear_action.status = text;
+        builder->changed = true;
+    }
+    if (state_diff_text(&nested, "error", &text)) {
+        message->gear_action.error = text;
+        builder->changed = true;
+    }
+    if (state_diff_text(&nested, "initial_error", &text)) {
+        message->gear_action.initial_error = text;
+        builder->changed = true;
+    }
+}
+
+static bool fill_native_state(state_native_builder_t *builder)
+{
+    builder->message->has_native_state = true;
+    fill_native_desk(builder);
+    fill_native_keyboard(builder);
+    fill_native_stepper(builder);
+    fill_native_gear(builder);
+    fill_native_gear_action(builder);
+    return true;
+}
+
+/* 组装当前状态，按 3 秒全量和 200 ms 变化增量策略发送。 */
+static void send_state(bool force_full)
+{
+    if (!od2_ble_can_queue_state()) {
+        return;
+    }
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    const bool full = force_full || s_last_state_json == NULL ||
+                      now_ms - s_last_full_state_ms >= BLE_FULL_STATE_PERIOD_MS;
+    if (!full && now_ms - s_last_delta_eval_ms < BLE_STATE_DELTA_DEBOUNCE_MS) {
         return;
     }
     od2_desk_snapshot_t desk = { 0 };
@@ -576,6 +1013,14 @@ static void send_state(void)
     (void)cJSON_AddNumberToObject(root, "keyboard_position_mm", keyboard_position_mm);
     (void)cJSON_AddBoolToObject(root, "keyboard_moving", keyboard.moving);
     (void)cJSON_AddStringToObject(root, "keyboard_motion", keyboard_motion_text(&keyboard));
+    (void)cJSON_AddStringToObject(root, "keyboard_motion_phase", keyboard_motion_phase_text(keyboard.motion_phase));
+    (void)cJSON_AddBoolToObject(root, "keyboard_origin_valid", keyboard.origin_valid);
+    (void)cJSON_AddBoolToObject(root, "keyboard_position_valid", keyboard.position_valid);
+    (void)cJSON_AddStringToObject(root, "keyboard_health", keyboard_health_text(keyboard.health));
+    (void)cJSON_AddBoolToObject(root, "command_active", control.command_active);
+    (void)cJSON_AddNumberToObject(root, "active_command_type", control.active_command_type);
+    (void)cJSON_AddStringToObject(root, "active_command_id", control.active_command_id);
+    (void)cJSON_AddStringToObject(root, "last_command_outcome", command_outcome_text(control.last_command_outcome));
     // 合并 origin/main：速度环/电流环状态字段与手控器童锁字段同时上报。
     (void)cJSON_AddBoolToObject(root, "keyboard_speed_loop_active", keyboard.speed_loop_active);
     (void)cJSON_AddBoolToObject(root, "keyboard_current_loop_active", keyboard.current_loop_active);
@@ -590,7 +1035,9 @@ static void send_state(void)
     if (control.desk_run_speed_valid) {
         (void)cJSON_AddNumberToObject(root, "desk_run_speed", control.desk_run_speed);
     }
-    (void)cJSON_AddStringToObject(root, "keyboard_move_error", keyboard.fault ? "keyboard fault" : "none");
+    (void)cJSON_AddStringToObject(
+        root, "keyboard_move_error",
+        keyboard.homing_failed ? "HOMING_FAILED" : (keyboard.fault ? "keyboard fault" : "none"));
     (void)cJSON_AddStringToObject(root, "keyboard_stepper_fault", keyboard.fault ? "fault" : "none");
     (void)cJSON_AddBoolToObject(root, "keyboard_fault_latched", keyboard.fault_latched);
     (void)cJSON_AddBoolToObject(root, "keyboard_control_mode_failed", keyboard.mode_failed);
@@ -661,30 +1108,56 @@ static void send_state(void)
             (void)cJSON_AddStringToObject(gear_action, "request_id", control.gear_action.request_id);
         }
     }
-    desk_ble_legacy_output_t legacy = {
-        .bytes = s_legacy_buffer,
-        .capacity = sizeof(s_legacy_buffer),
-    };
-    const bool encoded = desk_ble_legacy_encode(root, &legacy);
-    cJSON_Delete(root);
-    if (!encoded) {
-        ESP_LOGE(TAG, "State LegacyObject encoding failed");
-        return;
-    }
     desk_ble_message_t message = {
         .kind = DESK_BLE_MESSAGE_STATE,
         .message_id = next_message_id(),
         .sent_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
         .device_id = { (const uint8_t *)s_device_id, strlen(s_device_id) },
         .boot_id = { (const uint8_t *)s_boot_id, strlen(s_boot_id) },
-        .state_seq = ++s_state_sequence,
         .sampled_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
         .online = true,
-        .legacy_object = { s_legacy_buffer, legacy.size },
+        .is_delta = !full,
     };
+    state_native_builder_t builder = {
+        .current = root,
+        .previous = s_last_state_json,
+        .message = &message,
+        .full = full,
+    };
+    (void)fill_native_state(&builder);
+    if (!full && !builder.changed) {
+        s_last_delta_eval_ms = now_ms;
+        cJSON_Delete(root);
+        return;
+    }
+    desk_ble_legacy_output_t legacy = { .bytes = s_legacy_buffer, .capacity = sizeof(s_legacy_buffer) };
+    if (full && !desk_ble_legacy_encode(root, &legacy)) {
+        ESP_LOGE(TAG, "State LegacyObject encoding failed");
+        cJSON_Delete(root);
+        return;
+    }
+    message.state_seq = ++s_state_sequence;
+    if (full) {
+        message.legacy_object = (desk_ble_bytes_t){ s_legacy_buffer, legacy.size };
+    } else {
+        message.base_state_seq = s_last_full_state_seq;
+    }
     if (send_message(&message) == ESP_OK) {
+        cJSON *snapshot = cJSON_Duplicate(root, 1);
+        if (snapshot != NULL) {
+            cJSON_Delete(s_last_state_json);
+            s_last_state_json = snapshot;
+        }
+        s_last_delta_eval_ms = now_ms;
+        if (full) {
+            s_last_full_state_ms = now_ms;
+            s_last_full_state_seq = message.state_seq;
+        }
+        ESP_LOGI(TAG, "BLE state report mode=%s seq=%llu base=%llu", full ? "full" : "delta",
+                 (unsigned long long)message.state_seq, (unsigned long long)message.base_state_seq);
         od2_ble_ota_confirm_running();
     }
+    cJSON_Delete(root);
 }
 
 /* 发布一条直接命令并保存回执关联。 */
@@ -829,7 +1302,7 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
     esp_err_t result = ESP_ERR_NOT_SUPPORTED;
     if (cJSON_IsString(keyboard_motion) && strcmp(keyboard_motion->valuestring, "query") == 0) {
         send_command_response(request_id, 1U, "");
-        send_state();
+        send_state(false);
         cJSON_Delete(root);
         return true;
     }
@@ -858,7 +1331,7 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
             .request_id = request_id,
             .action_id = action_id[0] != '\0' ? action_id : NULL,
             .float_value = (float)keyboard_pos->valuedouble,
-            .bool_value = true,
+            .bool_value = false,
         };
         result = submit_direct_command(&command);
     } else if (cJSON_IsNumber(keyboard_speed)) {
@@ -1017,7 +1490,7 @@ static void state_changed_callback(const sys_notify_event_t *event, void *contex
 {
     (void)event;
     (void)context;
-    send_state();
+    send_state(false);
 }
 
 /* 命令结果事件把控制层结果转换成 BLE 回执。 */
@@ -1035,8 +1508,14 @@ static void result_callback(const sys_notify_event_t *event, void *context)
     if (result->error == ESP_OK && peek_request(result->request_id, request_id)) {
         send_command_response(request_id, 1U, "");
     } else if (take_request(result->request_id, request_id)) {
+        const char *error_code = result->error == ESP_OK ? "" : esp_err_to_name(result->error);
+        if (result->error != ESP_OK && result->os_error == OD2_ERROR_HOMING_IN_PROGRESS) {
+            error_code = "HOMING_IN_PROGRESS";
+        } else if (result->error != ESP_OK && result->os_error == OD2_ERROR_COMMAND_ID_CONFLICT) {
+            error_code = "COMMAND_ID_CONFLICT";
+        }
         send_command_response(request_id, result->error == ESP_OK ? 1U : 3U,
-                              result->error == ESP_OK ? "" : esp_err_to_name(result->error));
+                              error_code);
     }
 }
 
@@ -1052,7 +1531,7 @@ static void operation_outcome_callback(const sys_notify_event_t *event, void *co
         return;
     }
     char request_id[65] = { 0 };
-    if (!take_request(outcome->request_id, request_id) || outcome->error == ESP_OK) {
+    if (!take_request(outcome->request_id, request_id) || outcome->outcome == OD2_COMMAND_OUTCOME_NONE) {
         return;
     }
     char related_id[65] = { 0 };
@@ -1068,12 +1547,19 @@ static void operation_outcome_callback(const sys_notify_event_t *event, void *co
         (void)snprintf(related_id, sizeof(related_id), "%s", request_id);
     }
     char detail[96];
-    (void)snprintf(detail, sizeof(detail), "command=%u;os_error=0x%08lx;esp_err=%s",
-                   (unsigned)outcome->command_type, (unsigned long)outcome->os_error,
+    (void)snprintf(detail, sizeof(detail), "command=%u;outcome=%u;os_error=0x%08lx;esp_err=%s",
+                   (unsigned)outcome->command_type, (unsigned)outcome->outcome, (unsigned long)outcome->os_error,
                    esp_err_to_name(outcome->error));
-    const char *event_code = outcome->os_error == OD2_ERROR_SUPERSEDED
-                                 ? "OD2_OPERATION_SUPERSEDED"
-                                 : "OD2_OPERATION_FAILED";
+    const char *event_code = "OD2_OPERATION_FAULTED";
+    if (outcome->outcome == OD2_COMMAND_OUTCOME_COMPLETED) {
+        event_code = "OD2_OPERATION_COMPLETED";
+    } else if (outcome->outcome == OD2_COMMAND_OUTCOME_CANCELED_BY_STOP) {
+        event_code = "OD2_OPERATION_CANCELED_BY_STOP";
+    } else if (outcome->outcome == OD2_COMMAND_OUTCOME_SUPERSEDED) {
+        event_code = "OD2_OPERATION_SUPERSEDED";
+    } else if (outcome->outcome == OD2_COMMAND_OUTCOME_REJECTED) {
+        event_code = "OD2_OPERATION_REJECTED";
+    }
     const desk_ble_message_t message = {
         .kind = DESK_BLE_MESSAGE_EVENT,
         .message_id = next_message_id(),
@@ -1084,6 +1570,8 @@ static void operation_outcome_callback(const sys_notify_event_t *event, void *co
     };
     (void)send_message(&message);
     ESP_LOGW(TAG, "Operation outcome event code=%s request_id=%s", event_code, related_id);
+    /* 终态事件后立即补发状态，adapter 无需等待 500 ms 周期上报。 */
+    send_state(false);
 }
 
 /* 组件故障通过 DeviceEvent 上报 OS。 */
@@ -1142,7 +1630,7 @@ static void process_frame(const direct_frame_item_t *item)
             memcpy(request_id, message.request_id.data, size);
         }
         send_command_response(request_id, 1U, "");
-        send_state();
+        send_state(true);
     } else if (message.kind == DESK_BLE_MESSAGE_COMMAND) {
         (void)dispatch_legacy(&message);
     } else if (message.kind >= DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN &&
@@ -1174,7 +1662,6 @@ static void process_frame(const direct_frame_item_t *item)
 static void protocol_task(void *context)
 {
     (void)context;
-    uint32_t last_state_ms = 0U;
     uint32_t resource_logged_ms = 0U;
     while (s_started) {
         if (xQueueReceive(s_rx_queue, &s_task_frame, pdMS_TO_TICKS(20U)) == pdPASS) {
@@ -1186,9 +1673,15 @@ static void protocol_task(void *context)
         /* MTU 重试复用既有协议循环与 Host 事件，不增加任务栈。 */
         od2_ble_mtu_poll(now_ms);
         od2_ble_mesh_tick(now_ms);
-        if (od2_ble_can_notify() && now_ms - last_state_ms >= BLE_STATE_PERIOD_MS) {
-            last_state_ms = now_ms;
-            send_state();
+        bool send_pending = false;
+        if (od2_ble_can_notify()) {
+            portENTER_CRITICAL(&s_meta_lock);
+            send_pending = s_state_send_pending;
+            s_state_send_pending = false;
+            portEXIT_CRITICAL(&s_meta_lock);
+        }
+        if (od2_ble_can_notify()) {
+            send_state(send_pending);
         }
         if (now_ms - resource_logged_ms >= 30000U) {
             resource_logged_ms = now_ms;
@@ -1251,6 +1744,12 @@ esp_err_t od2_ble_protocol_start(void)
     s_unpair_generation = 0U;
     s_advertising_resume_ms = 0U;
     s_advertising_delay_started = false;
+    cJSON_Delete(s_last_state_json);
+    s_last_state_json = NULL;
+    s_last_full_state_seq = 0U;
+    s_last_full_state_ms = 0U;
+    s_last_delta_eval_ms = 0U;
+    s_state_send_pending = false;
     s_rx_queue = xQueueCreateStatic(BLE_RX_QUEUE_LENGTH, sizeof(direct_frame_item_t), s_rx_queue_storage,
                                     &s_rx_queue_control);
     if (s_rx_queue == NULL) {
@@ -1368,8 +1867,14 @@ void od2_ble_protocol_stop(void)
         return;
     }
     s_started = false;
+    s_state_send_pending = false;
     vTaskDelete(s_task);
     s_task = NULL;
+    cJSON_Delete(s_last_state_json);
+    s_last_state_json = NULL;
+    s_last_full_state_seq = 0U;
+    s_last_full_state_ms = 0U;
+    s_last_delta_eval_ms = 0U;
     release_notify_resources();
     vQueueDelete(s_rx_queue);
     s_rx_queue = NULL;

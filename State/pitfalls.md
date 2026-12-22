@@ -1,3 +1,21 @@
+## 命令与动作终态等待周期状态导致收敛延迟（2026-12-21，已修改待验证）
+
+- 现象：命令受理结果跨过控制任务后处理、状态刷新和 NVS 持久化才发送；动作完成虽有即时终态事件，但 BLE 只等 500 ms 周期状态回显，adapter 只能下一帧确认。
+- 原因（直接代码证据）：`execute_command()` 在 `publish_result()` 前执行接管、旧操作收尾、快照刷新和持久化；`operation_outcome_callback()` 发送事件后未发送状态；电流环模式确认窗口为 350 ms。
+- 解决：控制层在准入和异步提交后立即回执，后处理移到回执后；BLE 终态回调立即补发全量状态；电流环确认缩短为 200 ms。
+- 证据：`od2_control.c::execute_command()`、`od2_ble_protocol.c::operation_outcome_callback()`、`drv_m0603b223_motor.c` 中 `CURRENT_MODE_CONFIRM_TIMEOUT_MS`。
+- 状态：源码和文档已修改，`git diff --check` 通过；未编译、烧录或实机验证。
+- 遗留风险：控制回执和硬件任务可能并行启动，不提供“OS 收到 ACK 后电机才允许启动”的分布式顺序保证；200 ms 模式确认需要实机覆盖蓝牙、总线及反馈抖动。
+
+## OS 行程控制到 0 mm 误进入 GPIO41 限位确认（2026-12-21，已修改待验证）
+
+- 现象：OS 通过 `desk.keyboard/position_mm=0` 下发普通行程目标时，小桌板到达 0 mm 附近可能进入 `MOTOR_HOMING_LIMIT_SETTLING` 并要求 GPIO41 确认，表现接近回零校准。
+- 原因（直接代码证据）：`applications/od2_keyboard/src/od2_keyboard.c` 的 `od2_keyboard_set_target_mm()` 经驱动注册表进入 `main/od2_m0603_driver_adapter.c`、`od2_m0603_link_set_target_mm()` 和 `drv_m0603b223_motor_set_target()`；旧实现使用 `.seek_retract_limit = target_um == 0`，使所有 0 mm 普通目标与专用寻限位请求混用同一完成条件。
+- 解决：`drv_m0603b223_motor_set_target()` 固定 `.seek_retract_limit = false`，普通 0 mm 目标按原有 ±1 mm 容差和 200 ms 停稳完成；上电自动回零、显式 HOME、失败恢复和随动直接调用 `drv_m0603b223_motor_set_motion()` 时显式传入的专用值均不改动。
+- 证据：`desired_speed()`、`target_within_tolerance()`、`drv_m0603b223_motor_start_homing()` 与 `od2_m0603_link.c::execute_command()` 的调用分支；普通位置目标只经 `drv_m0603b223_motor_set_target()`，随动经 `prv_execute_motion()` 透传 `seek_retract_limit`。
+- 状态：源码与文档已修改，`git diff --check` 通过；未编译、未烧录、未实机验证。
+- 遗留风险：若实机在普通 0 mm 定位中存在越过零点、容差停稳后位置为负或上层 1 s 无运动超时，需结合日志确认现有下限/完成判据是否还需单独调整；本次未改这些策略。
+
 ## 小桌板母线防撞触发偏晚（2026-12-21，已按方案 A 修改待验证）
 
 - 现象：`log_20261221181432.log` 与配套 CSV 中，母线电流越过阈值到红线/停车有约 47～114 ms 延迟，每次日志 `bus_raw` 均为第 3 个连续超阈值新鲜母线样本。
@@ -40,6 +58,24 @@
 - 状态：未修改代码；待确认是否需要在回零停稳/切环期间不计入 1 s 无运动超时，并核对 adapter/BLE 侧 `keyboard 0` 终态是否被误报为位置未达。
 - 遗留风险：机械回零正常，但控制层终态可能对外失败，影响档位回零阶段或客户端重试逻辑。
 
+## CMake MATCHALL 含分号导致 Mesh 地址补丁校验误判（2026-12-21，已修改待构建验证）
+
+- 现象：Ninja 报 `rebuilding 'build.ninja': subcommand failed`，构建目录中的 `adapter.c` 仍是旧版本；CMake 尚未生成新配置就退出。
+- 原因（直接代码证据）：`od2_mesh_mtu_fix.cmake` 将带末尾 `;` 的 `adv_params.own_addr_type = BLE_OWN_ADDR_PUBLIC;` 作为 `string(REGEX MATCHALL)` 的结果保存；CMake 把匹配文本末尾分号当列表分隔符，使一个匹配变成两个列表项，`list(LENGTH)` 得到 `2` 并触发 `FATAL_ERROR`。
+- 解决：改为对完整原始赋值块执行 `string(FIND)` 存在性检查，再用 `string(REPLACE)` 精确替换，不再把含分号的匹配结果当列表计数。
+- 证据：隔离 CMake 4.0.3 复现原逻辑得到错误的 `ext_own_count=2`；修复后核验 `ext_own_offset=47387`、`ble_ext_offset=55976`、`remaining_ext_offset=-1`、`random_assignments=2`，三个原有匹配块均唯一命中且两处随机地址替换生效。
+- 状态：CMake 补丁已修改并通过隔离表达式验证，尚未由用户重新执行项目配置、编译和实机验证。
+- 遗留风险：后续若升级 ESP-IDF，仍需重新核验精确文本匹配；本次修复只解除配置阶段的错误，固件 C 编译和运行结果以用户重新构建为准。
+
+## 直连与 Mesh 共用公共广播地址造成入口身份冲突风险（2026-12-21，已修改待验证）
+
+- 现象：直连和 Mesh 使用不同广播名称时，两条广播仍可能携带同一个公共蓝牙地址；Windows 按地址建立连接后可能选中 Mesh PB-GATT/Proxy 服务入口，直连操作随后出现身份读取失败或回连对象混淆。
+- 原因（直接代码证据）：`start_advertising()` 原先通过 `ble_hs_id_infer_auto()` 推断地址，空随机身份时得到公共地址；ESP-IDF 6.0.1 的 Mesh `adapter.c` 在 `bt_le_ext_adv_start()` 中固定设置 `BLE_OWN_ADDR_PUBLIC`，`bt_mesh_ble_ext_adv_start()` 零初始化也落到公共地址。
+- 解决：直连广播显式固定 `BLE_OWN_ADDR_PUBLIC`；Mesh 启动前从 NVS `od2_ble/mesh_addr` 读取工厂随机静态地址并通过 `ble_hs_id_set_rnd()` 设置随机身份；构建补丁把 Mesh 两个扩展广播入口统一改为 `BLE_OWN_ADDR_RANDOM`。地址缺失或非法时仅关闭 Mesh。
+- 证据：`applications/od2_ble/src/od2_ble.c` 的 `start_advertising()`、`prv_start_mesh()`，`applications/od2_ble/src/od2_ble_mesh_address.c` 的地址校验与 NVS 读写，`cmake/od2_mesh_mtu_fix.cmake` 对 `adapter.c` 地址类型的替换及 `docs/Mesh静态随机地址分配表.xlsx` 工厂台账约定。
+- 状态：源码与文档已修改；Excel 已重开核对并通过重复值提示测试；固件尚未编译、烧录或实机验证。
+- 遗留风险：随机静态地址本身不会自动保证全局唯一，必须由工厂分配台账去重；升级设备若 NVS 未写入地址，Mesh 不会启动但直连仍可用；需实机验证直连并行连接、PB-GATT 配网、Proxy 连接和掉电重启地址不变。
+
 ## 档位成功后取消被拒绝导致客户端保留停止目标（2026-12-17，已修改待验证）
 
 - 现象：档位动作已成功并回到空闲后，adapter 对同一 `action_id` 的延迟取消持续收到 `ESP_ERR_INVALID_STATE`；客户端随后把桌面和小桌板锁存在停止未确认状态。
@@ -48,11 +84,18 @@
 - 证据：设备日志中 `Gear completed` 后出现相同 `action_id` 的 `Gear cancel ignored`；当前控制层无活动档位且 `gear_action.status=succeeded`。
 - 状态：源码已修改，待编译、烧录和客户端恢复流程验证。
 - 遗留风险：该处理只覆盖固件当前保留的最近一个终态档位；若已被更晚档位覆盖，旧标识取消仍会被拒绝。客户端跨断线或换 boot 的旧资源锁清理仍需独立保证。
+## 回零中 STOP 被升级为回零失败并锁死适配器动作（2026-12-18，已修改待验证）
 
+- 现象：位置 0 被固件转换为物理回零，用户取消后出现 `OD2_OPERATION_SUPERSEDED`、小桌板位置 `-1`、故障锁存，适配器随后长期等待有效位置无法释放运动资源。
+- 原因：`od2_keyboard_handle()` 将位置 0 转成 HOME；回零活跃时 `drv_m0603b223_motor_stop()` 调用 `fail_homing("cancelled by stop")`，清原点并锁存故障。控制层又在命令受理前结束旧操作，正常取消借用 `ESP_ERR_INVALID_STATE`。
+- 解决：设备在 `HOMING` 期间拒绝所有控制命令并返回 `HOMING_IN_PROGRESS`；位置 0 走普通定位；回零失败以 `HOMING_FAILED` 同步；仅在命令成功后 supersede 旧操作；补齐 STOP、相同目标、相同档位和相同配置值的幂等路径。
+- 证据：`od2_keyboard_is_homing()`、`od2_keyboard_handle()`、`execute_command()`、BLE `result_callback()`；事故动作 `41884746-9fc4-4973-8c69-0cf77f74c5a4` 的时序与修复前代码逐项一致。
+- 当前状态：源码和文档已修改；ESP-IDF 6.0.1 完整构建通过，尚未烧录或实机验证。
+- 遗留风险：适配器仍需完成去策略与完整状态同步；设备侧所有自动流程命令的幂等需在后续回归中覆盖。
 
 ## 手动推拉到 GPIO41 限位后位置未立即清零（2026-12-18，已修改待用户编译验证）
 
-- 现象：手动推拉小桌板（电流环助力）到达内限位、触发 GPIO41 后，逻辑位置仍保留原值或未重新锚定原点，位置显示不是 0 mm；自动 0 mm 内收也需等待停稳样本确认后才清零。
+- 现象：手动推拉小桌板（电流环助力）到达内限位、触发 GPIO41 后，逻辑位置仍保留原值或未重新锚定原点，位置显示不是 0 mm；当时自动 0 mm 内收也需等待停稳样本确认后才清零。
 - 原因（直接代码证据）：`drivers/od2_m0603/drv_m0603b223_motor.c` 的 `process_current_assist()` 在 `limit_stable_active` 分支只清零助力电流，不更新 `origin_ticks` 和 `position_um`；正常内收依赖 `begin_limit_settle()` 后累计 5 个停稳样本再经 `confirm_origin()` 才把位置置 0，去抖确认触发时刻没有立即清零逻辑。
 - 解决：新增 `prv_zero_position_at_limit()`，使用 `prv_limit_confirmed()` 的去抖结果，在原点已建立且位置反馈新鲜时立即执行 `origin_ticks = raw_ticks`、`position_um = 0`；以 `limit_zero_latched` 做触发边沿锁存，限位释放后重新武装；在 `drv_m0603b223_motor_poll()` 的 `sample_limit()` 后调用。原点未建立时仍由 `confirm_origin()` 在停稳确认后建立零点。
 - 证据：`drv_m0603b223_motor.c` 的 `sample_limit()`、`prv_limit_confirmed()`、`process_current_assist()`、`confirm_origin()` 及 `drv_m0603b223_motor_poll()` 调用顺序。
@@ -952,3 +995,19 @@
 - 证据：日志 `log_20261218193453.log` 19:35:13 / 19:35:46 / 19:35:50 / 19:37:42 等 11 次进度遇阻的 `position_mm/velocity_rpm/bus_raw/iq_raw`；代码 `od2_m0603_link.c` 的 `update_speed_loop_progress_stall()`、`prv_record_motion_failure()`，`od2_control.c` 的 `tick_gear()`、`service_keyboard_operation()`，`drv_m0603b223_motor.c` 的 `desired_speed()`；当前分支无 Iq 触阻判定。
 - 状态：✅ 2026-12-21 COM5 实机自测通过：`keyboard 80/102/185/225` 与 D2 `KEYBOARD_POSITION 185.5` 均以 `Position creep state changed: active=1 speed_raw=-60` 进入 ±1 mm 并 `Target settled`（79.710/101.639/184.644/224.225/185.058 mm），无进度停滞和外端故障；1 rpm 低速合成触发时日志为 `Motion failed cycle=0 reason=2`、`Progress stall classified as blocked: cycle=0 outward=1 near_target=1`、`Keyboard operation ended by motion failure: reason=2 outer=0`，状态 `outer_limit=0`、`fault=0x00`，未锁存外端；外伸母线遇阻（阈值 150）仍按结构极限锁存并上报 `0x1003`，回零后锁存清零。
 - 遗留风险：最低爬行速度 60 raw 为初步取值，本次未做真实机械阻挡测试，档位受阻 `Gear keyboard motion failure` 分支未单独验证；测试中还发现压力膜 B 路在 114～117 mm 触发 `mask=2` 保护会中断长行程动作（见顶部 2026-12-21 记录）；随动减速路径未应用该最低爬行速度，仍保持原比例减速。
+
+## BLE 命令回执可能因单次通知丢失（2026-12-21，已修改待验证）
+
+- 现象：adapter 等待命令回执时，单次 BLE 通知丢失会导致上层只能等待 OS 超时或取消。
+- 处理：回执首帧保留原消息序号，50 ms 未收到精确 ACK 时重发，最多 3 次；ACK 同时匹配 `request_id` 和 `message_id`，防止旧回执误确认。
+- 当前状态：源码已修改，`git diff --check` 通过，未编译或烧录；实际重发周期受协议任务 20 ms 接收等待影响，名义 50 ms、抖动不超过一个任务循环。
+- 遗留风险：待确认表满时替换最早到期项，极端并发下最旧回执可能提前停止重发；需结合 8 路 pending 上限与实机并发验证。
+
+## 高频全量状态占满 BLE 发送缓冲（2026-12-22，已修复）
+
+- 现象：固件高频发送约 2.2 KB 全量状态时，无 DLE 的短连接持续拥堵，adapter 重组超时。
+- 原因：每帧全量占 5 个 BLE 分片，周期性重复发送未变化字段占满 NimBLE 通知缓冲。
+- 处理：全量改为 3 s；变化字段 200 ms 去重后发增量；全量分片之间 100 ms；发送锁覆盖整条消息保证全量优先。
+- 证据：真机日志稳定期全量间隔约 3000 ms、变化期增量约 210 ms、分片间隔约 101 ms；全量序列与增量 base 连续，无发送失败。
+- 状态：已通过全功能烟测。
+- 遗留风险：空闲时没有变化增量，adapter 2 s 新鲜度诊断会提示延迟，但全量仍按约定 3 s 到达且 state_ready=true。
