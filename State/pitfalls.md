@@ -1,3 +1,12 @@
+## Adapter 当前档位缺失且 active 观察值不变化（2026-12-22，已修复并实机验证）
+
+- 现象：Adapter `desk.height/current_gear` 不更新；上层观察 `desk.gear/active` 长期为 false。
+- 原因（直接代码证据）：固件根状态只包含 `gear_sequence_active`、`gear_action.gear` 等字段，`fill_native_desk()` 也没有设置 `desk.current_gear`；此前实机日志已经存在 `gear_sequence_active=true→false`，Adapter 映射代码及单元测试也包含 `gear_sequence_active→desk.gear/active`。
+- 解决：`od2_ble_protocol.c` 新增根字段 `keyboard_gear=control.gear_action.gear`，并在原生档位状态中编码为 `desk.current_gear`；Adapter 新增连续 false→true→false 与 current_gear 0→3 的属性回归，产品映射语义不变。
+- 证据：档位 2 冒烟日志中，动作期间 `keyboard_gear=2`、`gear_sequence_active=true`，完成状态为 `keyboard_gear=2`、`gear_sequence_active=false`；Adapter 属性回归通过；完整冒烟正常项 `adapter.gear_run_state` 的 detail 同时记录 active_seen/current_seen。
+- 当前状态：固件已构建烧录，整机录屏冒烟 33/33 通过；专项短行程通过并恢复测试前档位 1 数据。
+- 遗留风险：上层客户端若在动作完成后才查询 active，应显示 false；需用本次 Adapter 构建确认实际 UI 订阅收到动作期间 true，否则继续排查客户端缓存。
+
 ## 档位升降导致小桌板无差别移动且阶段间等待完整停稳（2026-12-22，已修改待验证）
 
 - 现象：随动关闭时运行档位，小桌板总是先去该档位保存的位置；各阶段等待上一轴完整终态才发出下一轴命令，短途调高也会移动小桌板，且没有末端重叠。
