@@ -24,6 +24,8 @@ esp_err_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, size
 esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length);
 uint16_t od2_ble_negotiated_mtu(void);
 bool od2_ble_can_notify(void);
+/** 周期状态仅在通知缓冲余量充足时入队，避免占满关键回执所需内存。 */
+bool od2_ble_can_queue_state(void);
 /** 临界区保护阶段与代次，协议任务推进通知，Host 执行断线和删除。 */
 typedef enum {
     OD2_BLE_UNPAIR_IDLE,
@@ -59,6 +61,8 @@ const char *od2_ble_device_name(void);
 
 esp_err_t od2_ble_mesh_start(void);
 void od2_ble_mesh_stop(void);
+/** 直连占用唯一 GATT 连接时暂停未配网 PB-ADV，避免与通知并发触发控制器断言。 */
+void od2_ble_mesh_set_direct_connection(bool connected);
 esp_err_t od2_ble_mesh_request_reset(void);
 uint32_t od2_ble_mesh_take_reset_success(void);
 void od2_ble_mesh_tick(uint32_t now_ms);

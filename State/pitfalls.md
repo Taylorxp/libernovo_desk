@@ -1,3 +1,21 @@
+## 命令与动作终态等待周期状态导致收敛延迟（2026-12-21，已修改待验证）
+
+- 现象：命令受理结果跨过控制任务后处理、状态刷新和 NVS 持久化才发送；动作完成虽有即时终态事件，但 BLE 只等 500 ms 周期状态回显，adapter 只能下一帧确认。
+- 原因（直接代码证据）：`execute_command()` 在 `publish_result()` 前执行接管、旧操作收尾、快照刷新和持久化；`operation_outcome_callback()` 发送事件后未发送状态；电流环模式确认窗口为 350 ms。
+- 解决：控制层在准入和异步提交后立即回执，后处理移到回执后；BLE 终态回调立即补发全量状态；电流环确认缩短为 200 ms。
+- 证据：`od2_control.c::execute_command()`、`od2_ble_protocol.c::operation_outcome_callback()`、`drv_m0603b223_motor.c` 中 `CURRENT_MODE_CONFIRM_TIMEOUT_MS`。
+- 状态：源码和文档已修改，`git diff --check` 通过；未编译、烧录或实机验证。
+- 遗留风险：控制回执和硬件任务可能并行启动，不提供“OS 收到 ACK 后电机才允许启动”的分布式顺序保证；200 ms 模式确认需要实机覆盖蓝牙、总线及反馈抖动。
+
+## OS 行程控制到 0 mm 误进入 GPIO41 限位确认（2026-12-21，已修改待验证）
+
+- 现象：OS 通过 `desk.keyboard/position_mm=0` 下发普通行程目标时，小桌板到达 0 mm 附近可能进入 `MOTOR_HOMING_LIMIT_SETTLING` 并要求 GPIO41 确认，表现接近回零校准。
+- 原因（直接代码证据）：`applications/od2_keyboard/src/od2_keyboard.c` 的 `od2_keyboard_set_target_mm()` 经驱动注册表进入 `main/od2_m0603_driver_adapter.c`、`od2_m0603_link_set_target_mm()` 和 `drv_m0603b223_motor_set_target()`；旧实现使用 `.seek_retract_limit = target_um == 0`，使所有 0 mm 普通目标与专用寻限位请求混用同一完成条件。
+- 解决：`drv_m0603b223_motor_set_target()` 固定 `.seek_retract_limit = false`，普通 0 mm 目标按原有 ±1 mm 容差和 200 ms 停稳完成；上电自动回零、显式 HOME、失败恢复和随动直接调用 `drv_m0603b223_motor_set_motion()` 时显式传入的专用值均不改动。
+- 证据：`desired_speed()`、`target_within_tolerance()`、`drv_m0603b223_motor_start_homing()` 与 `od2_m0603_link.c::execute_command()` 的调用分支；普通位置目标只经 `drv_m0603b223_motor_set_target()`，随动经 `prv_execute_motion()` 透传 `seek_retract_limit`。
+- 状态：源码与文档已修改，`git diff --check` 通过；未编译、未烧录、未实机验证。
+- 遗留风险：若实机在普通 0 mm 定位中存在越过零点、容差停稳后位置为负或上层 1 s 无运动超时，需结合日志确认现有下限/完成判据是否还需单独调整；本次未改这些策略。
+
 ## 压力膜 B 路在大行程外伸/回零约 114～117 mm 触发 mask=2 保护（2026-12-21，实机自测发现，待排查）
 
 - 现象：COM5 自测中多次在小桌板外伸约 114～117 mm 时打印 `Pressure protection triggered mask=2 stop_both=0 ascending=0`，小桌板被压力保护停车；D2 `KEYBOARD_POSITION 185.5` 在 114.7 mm 被中断，`desk gear run 2` 在 117.3 mm 被中断；从 185.5 mm 回零途中也触发 mask=2，压力保护取消回零导致 `Homing failed: cancelled by stop; motor disabled pending GPIO41`，随后 `Pressure protection failed: tray stop timeout`，需重启恢复。
@@ -49,7 +67,7 @@
 
 ## 手动推拉到 GPIO41 限位后位置未立即清零（2026-12-18，已修改待用户编译验证）
 
-- 现象：手动推拉小桌板（电流环助力）到达内限位、触发 GPIO41 后，逻辑位置仍保留原值或未重新锚定原点，位置显示不是 0 mm；自动 0 mm 内收也需等待停稳样本确认后才清零。
+- 现象：手动推拉小桌板（电流环助力）到达内限位、触发 GPIO41 后，逻辑位置仍保留原值或未重新锚定原点，位置显示不是 0 mm；当时自动 0 mm 内收也需等待停稳样本确认后才清零。
 - 原因（直接代码证据）：`drivers/od2_m0603/drv_m0603b223_motor.c` 的 `process_current_assist()` 在 `limit_stable_active` 分支只清零助力电流，不更新 `origin_ticks` 和 `position_um`；正常内收依赖 `begin_limit_settle()` 后累计 5 个停稳样本再经 `confirm_origin()` 才把位置置 0，去抖确认触发时刻没有立即清零逻辑。
 - 解决：新增 `prv_zero_position_at_limit()`，使用 `prv_limit_confirmed()` 的去抖结果，在原点已建立且位置反馈新鲜时立即执行 `origin_ticks = raw_ticks`、`position_um = 0`；以 `limit_zero_latched` 做触发边沿锁存，限位释放后重新武装；在 `drv_m0603b223_motor_poll()` 的 `sample_limit()` 后调用。原点未建立时仍由 `confirm_origin()` 在停稳确认后建立零点。
 - 证据：`drv_m0603b223_motor.c` 的 `sample_limit()`、`prv_limit_confirmed()`、`process_current_assist()`、`confirm_origin()` 及 `drv_m0603b223_motor_poll()` 调用顺序。
@@ -949,3 +967,19 @@
 - 证据：日志 `log_20261218193453.log` 19:35:13 / 19:35:46 / 19:35:50 / 19:37:42 等 11 次进度遇阻的 `position_mm/velocity_rpm/bus_raw/iq_raw`；代码 `od2_m0603_link.c` 的 `update_speed_loop_progress_stall()`、`prv_record_motion_failure()`，`od2_control.c` 的 `tick_gear()`、`service_keyboard_operation()`，`drv_m0603b223_motor.c` 的 `desired_speed()`；当前分支无 Iq 触阻判定。
 - 状态：✅ 2026-12-21 COM5 实机自测通过：`keyboard 80/102/185/225` 与 D2 `KEYBOARD_POSITION 185.5` 均以 `Position creep state changed: active=1 speed_raw=-60` 进入 ±1 mm 并 `Target settled`（79.710/101.639/184.644/224.225/185.058 mm），无进度停滞和外端故障；1 rpm 低速合成触发时日志为 `Motion failed cycle=0 reason=2`、`Progress stall classified as blocked: cycle=0 outward=1 near_target=1`、`Keyboard operation ended by motion failure: reason=2 outer=0`，状态 `outer_limit=0`、`fault=0x00`，未锁存外端；外伸母线遇阻（阈值 150）仍按结构极限锁存并上报 `0x1003`，回零后锁存清零。
 - 遗留风险：最低爬行速度 60 raw 为初步取值，本次未做真实机械阻挡测试，档位受阻 `Gear keyboard motion failure` 分支未单独验证；测试中还发现压力膜 B 路在 114～117 mm 触发 `mask=2` 保护会中断长行程动作（见顶部 2026-12-21 记录）；随动减速路径未应用该最低爬行速度，仍保持原比例减速。
+
+## BLE 命令回执可能因单次通知丢失（2026-12-21，已修改待验证）
+
+- 现象：adapter 等待命令回执时，单次 BLE 通知丢失会导致上层只能等待 OS 超时或取消。
+- 处理：回执首帧保留原消息序号，50 ms 未收到精确 ACK 时重发，最多 3 次；ACK 同时匹配 `request_id` 和 `message_id`，防止旧回执误确认。
+- 当前状态：源码已修改，`git diff --check` 通过，未编译或烧录；实际重发周期受协议任务 20 ms 接收等待影响，名义 50 ms、抖动不超过一个任务循环。
+- 遗留风险：待确认表满时替换最早到期项，极端并发下最旧回执可能提前停止重发；需结合 8 路 pending 上限与实机并发验证。
+
+## 高频全量状态占满 BLE 发送缓冲（2026-12-22，已修复）
+
+- 现象：固件高频发送约 2.2 KB 全量状态时，无 DLE 的短连接持续拥堵，adapter 重组超时。
+- 原因：每帧全量占 5 个 BLE 分片，周期性重复发送未变化字段占满 NimBLE 通知缓冲。
+- 处理：全量改为 3 s；变化字段 200 ms 去重后发增量；全量分片之间 100 ms；发送锁覆盖整条消息保证全量优先。
+- 证据：真机日志稳定期全量间隔约 3000 ms、变化期增量约 210 ms、分片间隔约 101 ms；全量序列与增量 base 连续，无发送失败。
+- 状态：已通过全功能烟测。
+- 遗留风险：空闲时没有变化增量，adapter 2 s 新鲜度诊断会提示延迟，但全量仍按约定 3 s 到达且 state_ready=true。

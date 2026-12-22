@@ -24,5 +24,8 @@ if(CONFIG_BT_NIMBLE_ENABLED AND CONFIG_BLE_MESH)
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/od2_mesh_mtu_fix.cmake")
 endif()
 
+# 修复旧 I2C 驱动超时复位时未先屏蔽中断导致的中断看门狗。
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/od2_i2c_fsm_reset_fix.cmake")
+
 # 默认构建依赖 merge-bin，使 IDE 编译按钮同步生成 factory.bin。
 add_custom_target(factory ALL DEPENDS merge-bin)
