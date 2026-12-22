@@ -36,6 +36,9 @@ enum {
     CONTROL_KEYBOARD_OPERATION_TIMEOUT_MS = 140000U,
     CONTROL_GEAR_TIMEOUT_MS = 300000U,
     CONTROL_GEAR_STALL_CONFIRM_MS = 3000U,
+    CONTROL_GEAR_OVERLAP_LEAD_MS = 200U,
+    CONTROL_GEAR_VELOCITY_MIN_SAMPLE_MS = 20U,
+    CONTROL_GEAR_VELOCITY_MAX_SAMPLE_MS = 500U,
     CONTROL_FOLLOW_RESUME_DELAY_MS = 2000U,
     CONTROL_FOLLOW_HEARTBEAT_MS = 1000U,
     CONTROL_COMMAND_HISTORY_SIZE = 8U,
@@ -76,6 +79,24 @@ typedef struct control_command_history_entry {
     char action_id[OD2_REQUEST_ID_BYTES];
 } control_command_history_entry_t;
 
+/** @brief 由连续有效位置样本估计单轴运动速度。 */
+typedef struct gear_velocity_tracker {
+    uint32_t sampled_ms;
+    float position_mm;
+    float velocity_mm_s;
+} gear_velocity_tracker_t;
+
+/** @brief 保存一轮档位联动期间锁定的目标、判断结果和重叠进度。 */
+typedef struct gear_motion_state {
+    float keyboard_target_mm;
+    bool keyboard_extend_required;
+    bool keyboard_extend_started;
+    bool desk_started;
+    bool desk_finished;
+    gear_velocity_tracker_t keyboard_velocity;
+    gear_velocity_tracker_t desk_velocity;
+} gear_motion_state_t;
+
 static const char *TAG = "od2_control";
 static StaticQueue_t s_event_queue_control;
 static uint8_t s_event_queue_storage[CONTROL_EVENT_QUEUE_LENGTH * sizeof(sys_notify_message_t)];
@@ -91,6 +112,7 @@ static bool s_pressure_protection_suppressed;
 static gear_phase_t s_gear_phase;
 static uint8_t s_gear_target;
 static bool s_gear_follow_owns_keyboard;
+static gear_motion_state_t s_gear_motion;
 static uint32_t s_gear_phase_started_ms;
 static uint16_t s_gear_height_mm[OD2_GEAR_COUNT] = { 650U, 1030U, 770U, 800U };
 static float s_gear_keyboard_mm[OD2_GEAR_COUNT] = { 0.0F, 80.0F, 160.0F, 225.0F };
@@ -298,8 +320,7 @@ static void refresh_control_snapshot(void)
     next.gear_action.os_error = s_gear_operation.os_error;
     next.gear_action.target_height_mm =
         s_gear_target >= 1U && s_gear_target <= OD2_GEAR_COUNT ? s_gear_height_mm[s_gear_target - 1U] : 0;
-    next.gear_action.target_keyboard_mm =
-        s_gear_target >= 1U && s_gear_target <= OD2_GEAR_COUNT ? s_gear_keyboard_mm[s_gear_target - 1U] : 0.0F;
+    next.gear_action.target_keyboard_mm = s_gear_motion.keyboard_target_mm;
     (void)snprintf(next.gear_action.request_id, sizeof(next.gear_action.request_id), "%s",
                    s_gear_operation.action_id);
     memcpy(next.gear_heights_mm, s_gear_height_mm, sizeof(next.gear_heights_mm));
@@ -708,7 +729,96 @@ static void enter_gear_phase(gear_phase_t phase)
     APP_LOGI(TAG, "Gear phase changed phase=%u", (unsigned)phase);
 }
 
-/* 启动档位联动；长行程先回零，再升降，最后恢复小桌板目标。 */
+/* 清理一轮档位的运行进度，保留最近一次对上层发布的小桌板最终目标。 */
+static void clear_gear_motion_state(void)
+{
+    const float keyboard_target_mm = s_gear_motion.keyboard_target_mm;
+
+    memset(&s_gear_motion, 0, sizeof(s_gear_motion));
+    s_gear_motion.keyboard_target_mm = keyboard_target_mm;
+}
+
+/* 使用同一采样源的两个新鲜位置样本估计当前轴运动速度。 */
+static void track_gear_velocity(gear_velocity_tracker_t *tracker, uint32_t sampled_ms, float position_mm)
+{
+    if (tracker == NULL || sampled_ms == 0U) {
+        return;
+    }
+    if (tracker->sampled_ms == 0U) {
+        tracker->sampled_ms = sampled_ms;
+        tracker->position_mm = position_mm;
+        return;
+    }
+    if (sampled_ms == tracker->sampled_ms) {
+        return;
+    }
+    const uint32_t elapsed_ms = sampled_ms - tracker->sampled_ms;
+    if (elapsed_ms < CONTROL_GEAR_VELOCITY_MIN_SAMPLE_MS) {
+        return;
+    }
+    if (elapsed_ms <= CONTROL_GEAR_VELOCITY_MAX_SAMPLE_MS) {
+        tracker->velocity_mm_s = fabsf(position_mm - tracker->position_mm) * 1000.0F / (float)elapsed_ms;
+    } else {
+        tracker->velocity_mm_s = 0.0F;
+    }
+    tracker->sampled_ms = sampled_ms;
+    tracker->position_mm = position_mm;
+}
+
+/* 根据连续位置速度估计到达目标的剩余时间，反馈过期时返回无估计值。 */
+static uint32_t estimate_gear_time_to_target_ms(const gear_velocity_tracker_t *tracker,
+                                                float remaining_mm,
+                                                uint32_t now_ms)
+{
+    if (tracker == NULL || remaining_mm <= 0.0F) {
+        return 0U;
+    }
+    const int32_t sample_age_ms = (int32_t)(now_ms - tracker->sampled_ms);
+    if (tracker->sampled_ms == 0U || sample_age_ms < 0 ||
+        (uint32_t)sample_age_ms > CONTROL_GEAR_VELOCITY_MAX_SAMPLE_MS ||
+        tracker->velocity_mm_s < 0.05F) {
+        return UINT32_MAX;
+    }
+    const float remaining_ms = remaining_mm * 1000.0F / tracker->velocity_mm_s;
+    if (!isfinite(remaining_ms) || remaining_ms >= (float)UINT32_MAX) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)ceilf(remaining_ms);
+}
+
+/* 提交桌面档位目标，保留统一的来源和控制入口。 */
+static esp_err_t send_gear_desk_target(uint16_t target_height_mm)
+{
+    const od2_command_t command = {
+        .type = OD2_CMD_DESK_HEIGHT,
+        .source = OD2_SOURCE_HAND_CONTROLLER,
+        .int_value = target_height_mm,
+    };
+
+    return od2_desk_service_handle(&command);
+}
+
+/* 协调运动命令失败时停止未被接管的轴并立即结束本轮档位。 */
+static void fail_gear_sequence(esp_err_t error, uint32_t os_error)
+{
+    if (!s_gear_follow_owns_keyboard) {
+        (void)od2_keyboard_handle(&(od2_command_t){
+            .type = OD2_CMD_KEYBOARD_EMERGENCY_STOP,
+            .source = OD2_SOURCE_HAND_CONTROLLER,
+        });
+    }
+    const od2_command_t stop = {
+        .type = OD2_CMD_DESK_EMERGENCY_STOP,
+        .source = OD2_SOURCE_HAND_CONTROLLER,
+    };
+    (void)od2_desk_service_handle(&stop);
+    enter_gear_phase(GEAR_FAULT);
+    finish_operation(&s_gear_operation, error, os_error);
+    clear_gear_motion_state();
+    APP_LOGE(TAG, "Gear sequence fault index=%u", (unsigned)s_gear_target);
+}
+
+/* 启动档位联动；随动关闭时按高度差选择保持或先收回再恢复原位。 */
 static esp_err_t start_gear(uint8_t gear)
 {
     if (gear < 1U || gear > OD2_GEAR_COUNT) {
@@ -718,60 +828,89 @@ static esp_err_t start_gear(uint8_t gear)
         return ESP_ERR_INVALID_STATE;
     }
     od2_desk_snapshot_t desk = { 0 };
+    od2_keyboard_snapshot_t keyboard = { 0 };
     if (!od2_desk_service_snapshot(&desk) || !desk.height_valid) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    od2_follow_status_t follow_status = { 0 };
+    if (!od2_follow_service_get_status(&follow_status)) {
         return ESP_ERR_INVALID_STATE;
     }
     if (s_gear_operation.active && s_gear_target == gear) {
         APP_LOGI(TAG, "Gear already active index=%u", (unsigned int)gear);
         return ESP_OK;
     }
-    const bool follow_owns_keyboard = prv_is_follow_enabled();
+    const bool follow_owns_keyboard = follow_status.follow_enabled;
     if (follow_owns_keyboard) {
-        const od2_command_t command = {
-            .type = OD2_CMD_DESK_HEIGHT,
-            .source = OD2_SOURCE_HAND_CONTROLLER,
-            .int_value = s_gear_height_mm[gear - 1U],
-        };
-        const esp_err_t error = od2_desk_service_handle(&command);
+        const esp_err_t error = send_gear_desk_target(s_gear_height_mm[gear - 1U]);
         if (error == ESP_OK) {
             abandon_gear_after_replacement(OD2_CMD_DESK_HEIGHT);
+            clear_gear_motion_state();
+            s_gear_motion.keyboard_target_mm = s_gear_keyboard_mm[gear - 1U];
+            s_gear_motion.desk_started = true;
             s_gear_target = gear;
             s_gear_follow_owns_keyboard = true;
             enter_gear_phase(GEAR_DESK_MOVE);
         }
         return error;
     }
-    const esp_err_t error =
-        send_keyboard_target(s_gear_keyboard_mm[gear - 1U]);
-    if (error == ESP_OK) {
-        abandon_gear_after_replacement(OD2_CMD_KEYBOARD_POSITION);
-        s_gear_target = gear;
-        s_gear_follow_owns_keyboard = false;
-        enter_gear_phase(GEAR_KEYBOARD_FIRST);
+    if (!od2_keyboard_snapshot(&keyboard) || !keyboard.origin_valid || keyboard.position_mm < 0.0F ||
+        follow_status.follow_height_delta_mm == 0U) {
+        return ESP_ERR_INVALID_STATE;
     }
-    return error;
+    const uint16_t target_height_mm = s_gear_height_mm[gear - 1U];
+    const uint16_t height_delta_mm = follow_status.follow_height_delta_mm;
+    const int32_t height_difference_mm = abs((int32_t)target_height_mm - desk.height_mm);
+    const bool retract_required = height_difference_mm > (int32_t)height_delta_mm;
+    const float keyboard_max_mm = od2_keyboard_command_max_mm();
+    const float keyboard_current_mm = fminf(keyboard.position_mm, keyboard_max_mm);
+    const float gear_keyboard_target_mm = fminf(s_gear_keyboard_mm[gear - 1U], keyboard_max_mm);
+    const float keyboard_target_mm = retract_required ? gear_keyboard_target_mm : keyboard_current_mm;
+    esp_err_t error;
+
+    if (retract_required) {
+        error = send_keyboard_target(0.0F);
+        if (error == ESP_OK) {
+            if (desk.moving) {
+                (void)od2_desk_service_handle(&(od2_command_t){
+                    .type = OD2_CMD_DESK_STOP,
+                    .source = OD2_SOURCE_HAND_CONTROLLER,
+                });
+            }
+            abandon_gear_after_replacement(OD2_CMD_KEYBOARD_POSITION);
+        }
+    } else {
+        error = send_gear_desk_target(target_height_mm);
+        if (error == ESP_OK) {
+            if (keyboard.moving) {
+                (void)od2_keyboard_stop_motion();
+            }
+            abandon_gear_after_replacement(OD2_CMD_DESK_HEIGHT);
+        }
+    }
+    if (error != ESP_OK) {
+        return error;
+    }
+    clear_gear_motion_state();
+    s_gear_motion.keyboard_target_mm = keyboard_target_mm;
+    s_gear_motion.keyboard_extend_required = retract_required && keyboard_target_mm > 0.0F;
+    s_gear_motion.desk_started = !retract_required;
+    s_gear_motion.keyboard_velocity.sampled_ms = keyboard.position_sampled_ms;
+    s_gear_motion.keyboard_velocity.position_mm = keyboard.position_mm;
+    s_gear_motion.desk_velocity.sampled_ms = desk.sampled_ms;
+    s_gear_motion.desk_velocity.position_mm = (float)desk.height_mm;
+    s_gear_target = gear;
+    s_gear_follow_owns_keyboard = false;
+    enter_gear_phase(retract_required ? GEAR_KEYBOARD_FIRST : GEAR_DESK_MOVE);
+    APP_LOGI(TAG,
+             "Gear height decision target_mm=%u current_mm=%ld delta_mm=%ld threshold_mm=%u retract=%u "
+             "keyboard_target_mm=%.2f",
+             (unsigned)target_height_mm, (long)desk.height_mm, (long)height_difference_mm, (unsigned)height_delta_mm,
+             (unsigned)retract_required, (double)keyboard_target_mm);
+    return ESP_OK;
 }
 
-/* 小桌板到位后启动桌面，最后阶段则结束档位流程。 */
-static esp_err_t advance_gear_after_keyboard(bool is_final_keyboard_stage)
-{
-    if (is_final_keyboard_stage) {
-        enter_gear_phase(GEAR_COMPLETE);
-        return ESP_OK;
-    }
-    const od2_command_t command = {
-        .type = OD2_CMD_DESK_HEIGHT,
-        .source = OD2_SOURCE_HAND_CONTROLLER,
-        .int_value = s_gear_height_mm[s_gear_target - 1U],
-    };
-    const esp_err_t error = od2_desk_service_handle(&command);
-    if (error == ESP_OK) {
-        enter_gear_phase(GEAR_DESK_MOVE);
-    }
-    return error;
-}
-
-/* 推进档位联动阶段，使用真实反馈而不是固定延时。 */
+/* 推进档位联动阶段，在末端预测窗口内提前启动下一轴并用真实反馈确认完成。 */
 static void tick_gear(void)
 {
     if (s_gear_phase == GEAR_IDLE || s_gear_phase == GEAR_COMPLETE ||
@@ -783,13 +922,29 @@ static void tick_gear(void)
     od2_keyboard_snapshot_t keyboard = { 0 };
     (void)od2_desk_service_snapshot(&desk);
     (void)od2_keyboard_snapshot(&keyboard);
-    const float keyboard_target_mm = s_gear_keyboard_mm[s_gear_target - 1U];
+    const uint16_t target_height_mm = s_gear_height_mm[s_gear_target - 1U];
+    if (!s_gear_follow_owns_keyboard) {
+        track_gear_velocity(&s_gear_motion.keyboard_velocity, keyboard.position_sampled_ms,
+                            keyboard.position_mm);
+        track_gear_velocity(&s_gear_motion.desk_velocity, desk.sampled_ms, (float)desk.height_mm);
+    }
+    const bool keyboard_at_zero = keyboard_reached_target(&keyboard, 0.0F);
+    const bool keyboard_at_target =
+        keyboard_reached_target(&keyboard, s_gear_motion.keyboard_target_mm);
+    const bool desk_at_target = s_gear_motion.desk_started && !desk.moving && desk.height_valid &&
+                                abs(desk.height_mm - (int32_t)target_height_mm) <= 3;
+    if (desk_at_target) {
+        s_gear_motion.desk_finished = true;
+    }
     bool phase_reached = false;
-    if (s_gear_phase == GEAR_KEYBOARD_FIRST || s_gear_phase == GEAR_KEYBOARD_LAST) {
-        phase_reached = keyboard_reached_target(&keyboard, keyboard_target_mm);
+    if (s_gear_follow_owns_keyboard) {
+        phase_reached = desk_at_target;
+    } else if (s_gear_phase == GEAR_KEYBOARD_FIRST) {
+        phase_reached = keyboard_at_zero;
     } else if (s_gear_phase == GEAR_DESK_MOVE) {
-        phase_reached = !desk.moving && desk.height_valid &&
-                        abs(desk.height_mm - (int32_t)s_gear_height_mm[s_gear_target - 1U]) <= 3;
+        phase_reached = desk_at_target && !s_gear_motion.keyboard_extend_required;
+    } else if (s_gear_phase == GEAR_KEYBOARD_LAST) {
+        phase_reached = desk_at_target && keyboard_at_target;
     }
     if (desk.moving || (!s_gear_follow_owns_keyboard && keyboard.moving)) {
         s_gear_stall_since_ms = 0U;
@@ -800,26 +955,11 @@ static void tick_gear(void)
                          now_ms - s_gear_stall_since_ms >= CONTROL_GEAR_STALL_CONFIRM_MS;
     const bool timed_out = s_gear_operation.active &&
                            now_ms - s_gear_operation.started_ms >= CONTROL_GEAR_TIMEOUT_MS;
-    if (!timed_out && now_ms - s_gear_phase_started_ms < 200U) {
-        return;
-    }
     const bool keyboard_fault =
         !s_gear_follow_owns_keyboard && (keyboard.fault || keyboard.outer_limit_reached);
     const bool keyboard_blocked =
         !s_gear_follow_owns_keyboard && keyboard.motion_failure != OD2_KEYBOARD_MOTION_OK;
     if (timed_out || keyboard_fault || keyboard_blocked || (desk.error_valid && desk.error_code != 0U) || stalled) {
-        if (!s_gear_follow_owns_keyboard) {
-            (void)od2_keyboard_handle(&(od2_command_t){
-                .type = OD2_CMD_KEYBOARD_EMERGENCY_STOP,
-                .source = OD2_SOURCE_HAND_CONTROLLER,
-            });
-        }
-        const od2_command_t stop = {
-            .type = OD2_CMD_DESK_EMERGENCY_STOP,
-            .source = OD2_SOURCE_HAND_CONTROLLER,
-        };
-        (void)od2_desk_service_handle(&stop);
-        enter_gear_phase(GEAR_FAULT);
         esp_err_t failure = ESP_FAIL;
         uint32_t os_error = OD2_ERROR_DESK_FAULT;
         if (!s_gear_follow_owns_keyboard && keyboard.outer_limit_reached) {
@@ -837,28 +977,82 @@ static void tick_gear(void)
         } else if (stalled) {
             os_error = OD2_ERROR_POSITION_NOT_REACHED;
         }
-        finish_operation(&s_gear_operation, failure, os_error);
-        APP_LOGE(TAG, "Gear sequence fault index=%u", (unsigned)s_gear_target);
+        fail_gear_sequence(failure, os_error);
         return;
     }
-    if (s_gear_phase == GEAR_KEYBOARD_FIRST) {
-        const float target_mm = s_gear_keyboard_mm[s_gear_target - 1U];
-        if (keyboard_reached_target(&keyboard, target_mm)) {
-            (void)advance_gear_after_keyboard(false);
-        } else if (!keyboard.moving && now_ms - s_gear_phase_started_ms >= 1000U) {
-            (void)send_keyboard_target(target_mm);
+    if (s_gear_follow_owns_keyboard) {
+        if (s_gear_phase == GEAR_DESK_MOVE && desk_at_target) {
+            enter_gear_phase(GEAR_COMPLETE);
+        }
+    } else if (s_gear_phase == GEAR_KEYBOARD_FIRST) {
+        const float keyboard_remaining_mm = fmaxf(keyboard.position_mm, 0.0F);
+        const uint32_t keyboard_remaining_ms =
+            estimate_gear_time_to_target_ms(&s_gear_motion.keyboard_velocity, keyboard_remaining_mm, now_ms);
+        const bool keyboard_near_zero = keyboard_remaining_mm <= 2.0F ||
+                                        keyboard_remaining_ms <= CONTROL_GEAR_OVERLAP_LEAD_MS;
+        if (!s_gear_motion.desk_started && keyboard_near_zero) {
+            if (send_gear_desk_target(target_height_mm) != ESP_OK) {
+                fail_gear_sequence(ESP_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
+                return;
+            }
+            s_gear_motion.desk_started = true;
+            APP_LOGI(TAG, "Gear desk overlap started keyboard_mm=%.2f keyboard_eta_ms=%lu",
+                     (double)keyboard.position_mm, (unsigned long)keyboard_remaining_ms);
+        }
+        if (keyboard_at_zero) {
+            if (!s_gear_motion.desk_started) {
+                if (send_gear_desk_target(target_height_mm) != ESP_OK) {
+                    fail_gear_sequence(ESP_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
+                    return;
+                }
+                s_gear_motion.desk_started = true;
+            }
+            if (s_gear_motion.keyboard_extend_required && s_gear_motion.desk_finished) {
+                if (send_keyboard_target(s_gear_motion.keyboard_target_mm) != ESP_OK) {
+                    fail_gear_sequence(ESP_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
+                    return;
+                }
+                s_gear_motion.keyboard_extend_started = true;
+                enter_gear_phase(GEAR_KEYBOARD_LAST);
+            } else {
+                enter_gear_phase(GEAR_DESK_MOVE);
+            }
+        } else if (!s_gear_motion.desk_started && !keyboard.moving &&
+                   now_ms - s_gear_phase_started_ms >= 1000U) {
+            if (send_keyboard_target(0.0F) != ESP_OK) {
+                fail_gear_sequence(ESP_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
+                return;
+            }
             s_gear_phase_started_ms = now_ms;
         }
     } else if (s_gear_phase == GEAR_DESK_MOVE) {
-        if (!desk.moving && desk.height_valid &&
-            abs(desk.height_mm - (int32_t)s_gear_height_mm[s_gear_target - 1U]) <= 3) {
+        const float desk_remaining_mm = fabsf((float)target_height_mm - (float)desk.height_mm);
+        const uint32_t desk_remaining_ms =
+            estimate_gear_time_to_target_ms(&s_gear_motion.desk_velocity, desk_remaining_mm, now_ms);
+        const bool desk_near_target = desk_remaining_mm <= 3.0F ||
+                                      desk_remaining_ms <= CONTROL_GEAR_OVERLAP_LEAD_MS;
+        if (s_gear_motion.keyboard_extend_required && !s_gear_motion.keyboard_extend_started &&
+            (desk_at_target || desk_near_target)) {
+            if (send_keyboard_target(s_gear_motion.keyboard_target_mm) != ESP_OK) {
+                fail_gear_sequence(ESP_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
+                return;
+            }
+            s_gear_motion.keyboard_extend_started = true;
+            APP_LOGI(TAG, "Gear keyboard extension overlap started desk_mm=%ld target_mm=%.2f desk_eta_ms=%lu",
+                     (long)desk.height_mm, (double)s_gear_motion.keyboard_target_mm,
+                     (unsigned long)desk_remaining_ms);
+            enter_gear_phase(GEAR_KEYBOARD_LAST);
+        } else if (desk_at_target && !s_gear_motion.keyboard_extend_required) {
             enter_gear_phase(GEAR_COMPLETE);
         }
+    } else if (s_gear_phase == GEAR_KEYBOARD_LAST && desk_at_target && keyboard_at_target) {
+        enter_gear_phase(GEAR_COMPLETE);
     }
     if (s_gear_phase == GEAR_COMPLETE) {
         finish_operation(&s_gear_operation, ESP_OK, OD2_ERROR_NONE);
         APP_LOGI(TAG, "Gear completed index=%u", (unsigned)s_gear_target);
         s_gear_follow_owns_keyboard = false;
+        clear_gear_motion_state();
         enter_gear_phase(GEAR_IDLE);
     }
 }
@@ -884,6 +1078,7 @@ static void cancel_gear_sequence(void)
         APP_LOGW(TAG, "Gear sequence cancelled by manual command");
     }
     s_gear_follow_owns_keyboard = false;
+    clear_gear_motion_state();
     enter_gear_phase(GEAR_IDLE);
 }
 
@@ -914,6 +1109,7 @@ static void abandon_gear_after_replacement(od2_command_type_t replacement)
         (void)od2_desk_service_handle(&stop);
     }
     s_gear_follow_owns_keyboard = false;
+    clear_gear_motion_state();
     s_gear_stall_since_ms = 0U;
     enter_gear_phase(GEAR_IDLE);
 }
