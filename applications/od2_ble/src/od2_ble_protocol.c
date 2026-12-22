@@ -774,6 +774,10 @@ static void fill_native_desk(state_native_builder_t *builder)
         message->desk.run_speed = (desk_ble_optional_u32_t){ value_u32, true };
         builder->changed = true;
     }
+    if (state_diff_u32(builder, "keyboard_gear", &value_u32)) {
+        message->desk.current_gear = (desk_ble_optional_u32_t){ value_u32, true };
+        builder->changed = true;
+    }
     if (state_diff_text(builder, "desk_error", &text)) {
         message->desk.error_text = text;
         builder->changed = true;
@@ -1084,6 +1088,7 @@ static void send_state(bool force_full)
     (void)cJSON_AddNumberToObject(root, "component_error", first_component_error);
     (void)cJSON_AddBoolToObject(root, "gear_sequence_active", control.gear_sequence_active);
     (void)cJSON_AddNumberToObject(root, "gear_sequence_phase", control.gear_phase);
+    (void)cJSON_AddNumberToObject(root, "keyboard_gear", control.gear_action.gear);
     for (size_t index = 0U; index < OD2_GEAR_COUNT; ++index) {
         char field[40];
         (void)snprintf(field, sizeof(field), "desk_gear_%u_height_mm", (unsigned)(index + 1U));

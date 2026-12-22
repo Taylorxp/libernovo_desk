@@ -32,6 +32,8 @@ SW5 长按同时提交直连清配对和 Mesh 退网：`od2_ble_request_unpair()
 
 BLE 状态固定上报三槽 TOF 距离和错误码，未安装或读取失败槽使用距离 `-1`、错误码 `65535`。状态还包含桌高、目标高度、小桌板位置、速度、故障、档位和 Gear Action 终态信息。
 
+当前选中档位通过根字段 `keyboard_gear` 编码为原生 `desk.current_gear`：未运行过档位时为 0，档位 1～3 开始后更新并保持到下次选择。`gear_sequence_active` 单独表示档位流程是否正在执行。
+
 手控器本地童锁通过根字段 `keypad_child_lock` 上报，与参考工程 od2 同名，只表示本地按键被屏蔽，不表示远程命令受限。
 
 命令完成控制层受理后，BLE 立即发送受理回执。多来源配置命令受理后，BLE 立即订阅 `OD2_EVENT_STATE_CHANGED` 并发送一帧全量状态；动作实际终态事件发送后也立即补发一帧全量状态，原有 500 ms 周期状态只作为断线或丢包兜底。状态同时上报 `keyboard_speed_loop_active`、`keyboard_current_loop_active`、`keyboard_fault_latched` 和 `keyboard_control_mode_failed`，用于区分速度环、电流环、软件故障锁存与模式握手失败。

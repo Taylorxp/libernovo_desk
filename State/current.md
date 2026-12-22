@@ -1,3 +1,12 @@
+# BLE 档位当前值上报补齐（2026-12-22，已构建烧录并实机验证）
+
+- 需求：Adapter 的 `desk.height/current_gear` 一直缺少来源，需要由固件上报当前选中档位，同时验证 `desk.gear/active` 在动作期间变化。
+- 修改文件与函数：`applications/od2_ble/src/od2_ble_protocol.c` 的 `send_state()` 新增根字段 `keyboard_gear`，取 `control.gear_action.gear`；`fill_native_desk()` 将 `keyboard_gear` 编码为 `desk.current_gear`，纳入原生增量判断。
+- 行为：设备首次启动为 0，档位运行开始后变为目标档位，动作完成后保持为最近选中档位；`gear_sequence_active` 继续表示流程是否正在执行，Adapter `desk.gear/active` 映射不变。
+- 资源影响：复用现有控制快照和 BLE 原生字段，不新增 RAM 状态、任务、队列、公共结构或协议键。
+- 验证：ESP-IDF 6.0.1 构建通过，应用分区剩余 78%。整机冒烟 33/33 通过；档位 2 运行中观察到 `keyboard_gear=2`、`gear_sequence_active=true`，完成后 active 变回 false，最终桌高 700/701 mm、小桌板 85/86 mm。串口确认小桌板到 0 mm 附近时启动桌面，桌面 714→701 mm 预计剩余 175 ms 时开始伸出。短行程档位 3 专项通过，小桌板保持 0 mm。
+- 测试证据：Adapter 仓库 `logs/tests/2026-12-22-gear-state-smoke/`，包括完整录屏、结果 JSON、Adapter/BLE 与固件串口日志及专项结果。
+
 # 档位升降按高度差联动小桌板并重叠末端运动（2026-12-22，已修改待验证）
 
 - 需求：随动关闭时，每轮档位独立复用当前随动高度差判断。绝对高度差未超过阈值时小桌板保持原位；超过阈值时先用普通定位收至 0 mm，再前往新档位保存的小桌板位置。小桌板接近 0 mm 时提前启动桌面，桌面接近目标时提前开始伸出；桌面先到位时必须等待小桌板真实到达 0 mm 后才伸出。小桌板遇阻立即停止并终止档位，不自动反向。
