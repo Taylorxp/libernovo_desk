@@ -1123,3 +1123,13 @@
 - 证据日志：D:\Code\novos-adapter-desk-c\logs\tests\2026-12-22-full-smoke\serial-preflight-actions.log。
 - 遗留风险：adapter 当前 2 s 空闲新鲜度诊断会把 3 s 全量周期标记为 state_report_delayed，不影响 state_ready，阈值是否调整待确认。
 - 联合录屏：adapter 与固件 33/33 全功能烟测通过，视频位于 D:\Code\novos-adapter-desk-c\logs\tests\2026-12-22-full-smoke\od2-full-smoke.webm。
+
+## 压力膜基线独立更新与桌面故障码锁存修复（2026-12-23，待编译与实机验证）
+
+- `applications/od2_pressure_guard/src/od2_pressure_guard.c`：`prv_calibration_feedback_is_valid()` 移除桌面控制器故障码判断，压力膜自动/手动空载校准只依赖键盘反馈在线且无故障；`prv_calibrate_stationary()` 在桌面故障期间继续校准时打印一次 `Pressure calibration continues during desk fault code=...`。
+- `applications/od2_desk_service/src/od2_desk_service.c`：`consume_feedback()` 收到正常 `0x01` 高度帧时解除锁存故障并打印 `Desk fault cleared by height status previous=0x..`；同一故障只在首次出现或错误码变化时发送急停，避免每秒调用 `stop_and_discard_rx()` 清空 RX 丢弃高度帧。
+- `applications/od2_serial_protocol/src/od2_serial_protocol.c`：D2 状态 payload 从 58 字节扩展到 59 字节，偏移 58 上报 `desk_error_code`（`0` 无故障，`0x0E`/`0x0F` 为 H01），帧上限从 64 字节调整为 65 字节；故障码变化时打印 `State frame desk fault code updated code=0x..`。
+- `od_studio` 同步扩展 D2 解析与显示：桌面端 `od2_state.py`、`od2_protocol.py`、`od2_commands.py`、`od2_session.py`、`ui/panels/telemetry.py` 和网页版 `prototypes/desk_html_studio/src/domain/protocol.js`、`domain/commands.js`、`services/session.js`、`ui/components/telemetry.js` 增加 `desk_error_code` 解析、`desk_fault` 遥测字段（H01 显示为 `H01 工作制保护` 或 `H01 过热保护`）及红色故障高亮；旧 39/43/54/58 字节状态帧继续兼容。
+- 文档：`docs/protocol/od2_binary_protocol_v2.zh.md`、`applications/od2_serial_protocol/README.md`、`docs/压力膜/防撞逻辑说明.md` 以及 `od_studio` 协议文档已同步更新。
+- 验证情况：仅完成源码与语法检查，未执行固件编译、烧录、上位机 pytest 或设备运行。
+- 遗留事项：协议帧长变为 65 字节，旧版上位机/网页解析 59 字节状态帧会拒绝，需要与更新后的 `od_studio` 配套使用；实测确认 H01 上报及故障恢复后基线自动更新。
