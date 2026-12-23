@@ -1,3 +1,12 @@
+# GitLab CI/CD 版本发布流程接入（2026-12-23，已配置待构建发布）
+
+- 需求：按 GitLab CI/CD 落地指南建立标签驱动的 Windows 本机构建和 Release 流程，Runner 使用唯一标签 `od-desk`，首个版本确定为 `v1.0.0`。
+- 修改文件：新增 `.gitlab-ci.yml`，配置 `build_firmware` 与 `publish_release` 两个 Job；`.gitignore` 增加 `release/` 忽略规则。
+- 构建配置：工程名固定为 `od2_new`，ESP-IDF 路径固定为 `D:\sofatware_tools\esp\.espressif\v6.0.1\esp-idf`，工具目录固定为 `C:\Espressif\tools`；只有匹配 `vX.Y.Z` 或 `vX.Y.Z-rc.N` 的标签可触发流水线。
+- 发布行为：构建阶段校验工程名和 `project_version`，收集整机、OTA、Bootloader、分区表、调试符号、烧录参数、发布说明、完整提交记录、清单和 SHA256；发布阶段调用 GitLab Releases API 创建 Release，并拒绝重复发布同名标签。
+- 验证情况：已完成 YAML 与 PowerShell 语法检查；本机安装 GitLab Runner 19.7.0，并以 `od-desk-windows` 注册成功（Runner ID 513，认证有效），当前后台运行且 `concurrent=1`。尚未编译固件、未推送 `v1.0.0` 标签、未创建 GitLab Release。
+- 遗留事项：提交 CI 配置到远程 `main`，创建并推送 `v1.0.0` 标签验证流水线与发布制品。当前 Runner 以当前用户后台进程运行，注销或重启后需重新启动；如需开机自启，后续在管理员 PowerShell 中安装为 Windows 服务。
+
 # BLE 档位当前值上报补齐（2026-12-22，已构建烧录并实机验证）
 
 - 需求：Adapter 的 `desk.height/current_gear` 一直缺少来源，需要由固件上报当前选中档位，同时验证 `desk.gear/active` 在动作期间变化。
