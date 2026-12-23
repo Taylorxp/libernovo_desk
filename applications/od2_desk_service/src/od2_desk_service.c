@@ -113,7 +113,7 @@ static bool refresh_manual_motion(uint32_t now_ms)
     return false;
 }
 
-/* 处理一帧桌面反馈并按错误码锁存故障；清错帧（错误码 0）同时清除故障标记。 */
+/* 处理一帧桌面反馈并按错误码锁存故障；错误码 0 或正常高度帧都清除故障标记。 */
 static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
 {
     od2_desk_snapshot_t next = snapshot_copy();
@@ -136,11 +136,24 @@ static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
             /* 故障急停后不再认为桌面仍在运动，清除上下方向标记。 */
             next.moving_down = false;
             next.moving_up = false;
-            (void)drv_jcb35n_desk_emergency_stop();
+            /* 同一故障仅首次出现或错误码变化时急停，避免每秒重复清空 RX 丢弃高度帧。 */
+            if (!previous_valid || previous_code != next.error_code) {
+                (void)drv_jcb35n_desk_emergency_stop();
+            }
         } else if (s_state == DESK_APP_FAULT) {
             // 清错帧确认控制器已无故障，退出故障态并恢复速度限制等命令入口。
             s_state = DESK_APP_IDLE;
         }
+    } else if (status->height_valid && next.error_valid) {
+        /* 协议正常状态以 0x01 高度帧回复，没有 0x00 清错码，收到高度帧即解除锁存故障。 */
+        const uint8_t previous_code = next.error_code;
+        next.error_valid      = false;
+        next.error_code       = 0U;
+        next.error_sampled_ms = now_ms;
+        if (s_state == DESK_APP_FAULT) {
+            s_state = DESK_APP_IDLE;
+        }
+        APP_LOGI(TAG, "Desk fault cleared by height status previous=0x%02X", (unsigned)previous_code);
     }
     if (status->height_valid) {
         next.height_valid = true;
