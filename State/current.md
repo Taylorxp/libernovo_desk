@@ -1,3 +1,11 @@
+# OD2 直连 BLE 广播生命周期修复（2026-12-24，已修复并实机验证）
+
+- 需求：直连 BLE 被连接后关闭广播，连接断开后重新打开广播，解绑或清除配对信息完成后重新打开广播。
+- 修改文件：`applications/od2_ble/src/od2_ble.c`，调整 `gap_event()` 的 `BLE_GAP_EVENT_CONNECT` 与 `BLE_GAP_EVENT_DISCONNECT` 处理。
+- 实现：连接成功后停止 `BLE_ADV_INSTANCE` 可连接广播；已有活动连接时终止新的并发连接并保留原连接；只有当前活动连接断开且不在清配对阶段时才恢复广播。`start_advertising()` 入口同时拒绝清理配对和已有活动连接时开启广播，防止维护事件重新打开广播。解绑清理继续沿用现有 `SETTLING` 静默窗口和 `od2_ble_unpair_advertising_resume()` 恢复广播路径。
+- 验证情况：已编译并烧录 `COM55`；串口确认设备启动广播、连接后打印 `BLE direct advertising stopped`，连接保持超过 35 秒未再出现 `extended advertise`，Windows BLE 扫描期间目标 `OD_C49E7E03B3F6` 命中数为 0；断开和 Novi `x_desk_ble.unpair` 成功后均重新出现 `extended advertise`，Windows 扫描重新发现目标；重新扫描连接后广播再次关闭且扫描命中数为 0。`git diff --check` 通过。
+- 遗留事项：手控器 SW5 长按解绑路径与 Novi 解绑共用固件解绑状态机，尚未单独做按键实测。
+
 # GitLab CI/CD 版本发布流程接入（2026-12-23，已配置待构建发布）
 
 - 需求：按 GitLab CI/CD 落地指南建立标签驱动的 Windows 本机构建和 Release 流程，Runner 使用唯一标签 `od-desk`，首个版本确定为 `v1.0.0`。
