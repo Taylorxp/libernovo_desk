@@ -42,6 +42,9 @@ enum {
     CONTROL_FOLLOW_RESUME_DELAY_MS = 2000U,
     CONTROL_FOLLOW_HEARTBEAT_MS = 1000U,
     CONTROL_COMMAND_HISTORY_SIZE = 8U,
+    /* 非随动外伸 TOF 避障：样本时效和滤波历史帧数，与随动保持一致。 */
+    CONTROL_TOF_SAMPLE_MAX_AGE_MS = 200U,
+    CONTROL_TOF_HISTORY_FRAMES = 3U,
 };
 
 typedef enum gear_phase {
@@ -138,6 +141,12 @@ static od2_command_outcome_t s_last_command_outcome;
 static uint32_t s_last_command_os_error;
 static od2_control_snapshot_t s_control_snapshot;
 static portMUX_TYPE s_control_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
+/* 非随动外伸 TOF 避障：三帧距离历史、触发锁存和外伸方向最小位移判定。 */
+static const float s_tof_outward_min_delta_mm = 0.5F;
+static bool s_tof_obstacle_triggered;
+static float s_tof_distance_history_mm[CONTROL_TOF_HISTORY_FRAMES];
+static size_t s_tof_distance_history_count;
+static uint32_t s_tof_distance_history_sample_ms;
 
 static void execute_command(const od2_command_t *command, bool publish);
 static void cancel_gear_sequence(void);
@@ -233,6 +242,88 @@ static void refresh_follow_tof_snapshot(void)
     for (size_t index = 0U; index < tof.slot_count; ++index) {
         od2_follow_service_set_tof(&tof.slots[index], index);
     }
+}
+
+/* 清除非随动 TOF 三帧中值历史，外伸方向变化或目标丢失后重新积累。 */
+static void prv_reset_tof_distance_history(void)
+{
+    s_tof_distance_history_count = 0U;
+    s_tof_distance_history_sample_ms = 0U;
+}
+
+/* 读取新鲜 TOF 样本并做三帧中值滤波；明确近障立即返回，无有效样本返回 false。 */
+static bool prv_filtered_tof_distance(float *distance_mm, bool *too_close, uint32_t now_ms)
+{
+    od2_tof_status_t status = { 0 };
+    if (distance_mm == NULL || too_close == NULL || !od2_tof_service_get_status(&status)) {
+        prv_reset_tof_distance_history();
+        return false;
+    }
+    bool has_sample = false;
+    bool is_nearest_too_close = false;
+    float nearest_mm = NAN;
+    uint32_t nearest_sampled_ms = 0U;
+    /* 遍历全部已安装槽位并取最近有效距离，明确近障优先于毫米值。 */
+    for (size_t index = 0U; index < status.slot_count; ++index) {
+        const od2_tof_slot_t *slot = &status.slots[index];
+        if (!slot->sample_present || !slot->ready ||
+            now_ms - slot->sampled_ms > CONTROL_TOF_SAMPLE_MAX_AGE_MS) {
+            continue;
+        }
+        if (slot->too_close) {
+            is_nearest_too_close = true;
+            nearest_sampled_ms = slot->sampled_ms;
+            has_sample = true;
+            break;
+        }
+        if (slot->distance_valid && isfinite(slot->distance_mm) &&
+            (!has_sample || slot->distance_mm < nearest_mm)) {
+            nearest_mm = slot->distance_mm;
+            nearest_sampled_ms = slot->sampled_ms;
+            has_sample = true;
+        }
+    }
+    if (!has_sample) {
+        prv_reset_tof_distance_history();
+        return false;
+    }
+    if (is_nearest_too_close) {
+        prv_reset_tof_distance_history();
+        *too_close = true;
+        *distance_mm = 0.0F;
+        return true;
+    }
+    /* 仅在新帧到达时推进历史，20 ms 轮询重复读到同一帧不会重复计数。 */
+    if (s_tof_distance_history_count == 0U ||
+        nearest_sampled_ms != s_tof_distance_history_sample_ms) {
+        if (s_tof_distance_history_count < CONTROL_TOF_HISTORY_FRAMES) {
+            ++s_tof_distance_history_count;
+        }
+        for (size_t index = s_tof_distance_history_count - 1U; index > 0U; --index) {
+            s_tof_distance_history_mm[index] = s_tof_distance_history_mm[index - 1U];
+        }
+        s_tof_distance_history_mm[0] = nearest_mm;
+        s_tof_distance_history_sample_ms = nearest_sampled_ms;
+    }
+    if (s_tof_distance_history_count < CONTROL_TOF_HISTORY_FRAMES) {
+        return false;
+    }
+    float sorted[CONTROL_TOF_HISTORY_FRAMES];
+    for (size_t index = 0U; index < CONTROL_TOF_HISTORY_FRAMES; ++index) {
+        sorted[index] = s_tof_distance_history_mm[index];
+    }
+    for (size_t left = 0U; left + 1U < CONTROL_TOF_HISTORY_FRAMES; ++left) {
+        for (size_t right = left + 1U; right < CONTROL_TOF_HISTORY_FRAMES; ++right) {
+            if (sorted[right] < sorted[left]) {
+                const float temporary = sorted[left];
+                sorted[left] = sorted[right];
+                sorted[right] = temporary;
+            }
+        }
+    }
+    *too_close = false;
+    *distance_mm = sorted[CONTROL_TOF_HISTORY_FRAMES / 2U];
+    return true;
 }
 
 /* 档位 4 当前为保留空操作，不启动运动或修改正在执行的档位。 */
@@ -818,7 +909,62 @@ static void fail_gear_sequence(esp_err_t error, uint32_t os_error)
     APP_LOGE(TAG, "Gear sequence fault index=%u", (unsigned)s_gear_target);
 }
 
-/* 启动档位联动；随动关闭时按高度差选择保持或先收回再恢复原位。 */
+/* 非随动外伸期间用 TOF 近障保护：距离不足或明确近障时停车并上报受阻，不锁存结构上限。 */
+static void prv_guard_tof_outward(const od2_keyboard_snapshot_t *keyboard, uint32_t now_ms)
+{
+    if (keyboard == NULL) {
+        return;
+    }
+    /* 仅普通定位外伸受保护；随动自带周期标识和控距逻辑，内收与回零方向放行。 */
+    const bool is_outward_motion =
+        keyboard->online && keyboard->origin_valid && keyboard->moving &&
+        !keyboard->fault && !keyboard->homing_failed && !keyboard->outer_limit_reached &&
+        keyboard->state != OD2_KEYBOARD_HOMING && keyboard->motion_cycle_id == 0U &&
+        keyboard->target_mm > keyboard->position_mm + s_tof_outward_min_delta_mm;
+    if (!is_outward_motion) {
+        if (s_tof_obstacle_triggered) {
+            s_tof_obstacle_triggered = false;
+            APP_LOGI(TAG, "TOF obstacle guard rearmed");
+        }
+        prv_reset_tof_distance_history();
+        return;
+    }
+    /* 同一轮外伸只停车一次，等待驱动停稳后再重新布防。 */
+    if (s_tof_obstacle_triggered) {
+        return;
+    }
+    od2_follow_status_t follow_status = { 0 };
+    if (!od2_follow_service_get_status(&follow_status) ||
+        follow_status.follow_safe_distance_mm == 0U) {
+        return;
+    }
+    float distance_mm = NAN;
+    bool too_close = false;
+    if (!prv_filtered_tof_distance(&distance_mm, &too_close, now_ms)) {
+        return;
+    }
+    const float safe_distance_mm = (float)follow_status.follow_safe_distance_mm;
+    if (!too_close && distance_mm > safe_distance_mm) {
+        return;
+    }
+    s_tof_obstacle_triggered = true;
+    (void)od2_keyboard_stop_motion();
+    APP_LOGW(TAG,
+             "TOF obstacle stop: distance_mm=%.1f too_close=%u safe_mm=%.0f target_mm=%.2f position_mm=%.2f",
+             (double)distance_mm, (unsigned)too_close, (double)safe_distance_mm,
+             (double)keyboard->target_mm, (double)keyboard->position_mm);
+    /* 普通位置操作以受阻终态结束，障碍移除后新命令可继续控制外伸。 */
+    if (s_keyboard_operation.active) {
+        finish_operation(&s_keyboard_operation, ESP_FAIL, OD2_ERROR_TOF_OBSTACLE);
+    }
+    /* 档位小桌板阶段命中时复用统一故障收尾，停桌面、清档位状态并避免阶段超时后重发同一目标。 */
+    if (!s_gear_follow_owns_keyboard &&
+        (s_gear_phase == GEAR_KEYBOARD_FIRST || s_gear_phase == GEAR_KEYBOARD_LAST)) {
+        APP_LOGW(TAG, "Gear keyboard stage stopped by TOF obstacle index=%u", (unsigned)s_gear_target);
+        fail_gear_sequence(ESP_FAIL, OD2_ERROR_TOF_OBSTACLE);
+    }
+}
+
 static esp_err_t start_gear(uint8_t gear)
 {
     if (gear < 1U || gear > OD2_GEAR_COUNT) {
@@ -1565,6 +1711,8 @@ static void control_task(void *context)
         od2_keyboard_snapshot_t keyboard = { 0 };
         (void)od2_desk_service_snapshot(&desk);
         (void)od2_keyboard_snapshot(&keyboard);
+        /* 非随动外伸用 TOF 近障保护，命中后停车并上报受阻，不锁存外端结构极限。 */
+        prv_guard_tof_outward(&keyboard, now_ms);
         /* 随动周期进行期间临时关闭压力膜越限保护，避免受力变化误触发遇阻回退。 */
         prv_sync_pressure_protection(&desk, now_ms);
         /* 压力膜每 20 ms 采样一次，并在越限时要求急停或回升。 */
@@ -1722,6 +1870,9 @@ esp_err_t od2_control_start(void)
     s_started = true;
     s_motion_ready_logged = false;
     s_pressure_protection_suppressed = false;
+    /* 复位非随动 TOF 避障历史和触发锁存，重复启动不继承旧状态。 */
+    s_tof_obstacle_triggered = false;
+    prv_reset_tof_distance_history();
     s_last_follow_heartbeat_ms = 0U;
     s_last_follow_service_ms = 0U;
     s_last_follow_desk_sample_ms = 0U;
@@ -1752,6 +1903,9 @@ void od2_control_stop(void)
     s_task = NULL;
     od2_pressure_guard_stop();
     s_pressure_protection_suppressed = false;
+    /* 停止控制组件时清除非随动 TOF 避障状态，避免下次启动误用旧样本。 */
+    s_tof_obstacle_triggered = false;
+    prv_reset_tof_distance_history();
     /* 任务退出后取消随动并结束未完成请求，防止重复启动继承旧请求。 */
     cancel_follow_cycle();
     release_notify_resources();

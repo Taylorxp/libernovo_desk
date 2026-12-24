@@ -412,6 +412,8 @@ typedef enum od2_error_code {
     OD2_ERROR_HOMING_IN_PROGRESS = 0x100D,
     OD2_ERROR_COMMAND_ID_CONFLICT = 0x100E,
     OD2_ERROR_CANCELED_BY_STOP = 0x100F,
+    /* 非随动外伸过程中 TOF 检测到近障并停车时上报的受阻错误码。 */
+    OD2_ERROR_TOF_OBSTACLE = 0x1010,
 } od2_error_code_t;
 
 /** 编译期检查系统通知框架可承载命令对象。 */
