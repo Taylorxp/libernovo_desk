@@ -1038,3 +1038,20 @@
 - 证据：真机日志稳定期全量间隔约 3000 ms、变化期增量约 210 ms、分片间隔约 101 ms；全量序列与增量 base 连续，无发送失败。
 - 状态：已通过全功能烟测。
 - 遗留风险：空闲时没有变化增量，adapter 2 s 新鲜度诊断会提示延迟，但全量仍按约定 3 s 到达且 state_ready=true。
+
+## 桌面故障码 0x0E 锁存导致压力膜基线长期不更新（2026-12-23，已修改待验证）
+
+- 现象：`log_20261222202108.log` 中 20:35:50 后压力膜基线一直为 `base_a=1617 base_b=3691`，持续约 13.5 小时；期间每秒打印 `Pressure feedback invalid ... desk_error_code=14`，但桌面静止检查仍能通过。
+- 原因（直接证据）：20:35:53 控制器上报一次 `Desk fault code=0x0E`（H01 工作制保护）；固件 `consume_feedback()` 只在收到错误帧且错误码为 0 时清故障，而 JCB35N 协议正常状态用 `0x01` 高度帧回复、附录没有 `0x00` 清错码，因此故障标记永久锁存；压力保护 `prv_calibration_feedback_is_valid()` 又把桌面 `error_code != 0` 当作反馈无效，导致候选窗口仍滚动但自动/手动基线提交全被门控。同时每秒重复急停调用 `stop_and_discard_rx()` 会清空 RX 缓冲，可能丢弃恢复帧。
+- 解决：`consume_feedback()` 收到正常高度帧即解除锁存故障，同一故障仅首次或错误码变化时急停；`prv_calibration_feedback_is_valid()` 不再检查桌面故障码；D2 状态帧新增偏移 58 `desk_error_code`，`od_studio` 桌面端与网页端显示 H01 文案并高亮。
+- 证据：日志第 25075 行为最后一条 `Pressure baseline updated`，第 25192 行 `Desk fault code=0x0E`，之后 47096 条 `feedback invalid` 且 `Desk fault cleared` 为 0；`od2_pressure_guard.c` 原先的反馈门控路径（`feedback_valid` → `automatic_allowed_a/b` → `prv_commit_automatic_calibration()`）；协议 PDF 6.2.1/6.2.2 状态回复定义。
+- 状态：源码与文档已修改，语法检查通过；未编译、烧录或实机验证。
+- 遗留风险：需实机确认控制器故障后是否确实恢复 `0x01` 高度帧、H01 期间上位机/网页显示与恢复后基线自动更新；帧长从 64 增至 65 字节，旧上位机不兼容。
+
+## 压力膜阈值钳到 0/4095 导致饱和边界无法触发（2026-12-23，已修改待验证）
+
+- 现象：当 `baseline ± delta` 越过 ADC 量程并被钳到 0/4095 时，即使压力膜受压到达 0 或 4095，也无法触发遇阻回退。
+- 原因（直接证据）：旧触发判定使用 `deviation > delta || deviation < -delta`，且上位机将阈值钳到 0/4095；例如 `baseline=154, delta=400` 时下限显示 0，但 filtered=0 的偏差仅 -154，不满足 `< -400`；`baseline=4095, delta=400` 时上限显示 4095，但 filtered=4095 偏差为 0，不满足 `> 400`。
+- 解决：固件与上位机/网页统一将有效上下限钳位到 5..4085，固件按钳位后的 `filtered < lower || filtered > upper` 判定，并增加钳位日志。
+- 状态：源码与文档已修改，`git diff --check` 通过；未编译、烧录或实机验证。
+- 遗留风险：当前新膜空载接近 4095，`baseline + delta` 会被钳到 4085，未受压 4086..4095 可能误触发；需实机验证并确认是否需按方向或基准范围进一步限制。

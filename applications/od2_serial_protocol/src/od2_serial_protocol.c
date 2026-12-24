@@ -31,9 +31,9 @@ enum {
     PROTOCOL_TASK_STACK_BYTES = 4096U,
     PROTOCOL_TASK_PRIORITY = 3U,
     PROTOCOL_PERIOD_MS = 10U, /**< 状态帧周期与压力膜 10 ms 采样对齐。 */
-    FRAME_MAX_BYTES = 64U,
-    /* 43 字节基础状态 + 15 字节压力膜遥测（43..57），总长 58。 */
-    STATE_PAYLOAD_BYTES = 58U,
+    FRAME_MAX_BYTES = 65U,
+    /* 43 字节基础状态 + 15 字节压力膜遥测（43..57）+ 1 字节桌面故障码（58），总长 59。 */
+    STATE_PAYLOAD_BYTES = 59U,
     FRAME_HEADER_BYTES = 2U,
     FRAME_CRC_BYTES = 2U,
     FRAME_PREFIX_BYTES = 2U,
@@ -69,6 +69,8 @@ static portMUX_TYPE s_sequence_lock = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_last_write_error_log_us;
 /* 记录是否已打印过母线电流字段上线日志，避免 50 Hz 周期重复打印。 */
 static bool s_bus_current_logged;
+/* 记录上次上报给上位机的桌面故障码，用于变化时打印一次日志。 */
+static uint8_t s_last_reported_desk_error_code;
 
 typedef enum receive_state {
     RECEIVE_HEAD_0 = 0,
@@ -248,6 +250,13 @@ static void publish_state(void)
     /* 偏移 54..57 追加压力膜 A/B 原始 ADC 计数；-1 表示尚未取得或无效。 */
     put_u16(payload, 54U, (uint16_t)pressure.raw_a);
     put_u16(payload, 56U, (uint16_t)pressure.raw_b);
+    /* 偏移 58 上报桌面控制器当前故障码（如 0x0E/0x0F 显示 H01），无故障固定为 0。 */
+    const uint8_t desk_error_code = desk.error_valid ? desk.error_code : 0U;
+    payload[58] = desk_error_code;
+    if (desk_error_code != s_last_reported_desk_error_code) {
+        APP_LOGI(TAG, "State frame desk fault code updated code=0x%02X", (unsigned)desk_error_code);
+        s_last_reported_desk_error_code = desk_error_code;
+    }
     send_frame(FRAME_CMD_STATE, payload, sizeof(payload));
 }
 
