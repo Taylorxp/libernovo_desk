@@ -1142,3 +1142,10 @@
 - 文档：`docs/protocol/od2_binary_protocol_v2.zh.md`、`applications/od2_serial_protocol/README.md`、`docs/压力膜/防撞逻辑说明.md` 以及 `od_studio` 协议文档已同步更新。
 - 验证情况：仅完成源码与语法检查，未执行固件编译、烧录、上位机 pytest 或设备运行。
 - 遗留事项：协议帧长变为 65 字节，旧版上位机/网页解析 59 字节状态帧会拒绝，需要与更新后的 `od_studio` 配套使用；实测确认 H01 上报及故障恢复后基线自动更新。
+
+## 压力膜触发阈值钳位调整（2026-12-23，待编译与实机验证）
+
+- `applications/od2_pressure_guard/src/od2_pressure_guard.c`：新增 `PRESSURE_FILM_TRIGGER_LIMIT_MIN_RAW=5`、`PRESSURE_FILM_TRIGGER_LIMIT_MAX_RAW=4085`；`prv_obstacle_channel_mask()` 改为按单路 `baseline ± delta` 后钳位到 5..4085，再以 `filtered < lower || filtered > upper` 判定越限；新增 `prv_trigger_limit_clamp()`、`prv_channel_over_limit()` 及钳位限频日志 `Pressure trigger limit clamped channel=.. baseline=.. delta=.. raw_lower=.. raw_upper=.. lower=.. upper=.. filtered=.. over_limit=..`。
+- `od_studio` 桌面端 `od2_protocol.py`、CSV/HTML 波形报告模板，网页端 `commands.js`、`csv-report.js` 与固件仓 `index.html` 同步改为 5..4085 钳位；更新 `tests/test_od2_protocol.py` 与上位机/固件协议说明文档。
+- 预期影响：阈值落出 ADC 量程时不再钳到 0/4095，到达 0/4095 饱和边界可以越限触发；但空载基准接近 4095 时上限会被钳到 4085，未受压 4086..4095 可能满足 `filtered > upper`，需实机确认是否误触发。
+- 验证情况：仅完成源码审阅与 `git diff --check`，未执行固件编译、烧录或实机验证。
