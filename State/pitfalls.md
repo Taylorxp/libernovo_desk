@@ -1,3 +1,12 @@
+## 直连 BLE 连接后未停止广播导致并发连接覆盖当前连接（2026-12-24，已修复并实机验证）
+
+- 现象：旧 Novi 正在通过 BLE 控制档位时，另一中心设备接入；随后电脑侧 `gear_run` 写请求返回 `WRITE_NOT_PERMITTED`，Adapter 撤销链路，界面显示蓝牙断开。
+- 原因（直接证据）：`gap_event()` 在 `BLE_GAP_EVENT_CONNECT` 成功分支没有停止 `BLE_ADV_INSTANCE` 可连接广播，且 NimBLE 最大连接数配置为 3；任何新连接都会覆盖全局 `s_connection`，后续原连接的 GATT 请求因 `connection != s_connection` 被拒绝。补充实机验证时发现，资源统计和 MTU 轮询复用 `s_unpair_event`，其 `IDLE` 分支无条件调用 `start_advertising()`，会在已连接状态下周期性重开广播。
+- 解决：连接成功时停止直连广播；已有活动连接时终止新连接且不覆盖 `s_connection`；断开事件仅在当前活动连接释放后恢复广播；`start_advertising()` 入口禁止在清理配对或已有活动连接时启动广播；解绑清理路径继续在静默窗口结束后恢复广播。
+- 证据：`applications/od2_ble/src/od2_ble.c` 的 `gap_event()` 与 `request_access()`；设备日志显示两个连接并存后，旧连接收到 `WRITE_NOT_PERMITTED`。
+- 当前状态：已解决并完成实机验证。串口确认连接后停止广播、断开和解绑后恢复广播；Windows BLE 扫描确认连接期间目标广播命中为 0，断开及解绑后重新发现目标；重新连接后目标广播再次消失。
+- 遗留风险：手控器 SW5 长按解绑尚未单独按键实测；其与 Novi 解绑共用同一固件解绑状态机。
+
 ## Adapter 当前档位缺失且 active 观察值不变化（2026-12-22，已修复并实机验证）
 
 - 现象：Adapter `desk.height/current_gear` 不更新；上层观察 `desk.gear/active` 长期为 false。

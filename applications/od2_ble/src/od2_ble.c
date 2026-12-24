@@ -369,8 +369,8 @@ static void prv_recover_security_failure(uint16_t connection)
 /* 配置单一可连接广播；Mesh 协议栈广播在同一 Host 内独立运行。 */
 static int start_advertising(void)
 {
-    // 清配对期间禁止新直连，Mesh 广播实例不受影响。
-    if (od2_ble_unpair_phase(NULL) != OD2_BLE_UNPAIR_IDLE) {
+    // 清配对或已有活动连接时禁止开启直连广播，Mesh 广播实例不受影响。
+    if (od2_ble_unpair_phase(NULL) != OD2_BLE_UNPAIR_IDLE || s_connection != BLE_HS_CONN_HANDLE_NONE) {
         return 0;
     }
     if (ble_gap_ext_adv_active(BLE_ADV_INSTANCE)) {
@@ -700,7 +700,20 @@ static int gap_event(struct ble_gap_event *event, void *argument)
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
-            s_connection = event->connect.conn_handle;
+            const uint16_t incoming_connection = event->connect.conn_handle;
+            const int advertising_stop_status = ble_gap_ext_adv_active(BLE_ADV_INSTANCE) ?
+                ble_gap_ext_adv_stop(BLE_ADV_INSTANCE) : 0;
+            /* 连接成功后立即关闭可连接广播，避免其它中心设备抢占连接。 */
+            if (s_connection != BLE_HS_CONN_HANDLE_NONE) {
+                const int terminate_status = ble_gap_terminate(incoming_connection, BLE_ERR_REM_USER_CONN_TERM);
+                ESP_LOGW(TAG, "BLE concurrent connection rejected conn=%u active=%u adv_stop=%d terminate=%d",
+                         (unsigned)incoming_connection, (unsigned)s_connection, advertising_stop_status,
+                         terminate_status);
+                break;
+            }
+            ESP_LOGI(TAG, "BLE direct advertising stopped conn=%u status=%d", (unsigned)incoming_connection,
+                     advertising_stop_status);
+            s_connection = incoming_connection;
             s_notify_exhaustion_logged = false;
             // 停广播前已经在途的新连接不进入配对，等待本轮解绑完成。
             if (od2_ble_unpair_phase(NULL) != OD2_BLE_UNPAIR_IDLE) {
@@ -728,9 +741,10 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             (void)start_advertising();
         }
         break;
-    case BLE_GAP_EVENT_DISCONNECT:
+    case BLE_GAP_EVENT_DISCONNECT: {
+        const bool is_active_connection = event->disconnect.conn.conn_handle == s_connection;
         prv_log_connection_state("BLE disconnected", &event->disconnect.conn, event->disconnect.reason);
-        if (event->disconnect.conn.conn_handle == s_connection) {
+        if (is_active_connection) {
             s_connection = BLE_HS_CONN_HANDLE_NONE;
             s_mtu = BLE_ATT_MTU_DFLT;
             s_response_subscribed = false;
@@ -744,13 +758,14 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         }
         const od2_ble_unpair_phase_t unpair_phase = od2_ble_unpair_phase(NULL);
         // 排空前主动断线或对端提前断链都会取消本轮，避免在途数据尚未完成时删除密钥。
-        if (unpair_phase == OD2_BLE_UNPAIR_PREPARING || unpair_phase == OD2_BLE_UNPAIR_READY ||
-            unpair_phase == OD2_BLE_UNPAIR_DRAINING) {
+        if (is_active_connection &&
+            (unpair_phase == OD2_BLE_UNPAIR_PREPARING || unpair_phase == OD2_BLE_UNPAIR_READY ||
+             unpair_phase == OD2_BLE_UNPAIR_DRAINING)) {
             ESP_LOGW(TAG, "BLE unpair connection lost before drain phase=%u reason=%d", (unsigned)unpair_phase,
                      event->disconnect.reason);
             od2_ble_unpair_cancel(od2_ble_unpair_phase(NULL));
         }
-        if (ble_hs_synced() && unpair_phase != OD2_BLE_UNPAIR_CLEARING) {
+        if (is_active_connection && ble_hs_synced() && unpair_phase != OD2_BLE_UNPAIR_CLEARING) {
             (void)start_advertising();
         }
         // 删除必须晚于断线后的协议栈存储收尾，由协议任务重试时投递 Host 事件。
@@ -760,6 +775,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             ESP_LOGI(TAG, "BLE unpair cleanup scheduled after disconnect reason=%d", event->disconnect.reason);
         }
         break;
+    }
     case BLE_GAP_EVENT_REPEAT_PAIRING:
         return handle_repeat_pairing(&event->repeat_pairing);
     case BLE_GAP_EVENT_MTU:
