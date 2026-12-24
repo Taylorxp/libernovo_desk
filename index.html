@@ -246,6 +246,9 @@ const maxPoints = 3600;
 /* ADC 为 12 bit、12 dB 衰减，上位机按 3300 mV 满量程换算打压电压波形。 */
 const ADC_RAW_MAX = 4095;
 const ADC_FULL_SCALE_MV = 3300;
+// 压力膜触发阈值钳位到 5..4085，避免阈值压到 ADC 饱和边界后无法显示或触发。
+const PRESSURE_TRIGGER_LIMIT_MIN_RAW = 5;
+const PRESSURE_TRIGGER_LIMIT_MAX_RAW = 4085;
 const series = {
   desk: [], tray: [], tof: [], speed: [], current: [],
   pressureA: [], pressureB: [], pressureVoltA: [], pressureVoltB: [],
@@ -725,9 +728,10 @@ function drawPressureChannel(canvasId, list, baselineRaw, color, isVoltage) {
   const delta = latest ? latest.pressureDelta : null;
   const convert = isVoltage ? rawToMv : (value) => value;
   const baseline = baselineRaw !== null && baselineRaw >= 0 ? convert(baselineRaw) : null;
-  const upper = baseline !== null && delta !== null ? convert(baselineRaw + delta) : null;
-  // 下限低于 ADC 量程 0 时按 0 显示，避免低基准场景出现负数阈值。
-  const lower = baseline !== null && delta !== null ? convert(Math.max(0, baselineRaw - delta)) : null;
+  const clampLimit = (value) => Math.min(PRESSURE_TRIGGER_LIMIT_MAX_RAW, Math.max(PRESSURE_TRIGGER_LIMIT_MIN_RAW, value));
+  const upper = baseline !== null && delta !== null ? convert(clampLimit(baselineRaw + delta)) : null;
+  // 下限钳位到 5、上限钳位到 4085，与固件触发判定保持一致，避免阈值落在 ADC 饱和边界。
+  const lower = baseline !== null && delta !== null ? convert(clampLimit(baselineRaw - delta)) : null;
   const scale = [...filteredValues, ...rawValues, ...[baseline, upper, lower].filter((value) => value !== null)];
   const [min, max] = range(scale);
   const endX = list[list.length - 1].x;

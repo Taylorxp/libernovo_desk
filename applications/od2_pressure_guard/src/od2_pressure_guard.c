@@ -27,6 +27,8 @@ enum {
     PRESSURE_FILM_CALIBRATION_SPAN_A_RAW = 128,       /**< A 路候选窗口允许极差。 */
     PRESSURE_FILM_CALIBRATION_SPAN_B_RAW = 256,       /**< B 路候选窗口允许极差。 */
     PRESSURE_FILM_RAW_MAX = 4095,                     /**< 12-bit ADC 满量程计数。 */
+    PRESSURE_FILM_TRIGGER_LIMIT_MIN_RAW = 5,          /**< 触发上下限最小有效阈值，避开 ADC 0 饱和边界。 */
+    PRESSURE_FILM_TRIGGER_LIMIT_MAX_RAW = 4085,       /**< 触发上下限最大有效阈值，避开 ADC 4095 饱和边界。 */
     PRESSURE_FILM_DELTA_RAW = 400,                    /**< 默认触发绝对偏差，单位 ADC 计数。 */
     PRESSURE_FILM_SAMPLE_TIMEOUT_MS = 500,            /**< 保护采样允许最大年龄。 */
     PRESSURE_FILM_FEEDBACK_TIMEOUT_MS = 500,          /**< 位置反馈允许最大年龄。 */
@@ -137,6 +139,8 @@ static bool s_is_started;
 /* 记录候选窗口重置与越限门控日志的上次打印时刻，用于限频避免刷屏。 */
 static uint32_t s_calibration_reset_log_ms;
 static uint32_t s_calibration_gate_log_ms;
+/* 记录触发阈值发生钳位时的上次日志时刻，避免高频重复打印。 */
+static uint32_t s_trigger_limit_clamp_log_ms;
 /* 记录桌面故障期间继续校准是否已打印，避免每次采样重复输出。 */
 static bool s_desk_fault_calibration_logged;
 
@@ -293,25 +297,56 @@ static bool prv_pressure_sample_is_fresh(uint32_t now_ms)
     return (present_mask & s_guard.trigger_mask) == s_guard.trigger_mask;
 }
 
-/* 比较两路滤波值与各自基准，返回严格超过 delta 的通道位。 */
+/* 把单路触发阈值钳位到 5..4085，避免阈值压到 ADC 饱和边界后无法触发。 */
+static uint32_t prv_trigger_limit_clamp(int32_t limit_raw)
+{
+    if (limit_raw < PRESSURE_FILM_TRIGGER_LIMIT_MIN_RAW) {
+        return PRESSURE_FILM_TRIGGER_LIMIT_MIN_RAW;
+    }
+    if (limit_raw > PRESSURE_FILM_TRIGGER_LIMIT_MAX_RAW) {
+        return PRESSURE_FILM_TRIGGER_LIMIT_MAX_RAW;
+    }
+    return (uint32_t)limit_raw;
+}
+
+/* 按钳位后的上下限判断单路越限；阈值发生钳位时限频记录基线、偏差与有效阈值。 */
+static bool prv_channel_over_limit(uint8_t channel_index, int32_t filtered)
+{
+    const pressure_film_calibration_t *calibration = prv_calibration_state(channel_index);
+    if (filtered < 0 || !calibration->ready) {
+        return false;
+    }
+    const int32_t baseline_raw = (int32_t)calibration->baseline_raw;
+    const int32_t delta_raw = (int32_t)s_guard.delta_raw;
+    const int32_t raw_lower = baseline_raw - delta_raw;
+    const int32_t raw_upper = baseline_raw + delta_raw;
+    const int32_t lower = (int32_t)prv_trigger_limit_clamp(raw_lower);
+    const int32_t upper = (int32_t)prv_trigger_limit_clamp(raw_upper);
+    const bool over_limit = filtered < lower || filtered > upper;
+
+    if ((raw_lower != lower || raw_upper != upper) &&
+        (s_trigger_limit_clamp_log_ms == 0U || s_guard.sampled_ms - s_trigger_limit_clamp_log_ms >= 1000U)) {
+        s_trigger_limit_clamp_log_ms = s_guard.sampled_ms;
+        APP_LOGI(TAG,
+                 "Pressure trigger limit clamped channel=%s baseline=%ld delta=%u raw_lower=%ld raw_upper=%ld "
+                 "lower=%ld upper=%ld filtered=%ld over_limit=%u",
+                 prv_channel_name(channel_index), (long)baseline_raw, (unsigned)s_guard.delta_raw,
+                 (long)raw_lower, (long)raw_upper, (long)lower, (long)upper, (long)filtered,
+                 (unsigned)over_limit);
+    }
+    return over_limit;
+}
+
+/* 比较两路滤波值与各自钳位后的上下限，返回越限通道位。 */
 static uint8_t prv_obstacle_channel_mask(void)
 {
-    const int32_t filtered_a = prv_filtered_raw(0U);
-    const int32_t filtered_b = prv_filtered_raw(1U);
-    const int32_t delta_raw = (int32_t)s_guard.delta_raw;
     uint8_t mask = 0U;
 
-    if (filtered_a >= 0 && s_guard.calibration_a.ready) {
-        const int32_t deviation = filtered_a - (int32_t)s_guard.calibration_a.baseline_raw;
-        if (deviation > delta_raw || deviation < -delta_raw) {
-            mask |= BSP_PRESSURE_FILM_CHANNEL_A_MASK;
-        }
+    if (prv_channel_over_limit(0U, prv_filtered_raw(0U))) {
+        mask |= BSP_PRESSURE_FILM_CHANNEL_A_MASK;
     }
-    if (filtered_b >= 0 && s_guard.calibration_b.ready) {
-        const int32_t deviation = filtered_b - (int32_t)s_guard.calibration_b.baseline_raw;
-        if (deviation > delta_raw || deviation < -delta_raw) {
-            mask |= BSP_PRESSURE_FILM_CHANNEL_B_MASK;
-        }
+    if (prv_channel_over_limit(1U, prv_filtered_raw(1U))) {
+        mask |= BSP_PRESSURE_FILM_CHANNEL_B_MASK;
     }
     return mask;
 }
