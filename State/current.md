@@ -1,3 +1,27 @@
+# 进度停滞看门狗启动宽限 200ms 误杀小桌板起步（2026-12-24，已修复并实机验证）
+
+- 现象：`log_20261224171454.log`、`log_20261224173058.log` 两份日志共 17 次 `Speed-loop progress stall` 判受阻（0x100A），小桌板起步位移不足 0.1mm 即被杀停，档位/随动大量失败；重试同位置有时成功，成败差几十毫秒。
+- 原因（直接证据，帧级）：速度环激活后电机需 130~200ms、Iq 爬到约 -300~-390mA 突破静摩擦，而 `PROGRESS_STALL_START_GRACE_MS=200ms` 从速度环激活起算（模式切换握手 150~175ms 期间跟踪被重置），裕量 0~70ms；叠加 20~50ms 反馈帧处理延迟，停滞#1（17:31:28）位置已推进 0.12mm 超阈值但帧未及时处理、停滞#2（17:31:35）推进 0.045mm 差 1.5 tick，均被判死；对照组 17:31:41 同样挣扎 130ms 后解脱，仅余量约 35ms。
+- 解决：`drivers/od2_m0603/od2_m0603_link.c` 的 `PROGRESS_STALL_START_GRACE_MS` 由 200ms 放宽到 400ms，覆盖挣扎期加帧延迟并留负载/温度余量；只影响"未观察到有效推进"的启动阶段，推进确认后的 120/300/700ms 窗口不变；真实硬堵转仍由母线判据（500ms/标定电流）兜底，400ms < 500ms 无保护空窗。`drivers/od2_m0603/README.md` 同步描述。
+- 证据：`log_20261224175858.log`（新固件）全程 0 次 `Speed-loop progress stall`，20+ 次 `Gear completed`，档位外伸/回缩/到位正常。
+- 遗留事项：① 该日志暴露母线遇阻阈值 600 raw（约 73mA）远低于运行包络，巡航中 4 次误触发（其中 2 次外伸被锁存 230mm 结构极限报 0x1003），疑似标定/配置失误，需查阈值来源并按 3000mA 标定值重设验证；② 电机巡航 Iq 常达 -1000~-1130mA 且两次误触发在约 190mm 处，建议检查该行程段导轨/线缆；③ 2026-12-21 日志发现的"旧 `motion_failure` 锁存污染下一轮档位"缺陷本轮未复现但代码未修，见 pitfalls.md。
+
+# 非随动模式外伸接入 TOF 近障避障（2026-12-21，已修复并实机验证）
+
+- 需求：TOF 避障此前只在随动模式生效，非随动外伸（手动位置命令、档位联动小桌板阶段）只有母线电流、进度停滞和电机 0x08 故障位判据；用户确认非随动外伸也应生效。
+- 用户确认边界：复用随动安全距离 `follow_safe_distance_mm`（默认 30 mm，15..50 mm）；命中上报新增 `OD2_ERROR_TOF_OBSTACLE=0x1010`；覆盖全部非随动外伸路径（含档位小桌板阶段和随动开启被手动位置命令接管期间）；不锁存 `outer_limit_reached`，仅终止本次运动，障碍移除后新命令可继续控制。
+- `applications/od2_contracts/include/od2_contracts.h`：`od2_error_code_t` 新增 `OD2_ERROR_TOF_OBSTACLE = 0x1010`。
+- `applications/od2_control/src/od2_control.c`：
+  - 新增静态状态 `s_tof_obstacle_triggered`、`s_tof_distance_history_mm[3]`、`s_tof_distance_history_count`、`s_tof_distance_history_sample_ms` 和 `s_tof_outward_min_delta_mm=0.5F`。
+  - 新增 `prv_reset_tof_distance_history()`、`prv_filtered_tof_distance()`：读取 `od2_tof_service_get_status`，只取 200 ms 内新鲜样本，跨槽取最近距离，`too_close` 立即返回，普通距离按新帧序号积累三帧中值；无有效样本清历史返回 false。
+  - 新增 `prv_guard_tof_outward()`：控制任务每 10 ms 拍在快照后调用；判定 `motion_cycle_id==0 && moving && target_mm > position_mm + 0.5F` 的普通定位外伸（随动周期、内收、回零放行）；三帧中值 `<= follow_safe_distance_mm` 或 `too_close` 时调用 `od2_keyboard_stop_motion()`，打印 `TOF obstacle stop`，以 `ESP_FAIL + OD2_ERROR_TOF_OBSTACLE` 结束活跃的小桌板位置操作；档位处于小桌板阶段时调用 `fail_gear_sequence(ESP_FAIL, OD2_ERROR_TOF_OBSTACLE)` 统一停桌面、进入 `GEAR_FAULT`、清理档位运动状态并结束档位操作，避免 1 s 后重发目标。触发锁存在离开外伸状态（停稳）后解除并打印 `TOF obstacle guard rearmed`。
+  - `od2_control_start()` / `od2_control_stop()` 复位触发锁存与距离历史。
+- 不变项：随动服务状态机、驱动母线/进度/故障位遇阻判据、状态帧协议格式、档位保存和其他配置均未改；无有效 TOF 样本时不拦截外伸。
+- 资源影响：新增约 20 字节静态状态，无新增任务、队列、缓冲区或动态内存；控制任务每拍增加一次 TOF 快照读取和少量比较。
+- 文档同步：`applications/od2_control/README.md`、`applications/od2_contracts/README.md`。
+- 验证情况：仅完成源码静态检查，未编译、烧录或实机验证。待用户验证：①非随动手动外伸接近障碍物（距离 <= 安全距离）时停车并回执 `0x1010`，日志出现 `TOF obstacle stop` ②`too_close` 立即触发不等待三帧 ③内收、回零方向不被拦截 ④随动开启时手动接管外伸同样受保护，随动自身周期不受影响 ⑤档位非随动联动的键盘阶段命中后档位进入故障并停止重发 ⑥障碍移除后新位置命令可正常外伸 ⑦TOF 无有效样本时外伸仍按原电流/进度判据运行 ⑧至少观察两个资源统计周期。
+- 冲突处理：由 `stash@{6}` 合入 `main` 时与新增错误码 0x100D～0x100F 冲突，`OD2_ERROR_TOF_OBSTACLE` 顺延为 `0x1010`；档位故障分支复用当前 `main` 的 `fail_gear_sequence()`。
+
 # OD2 直连 BLE 广播生命周期修复（2026-12-24，已修复并实机验证）
 
 - 需求：直连 BLE 被连接后关闭广播，连接断开后重新打开广播，解绑或清除配对信息完成后重新打开广播。

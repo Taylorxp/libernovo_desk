@@ -27,7 +27,8 @@ enum {
     /* 普通定位最后 20 mm 进入减速区，仍需确认位置是否真的停滞。 */
     PROGRESS_STALL_DECEL_MARGIN_MM = 20,
     PROGRESS_STALL_CONFIRM_MS = 120U,
-    PROGRESS_STALL_START_GRACE_MS = 200U,
+    /* 启动宽限需覆盖静摩擦挣扎期（实测 130~200ms）加反馈帧延迟，真实硬堵转仍由母线判据兜底。 */
+    PROGRESS_STALL_START_GRACE_MS = 400U,
     /* 普通定位近目标仍要触发看门狗，缩短确认时间避免持续外顶。 */
     NEAR_TARGET_PROGRESS_STALL_CONFIRM_MS = 300U,
     FOLLOW_PROGRESS_STALL_CONFIRM_MS = 700U,
