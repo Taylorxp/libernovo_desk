@@ -1,17 +1,56 @@
 /**
  * @file app_log.h
- * @brief 统一项目日志宏，保持英文日志正文和模块标签。
+ * @brief 升降桌统一日志接口与平台后端适配。
  */
-#ifndef OD2_PLATFORM_APP_LOG_H
-#define OD2_PLATFORM_APP_LOG_H
 
-#include "esp_log.h"
+#pragma once
 
-/* 以下宏只用于项目日志，格式参数按 ESP-IDF 规则检查。 */
-#define APP_LOGE(tag, format, ...)               ESP_LOGE(tag, format, ##__VA_ARGS__)
-#define APP_LOGW(tag, format, ...)               ESP_LOGW(tag, format, ##__VA_ARGS__)
-#define APP_LOGI(tag, format, ...)               ESP_LOGI(tag, format, ##__VA_ARGS__)
-#define APP_LOGD(tag, format, ...)               ESP_LOGD(tag, format, ##__VA_ARGS__)
-#define APP_LOG_BUFFER_HEX_INFO(tag, data, size) ESP_LOG_BUFFER_HEX_INFO(tag, data, size)
+/* 默认使用 ESP-IDF；独立 host 测试可显式选择 NONE。 */
+#if !defined(CONFIG_APP_LOG_BACKEND_ESP_IDF) && !defined(CONFIG_APP_LOG_BACKEND_NONE)
+#define CONFIG_APP_LOG_BACKEND_ESP_IDF 1
+#endif /* !CONFIG_APP_LOG_BACKEND_ESP_IDF && !CONFIG_APP_LOG_BACKEND_NONE */
 
-#endif /* !OD2_PLATFORM_APP_LOG_H */
+#if defined(CONFIG_APP_LOG_BACKEND_ESP_IDF) && defined(CONFIG_APP_LOG_BACKEND_NONE)
+#error "Select exactly one app_log backend"
+#elif defined(CONFIG_APP_LOG_BACKEND_ESP_IDF)
+
+#include "app_log_backend_esp_idf.h"
+
+#elif defined(CONFIG_APP_LOG_BACKEND_NONE)
+
+/** 保留编译引用，关闭日志时不执行实参。 */
+static inline void app_log_discard(const char *tag, const char *format, ...)
+{
+    (void)tag;
+    (void)format;
+}
+
+/** 关闭日志时保留类型检查且不执行实参。 */
+#define APP_LOG_DISCARD(...)              \
+    do {                                  \
+        if (0) {                          \
+            app_log_discard(__VA_ARGS__); \
+        }                                 \
+    } while (0)
+
+/** 丢弃 Error 级别日志。 */
+#define APP_LOGE(...) APP_LOG_DISCARD(__VA_ARGS__)
+/** 丢弃 Warning 级别日志。 */
+#define APP_LOGW(...) APP_LOG_DISCARD(__VA_ARGS__)
+/** 丢弃 Info 级别日志。 */
+#define APP_LOGI(...) APP_LOG_DISCARD(__VA_ARGS__)
+/** 丢弃 Debug 级别日志。 */
+#define APP_LOGD(...) APP_LOG_DISCARD(__VA_ARGS__)
+/** 丢弃 Verbose 级别日志。 */
+#define APP_LOGV(...) APP_LOG_DISCARD(__VA_ARGS__)
+/** 丢弃十六进制缓冲区日志。 */
+#define APP_LOG_BUFFER_HEX_INFO(tag, data, size) \
+    do {                                         \
+        if (0) {                                 \
+            (void)(tag);                         \
+            (void)(data);                        \
+            (void)(size);                        \
+        }                                        \
+    } while (0)
+
+#endif /* CONFIG_APP_LOG_BACKEND_ESP_IDF && CONFIG_APP_LOG_BACKEND_NONE */
