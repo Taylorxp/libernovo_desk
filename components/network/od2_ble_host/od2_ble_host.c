@@ -1,8 +1,8 @@
 /**
- * @file od2_ble.c
+ * @file od2_ble_host.c
  * @brief 创建唯一 NimBLE Host，注册直连 GATT 并启动 Mesh 与统一广播。
  */
-#include "od2_ble.h"
+#include "od2_ble_host.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -35,12 +35,7 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 #include "desk_ble_frame.h"
-#include "od2_ble_internal.h"
-#include "od2_ble_jobs.h"
-#include "od2_ble_ota_internal.h"
 #include <stdatomic.h>
-#include "od2_console.h"
-#include "od2_supervisor.h"
 
 void ble_store_config_init(void);
 #if CONFIG_APP_ENABLE_BLE_MESH && CONFIG_BLE_MESH_USE_BLE_50
@@ -72,6 +67,8 @@ _Static_assert(BLE_ADV_INSTANCE != CONFIG_BLE_MESH_ADV_INST_ID &&
                "OD2 direct advertising instance conflicts with BLE Mesh");
 
 static const char *TAG = "od2_ble";
+/* 由组合根安装，整个固件生命周期内有效；SDK Host 不依赖业务状态实现。 */
+static const od2_ble_host_hooks_t *hooks_;
 static const ble_uuid128_t s_service_uuid =
     BLE_UUID128_INIT(0x7c, 0x11, 0x4a, 0xea, 0x77, 0x00, 0x92, 0xa2,
                      0x0e, 0x48, 0x90, 0xd7, 0xd2, 0x66, 0x9e, 0x92);
@@ -89,7 +86,9 @@ static SemaphoreHandle_t s_sync_signal;
 static uint16_t s_identity_handle;
 static uint16_t s_request_handle;
 static uint16_t s_response_handle;
-static uint16_t s_connection = BLE_HS_CONN_HANDLE_NONE;
+static atomic_uint_least16_t s_connection = BLE_HS_CONN_HANDLE_NONE;
+static atomic_bool s_response_subscribed;
+static portMUX_TYPE session_lock_ = portMUX_INITIALIZER_UNLOCKED;
 static atomic_uint_least32_t session_generation_;
 /** GAP 所有者在连接边界推进代次；协议任务用它识别排队期间的旧连接。 */
 uint32_t od2_ble_session_generation(void)
@@ -97,14 +96,17 @@ uint32_t od2_ble_session_generation(void)
     return atomic_load(&session_generation_);
 }
 /** 唯一 Host 生命周期写点：在传播新代次时使所有未领取的旧作业失效。 */
-static void advance_session(void)
+static void advance_session(uint16_t handle)
 {
+    portENTER_CRITICAL(&session_lock_);
+    s_connection = handle;
+    s_response_subscribed = false;
     const uint32_t next = atomic_fetch_add(&session_generation_, 1U) + 1U;
-    od2_ble_jobs_session_changed(next);
+    portEXIT_CRITICAL(&session_lock_);
+    hooks_->session_changed(next);
 }
 static bool s_notify_exhaustion_logged;
 static uint16_t s_mtu;
-static bool s_response_subscribed;
 static bool s_advertising_configured;
 static bool s_mtu_exchange_requested;
 /* MTU 延迟重试由现有维护事件推进，不新增任务或队列。 */
@@ -175,7 +177,7 @@ static int identity_access(uint16_t connection, uint16_t attribute,
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
     }
     size_t length = 0U;
-    if (od2_ble_protocol_encode_identity(s_identity_buffer, sizeof(s_identity_buffer), &length) != ESP_OK ||
+    if (hooks_->identity(s_identity_buffer, sizeof(s_identity_buffer), &length) != ESP_OK ||
         context->offset > length ||
         os_mbuf_append(context->om, s_identity_buffer + context->offset, length - context->offset) != 0) {
         return BLE_ATT_ERR_UNLIKELY;
@@ -201,7 +203,7 @@ static int request_access(uint16_t connection, uint16_t attribute, struct ble_ga
         os_mbuf_copydata(context->om, 0, length, s_request_buffer) != 0) {
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
-    return od2_ble_protocol_submit_frame(s_request_buffer, length) == ESP_OK ? 0
+    return hooks_->receive(s_request_buffer, length) == ESP_OK ? 0
                                                                             : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
@@ -524,7 +526,7 @@ static void unpair_host_event(struct ble_npl_event *event)
 }
 
 /* 手控器仅排队请求，已有请求合并；Host 未启动时明确拒绝。 */
-esp_err_t od2_ble_request_unpair(void)
+esp_err_t od2_ble_host_request_unpair(void)
 {
     portENTER_CRITICAL(&s_unpair_lock);
     const bool started = s_started;
@@ -642,7 +644,7 @@ void od2_ble_unpair_cancel(uint32_t generation)
     }
 }
 /* 手控器消费一次直连电脑密钥删除成功状态，再与 Mesh 退网结果组合提示。 */
-uint32_t od2_ble_take_unpair_success(void)
+uint32_t od2_ble_host_take_unpair_success(void)
 {
     bool pending = false;
     portENTER_CRITICAL(&s_unpair_lock);
@@ -727,8 +729,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             }
             ESP_LOGI(TAG, "BLE direct advertising stopped conn=%u status=%d", (unsigned)incoming_connection,
                      advertising_stop_status);
-            advance_session();
-            s_connection = incoming_connection;
+            advance_session(incoming_connection);
             s_notify_exhaustion_logged = false;
             // 停广播前已经在途的新连接不进入配对，等待本轮解绑完成。
             if (od2_ble_unpair_phase(NULL) != OD2_BLE_UNPAIR_IDLE) {
@@ -747,7 +748,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
                 prv_log_connection_state("BLE connected", &description, 0);
             }
 #if CONFIG_APP_ENABLE_BLE_MESH
-            od2_ble_mesh_set_direct_connection(true);
+            hooks_->mesh_link(true);
 #endif
             prv_start_security(s_connection);
             prv_request_mtu_exchange(s_connection);
@@ -760,8 +761,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         const bool is_active_connection = event->disconnect.conn.conn_handle == s_connection;
         prv_log_connection_state("BLE disconnected", &event->disconnect.conn, event->disconnect.reason);
         if (is_active_connection) {
-            advance_session();
-            s_connection = BLE_HS_CONN_HANDLE_NONE;
+            advance_session(BLE_HS_CONN_HANDLE_NONE);
             s_mtu = BLE_ATT_MTU_DFLT;
             s_response_subscribed = false;
             s_mtu_exchange_requested = false;
@@ -769,7 +769,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             s_mtu_retry_pending = false;
             portEXIT_CRITICAL(&s_unpair_lock);
 #if CONFIG_APP_ENABLE_BLE_MESH
-            od2_ble_mesh_set_direct_connection(false);
+            hooks_->mesh_link(false);
 #endif
         }
         const od2_ble_unpair_phase_t unpair_phase = od2_ble_unpair_phase(NULL);
@@ -851,7 +851,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             ESP_LOGI(TAG, "BLE response subscription conn=%u enabled=%u mtu=%u",
                      (unsigned)s_connection, (unsigned)s_response_subscribed, (unsigned)mtu);
             if (s_response_subscribed) {
-                od2_ble_protocol_request_state();
+                hooks_->request_state();
                 prv_request_mtu_exchange(s_connection);
             }
         }
@@ -873,8 +873,7 @@ static void host_sync(void)
 /* Host 复位时关闭旧连接并记录原因。 */
 static void host_reset(int reason)
 {
-    advance_session();
-    s_connection = BLE_HS_CONN_HANDLE_NONE;
+    advance_session(BLE_HS_CONN_HANDLE_NONE);
     s_mtu = BLE_ATT_MTU_DFLT;
     s_response_subscribed = false;
     s_mtu_exchange_requested = false;
@@ -891,15 +890,27 @@ static void host_task(void *argument)
     nimble_port_freertos_deinit();
 }
 
-esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length)
+esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length, uint32_t generation)
 {
-    const uint16_t mtu = prv_sync_negotiated_mtu(s_connection);
+    portENTER_CRITICAL(&session_lock_);
+    const uint16_t connection = generation == od2_ble_session_generation() ? s_connection : BLE_HS_CONN_HANDLE_NONE;
+    portEXIT_CRITICAL(&session_lock_);
+    if (connection == BLE_HS_CONN_HANDLE_NONE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint16_t mtu = prv_sync_negotiated_mtu(connection);
     if (bytes == NULL || length == 0U || s_connection == BLE_HS_CONN_HANDLE_NONE ||
         !s_response_subscribed || mtu < DESK_BLE_ATT_MTU_MIN_BYTES || length > (size_t)(mtu - 3U)) {
         return ESP_ERR_INVALID_STATE;
     }
     struct os_mbuf *packet = ble_hs_mbuf_from_flat(bytes, (uint16_t)length);
-    int status = packet != NULL ? ble_gatts_notify_custom(s_connection, s_response_handle, packet) : BLE_HS_ENOMEM;
+    if (generation != od2_ble_session_generation()) {
+        if (packet != NULL) {
+            os_mbuf_free_chain(packet);
+        }
+        return ESP_ERR_INVALID_STATE;
+    }
+    int status = packet != NULL ? ble_gatts_notify_custom(connection, s_response_handle, packet) : BLE_HS_ENOMEM;
     // 缓冲不足由上层在本条消息的有限预算内重试，避免把半条分片消息提交给对端。
     if (status == BLE_HS_ENOMEM) {
         if (!s_notify_exhaustion_logged) {
@@ -964,12 +975,21 @@ static esp_err_t prv_start_mesh(void)
     ESP_LOGI(TAG, "BLE Mesh static random address=%02X:%02X:%02X:%02X:%02X:%02X", (unsigned)address[5],
              (unsigned)address[4], (unsigned)address[3], (unsigned)address[2], (unsigned)address[1],
              (unsigned)address[0]);
-    return od2_ble_mesh_start();
+    return hooks_->mesh_start();
 }
 #endif
 
-esp_err_t od2_ble_start(void)
+esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks)
 {
+    if (!hooks || !hooks->session_changed || !hooks->identity || !hooks->receive || !hooks->request_state ||
+        !hooks->direct_start || !hooks->direct_stop || !hooks->mesh_start || !hooks->mesh_stop ||
+        !hooks->mesh_status || !hooks->mesh_link) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (hooks_ && hooks_ != hooks) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    hooks_ = hooks;
     if (s_started) {
         return ESP_OK;
     }
@@ -1018,7 +1038,7 @@ esp_err_t od2_ble_start(void)
         nimble_port_deinit();
         return ESP_FAIL;
     }
-    if (od2_ble_protocol_start() != ESP_OK) {
+    if (hooks_->direct_start() != ESP_OK) {
         nimble_port_deinit();
         return ESP_FAIL;
     }
@@ -1027,7 +1047,7 @@ esp_err_t od2_ble_start(void)
     ESP_LOGD(TAG, "BLE unpair state initialized event_bytes=%u", (unsigned)sizeof(s_unpair_event));
     nimble_port_freertos_init(host_task);
     if (xSemaphoreTake(s_sync_signal, pdMS_TO_TICKS(BLE_HOST_SYNC_TIMEOUT_MS)) != pdTRUE) {
-        od2_ble_protocol_stop();
+        hooks_->direct_stop();
         (void)nimble_port_stop();
         ble_npl_event_deinit(&s_unpair_event);
         nimble_port_deinit();
@@ -1036,7 +1056,7 @@ esp_err_t od2_ble_start(void)
 #if CONFIG_APP_ENABLE_BLE_MESH
     const uint16_t direct_preferred_mtu = ble_att_preferred_mtu();
     const esp_err_t mesh_error = prv_start_mesh();
-    od2_supervisor_record(OD2_COMPONENT_MESH, mesh_error);
+    hooks_->mesh_status(mesh_error);
     const int mtu_result = ble_att_set_preferred_mtu(direct_preferred_mtu);
     if (mtu_result != 0) {
         ESP_LOGW(TAG, "BLE preferred MTU restore failed result=%d mtu=%u", mtu_result,
@@ -1051,9 +1071,9 @@ esp_err_t od2_ble_start(void)
 #endif
     if (start_advertising() != 0) {
 #if CONFIG_APP_ENABLE_BLE_MESH
-        od2_ble_mesh_stop();
+        hooks_->mesh_stop();
 #endif
-        od2_ble_protocol_stop();
+        hooks_->direct_stop();
         // 先等 Host 退出，再释放新增的 NPL 事件；失败回滚与正常停止保持对称。
         (void)nimble_port_stop();
         ble_npl_event_deinit(&s_unpair_event);
@@ -1073,7 +1093,7 @@ esp_err_t od2_ble_start(void)
     return ESP_OK;
 }
 
-void od2_ble_stop(void)
+void od2_ble_host_stop(void)
 {
     if (!s_started) {
         return;
@@ -1083,12 +1103,11 @@ void od2_ble_stop(void)
     s_started = false;
     portEXIT_CRITICAL(&s_unpair_lock);
 #if CONFIG_APP_ENABLE_BLE_MESH
-    od2_ble_mesh_stop();
+    hooks_->mesh_stop();
 #endif
-    od2_ble_protocol_stop();
+    hooks_->direct_stop();
     (void)nimble_port_stop();
-    advance_session();
-    s_connection = BLE_HS_CONN_HANDLE_NONE;
+    advance_session(BLE_HS_CONN_HANDLE_NONE);
     s_mtu = BLE_ATT_MTU_DFLT;
     s_response_subscribed = false;
     s_advertising_configured = false;
@@ -1102,175 +1121,4 @@ void od2_ble_stop(void)
     /* 停止后清除成功提示，重新启动必须由新会话重新完成删除。 */
     s_unpair_success_pending = false;
     ESP_LOGD(TAG, "BLE unpair state stopped phase=%u", (unsigned)od2_ble_unpair_phase(NULL));
-}
-
-/* 同步输出调试命令受理结果，实际退网由 BLE 协议任务异步完成。 */
-static void prv_handle_mesh_command(char *line)
-{
-    char action[8] = { 0 };
-    char extra[2] = { 0 };
-    const int field_count = line != NULL ? sscanf(line, "%*s %7s %1s", action, extra) : 0;
-
-    if (field_count != 1 || strcasecmp(action, "reset") != 0) {
-        puts("usage: mesh reset");
-        return;
-    }
-    const esp_err_t error = od2_ble_request_mesh_reset();
-    if (error == ESP_OK) {
-        puts("mesh reset: accepted; Mesh leave runs asynchronously");
-    } else {
-        printf("mesh reset: rejected (%s)\r\n", esp_err_to_name(error));
-    }
-}
-
-static const od2_console_command_t s_mesh_console_command = {
-    .name = "mesh",
-    .help = "reset BLE Mesh network state only",
-    .handler = prv_handle_mesh_command,
-};
-
-/* 将单字节十六进制字符转换为数值，非法字符返回 -1。 */
-static int prv_hex_digit_value(char value)
-{
-    if (value >= '0' && value <= '9') {
-        return value - '0';
-    }
-    if (value >= 'a' && value <= 'f') {
-        return value - 'a' + 10;
-    }
-    if (value >= 'A' && value <= 'F') {
-        return value - 'A' + 10;
-    }
-    return -1;
-}
-
-/* 解析冒号分隔或连续十二位十六进制地址，输入按高位到低位写入蓝牙地址数组。 */
-static bool prv_parse_mesh_address(const char *text, uint8_t *address)
-{
-    if (text == NULL || address == NULL) {
-        return false;
-    }
-    const size_t length = strlen(text);
-    const size_t step = length == 17U ? 3U : 2U;
-    if (length != 12U && length != 17U) {
-        return false;
-    }
-
-    uint8_t parsed[OD2_BLE_MESH_ADDRESS_LENGTH] = { 0 };
-    for (size_t index = 0U; index < OD2_BLE_MESH_ADDRESS_LENGTH; ++index) {
-        const size_t offset = index * step;
-        const int high = prv_hex_digit_value(text[offset]);
-        const int low = prv_hex_digit_value(text[offset + 1U]);
-        if (high < 0 || low < 0 || (step == 3U && index + 1U < OD2_BLE_MESH_ADDRESS_LENGTH &&
-                                    text[offset + 2U] != ':')) {
-            return false;
-        }
-        parsed[OD2_BLE_MESH_ADDRESS_LENGTH - 1U - index] = (uint8_t)((high << 4) | low);
-    }
-    memcpy(address, parsed, sizeof(parsed));
-    return true;
-}
-
-/* 将蓝牙地址数组格式化为高位在前的冒号分隔文本。 */
-static bool prv_format_mesh_address(const uint8_t *address, char *text, size_t capacity)
-{
-    const int length = snprintf(text, capacity, "%02X:%02X:%02X:%02X:%02X:%02X", (unsigned)address[5],
-                                (unsigned)address[4], (unsigned)address[3], (unsigned)address[2],
-                                (unsigned)address[1], (unsigned)address[0]);
-    return length >= 0 && (size_t)length < capacity;
-}
-
-/* 展示持久化的 Mesh 地址，或校验后写入工厂分配的新地址。 */
-static void prv_handle_mesh_address_command(char *line)
-{
-    char action[8] = { 0 };
-    char value[32] = { 0 };
-    char extra[2] = { 0 };
-    const int field_count =
-        line != NULL ? sscanf(line, "%*s %7s %31s %1s", action, value, extra) : 0;
-    if (field_count == 1 && strcasecmp(action, "show") == 0) {
-        uint8_t address[OD2_BLE_MESH_ADDRESS_LENGTH] = { 0 };
-        const esp_err_t error = od2_ble_mesh_address_load(address);
-        if (error == ESP_OK) {
-            char text[18] = { 0 };
-            if (prv_format_mesh_address(address, text, sizeof(text))) {
-                printf("meshaddr: %s (persisted; reboot required if changed)\r\n", text);
-            } else {
-                puts("meshaddr: format failed");
-            }
-        } else if (error == ESP_ERR_NVS_NOT_FOUND) {
-            puts("meshaddr: not configured");
-        } else {
-            printf("meshaddr: invalid (%s)\r\n", esp_err_to_name(error));
-        }
-        fflush(stdout);
-        return;
-    }
-    if (field_count == 2 && strcasecmp(action, "set") == 0) {
-        uint8_t address[OD2_BLE_MESH_ADDRESS_LENGTH] = { 0 };
-        if (!prv_parse_mesh_address(value, address)) {
-            puts("meshaddr: rejected (format)");
-            fflush(stdout);
-            return;
-        }
-        const esp_err_t error = od2_ble_mesh_address_save(address);
-        if (error == ESP_OK) {
-            char text[18] = { 0 };
-            if (prv_format_mesh_address(address, text, sizeof(text))) {
-                printf("meshaddr: set %s; reboot required\r\n", text);
-            } else {
-                puts("meshaddr: set; reboot required");
-            }
-        } else if (error == ESP_ERR_INVALID_ARG) {
-            puts("meshaddr: rejected (static random address required)");
-        } else {
-            printf("meshaddr: rejected (%s)\r\n", esp_err_to_name(error));
-        }
-        fflush(stdout);
-        return;
-    }
-    puts("usage: meshaddr show | meshaddr set XX:XX:XX:XX:XX:XX");
-    fflush(stdout);
-}
-
-static const od2_console_command_t s_mesh_address_console_command = {
-    .name = "meshaddr",
-    .help = "show or set persisted Mesh static random address",
-    .handler = prv_handle_mesh_address_command,
-};
-
-/* 在终端启动前登记 Mesh 命令，保证通用终端只依赖命令表而不依赖 BLE 业务。 */
-esp_err_t od2_ble_register_console_commands(void)
-{
-    const esp_err_t error = od2_console_register_command(&s_mesh_console_command);
-    if (error != ESP_OK) {
-        return error;
-    }
-    return od2_console_register_command(&s_mesh_address_console_command);
-}
-
-esp_err_t od2_ble_request_mesh_reset(void)
-{
-#if CONFIG_APP_ENABLE_BLE_MESH
-    return od2_ble_mesh_request_reset();
-#else
-    return ESP_ERR_NOT_SUPPORTED;
-#endif
-}
-
-uint32_t od2_ble_take_mesh_reset_success(void)
-{
-#if CONFIG_APP_ENABLE_BLE_MESH
-    return od2_ble_mesh_take_reset_success();
-#else
-    return 0U;
-#endif
-}
-
-void od2_ble_confirm_running_image(void)
-{
-    if (!od2_ble_jobs_confirm()) {
-        /* 未启动 BLE 后台时仍保留原机型的降级启动确认策略。 */
-        od2_ble_ota_confirm_running();
-    }
 }

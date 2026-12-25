@@ -14,6 +14,8 @@
 #include "od2_console.h"
 #include "od2_contracts.h"
 #include "od2_control.h"
+#include "od2_control_console.h"
+#include "od2_motor_console.h"
 #include "od2_desk_service.h"
 #include "od2_follow_service.h"
 #include "od2_hand_controller.h"
@@ -66,7 +68,8 @@ void app_main(void)
     od2_supervisor_record(OD2_COMPONENT_KEYBOARD, keyboard_error);
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_m0603_driver_adapter_register_console());
     od2_supervisor_record(OD2_COMPONENT_FOLLOW, od2_follow_service_start());
-    od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_control_start());
+    const esp_err_t console_registration = od2_control_register_console_commands();
+    od2_supervisor_record(OD2_COMPONENT_SYSTEM, console_registration == ESP_OK ? od2_control_start() : console_registration);
     od2_supervisor_record(OD2_COMPONENT_HAND_CONTROLLER, od2_hand_controller_start());
     od2_supervisor_record(OD2_COMPONENT_BLE, od2_ble_start());
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_ble_register_console_commands());

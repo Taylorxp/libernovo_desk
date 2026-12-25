@@ -100,6 +100,7 @@ static StaticTask_t s_task_control;
 static StackType_t s_task_stack[BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_task;
 static atomic_bool s_started;
+static atomic_bool s_thread_exited;
 static bool s_rx_leased;
 static uint32_t s_reassembly_session;
 static unsigned s_submit_active;
@@ -325,7 +326,7 @@ static bool take_request(uint32_t hash, char request_id[65])
 /* 解绑通知复用统一编码与分片发送路径。 */
 static esp_err_t send_message(const desk_ble_message_t *message);
 /* 解绑通知允许在维护阶段发送，其他通知由该入口统一阻断。 */
-static esp_err_t send_message_control(const desk_ble_message_t *message, bool allow_during_unpair);
+static esp_err_t send_message_control(const desk_ble_message_t *message, bool allow_during_unpair, uint32_t generation);
 
 /* 单次发送解绑通知并等待协议栈发送队列完全排空。 */
 static void tick_unpair(uint32_t now_ms)
@@ -369,7 +370,7 @@ static void tick_unpair(uint32_t now_ms)
             .event_code = { (const uint8_t *)"BLE_UNPAIR_REQUEST", sizeof("BLE_UNPAIR_REQUEST") - 1U },
             .event_request_id = { (const uint8_t *)s_unpair_request_id, strlen(s_unpair_request_id) },
         };
-        if (send_message_control(&message, true) != ESP_OK) {
+        if (send_message_control(&message, true, od2_ble_session_generation()) != ESP_OK) {
             od2_ble_unpair_cancel(generation);
         } else {
             od2_ble_unpair_notification_sent(generation);
@@ -401,11 +402,11 @@ static void tick_unpair(uint32_t now_ms)
 /* 编码并发送一条 DeskMessage。 */
 static esp_err_t send_message(const desk_ble_message_t *message)
 {
-    return send_message_control(message, false);
+    return send_message_control(message, false, od2_ble_session_generation());
 }
 
 /* 统一控制维护期间的新发送，仅允许本轮解绑通知进入发送队列。 */
-static esp_err_t send_message_control(const desk_ble_message_t *message, bool allow_during_unpair)
+static esp_err_t send_message_control(const desk_ble_message_t *message, bool allow_during_unpair, uint32_t generation)
 {
     if (message == NULL || s_send_lock == NULL) {
         return ESP_ERR_INVALID_STATE;
@@ -459,7 +460,7 @@ static esp_err_t send_message_control(const desk_ble_message_t *message, bool al
         }
         esp_err_t notify_result = ESP_ERR_NO_MEM;
         while (notify_result == ESP_ERR_NO_MEM) {
-            notify_result = od2_ble_notify(encoded.bytes, encoded.size);
+            notify_result = od2_ble_notify(encoded.bytes, encoded.size, generation);
             const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
             if (notify_result != ESP_ERR_NO_MEM || (int32_t)(now_ms - retry_deadline_ms) >= 0) {
                 break;
@@ -484,8 +485,15 @@ static esp_err_t send_message_control(const desk_ble_message_t *message, bool al
 }
 
 /* 发送命令回执。 */
-static void send_command_response(const char *request_id, uint32_t result, const char *error_code)
+typedef struct {
+    const char *request_id, *error_code;
+    uint32_t result;
+} response_view_t;
+static void send_response_to_session(const response_view_t *reply, uint32_t generation)
 {
+    const char *request_id = reply->request_id;
+    const char *error_code = reply->error_code;
+    uint32_t result = reply->result;
     const char *safe_error = error_code != NULL ? error_code : "";
     desk_ble_message_t message = {
         .kind = DESK_BLE_MESSAGE_RESPONSE,
@@ -496,7 +504,13 @@ static void send_command_response(const char *request_id, uint32_t result, const
         .result = result,
         .error_code = { (const uint8_t *)safe_error, strlen(safe_error) },
     };
-    (void)send_message(&message);
+    (void)send_message_control(&message, false, generation);
+}
+
+static void send_command_response(const char *request_id, uint32_t result, const char *error_code)
+{
+    const response_view_t reply = { .request_id = request_id, .result = result, .error_code = error_code };
+    send_response_to_session(&reply, od2_ble_session_generation());
 }
 static const char *desk_motion_text(const od2_desk_snapshot_t *desk)
 {
@@ -1480,9 +1494,6 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
     return true;
 }
 
-/* 配置状态受理后立即推送全量快照，周期广播继续作为兜底。 */
-
-
 /* 命令结果事件把控制层结果转换成 BLE 回执。 */
 static void result_callback(const od2_command_result_t *result)
 {
@@ -1644,7 +1655,9 @@ static void take_ota_reply(void)
     s_rx_leased = false;
     desk_ble_reassembly_reset(&s_reassembly);
     if (reply.session == od2_ble_session_generation()) {
-        send_command_response(reply.request_id, reply.result, reply.error == ESP_OK ? "" : esp_err_to_name(reply.error));
+        const response_view_t response = { .request_id = reply.request_id, .result = reply.result,
+            .error_code = reply.error == ESP_OK ? "" : esp_err_to_name(reply.error) };
+        send_response_to_session(&response, reply.session);
     }
     if (reply.restart) {
         vTaskDelay(pdMS_TO_TICKS(500U));
@@ -1702,11 +1715,9 @@ static void protocol_task(void *context)
                      (unsigned)uxTaskGetStackHighWaterMark(NULL));
         }
     }
+    s_thread_exited = true;
     vTaskSuspend(NULL);
 }
-
-/* 对称释放 BLE 协议组件的通知订阅和队列资源。 */
-
 
 esp_err_t od2_ble_protocol_start(void)
 {
@@ -1756,6 +1767,7 @@ esp_err_t od2_ble_protocol_start(void)
     }
     s_rx_leased = false;
     od2_exchange_open(OD2_ENDPOINT_DIRECT, true);
+    s_thread_exited = false;
     s_started = true;
     s_task = xTaskCreateStatic(protocol_task, "ble_protocol", BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t), NULL,
                                BLE_PROTOCOL_PRIORITY, s_task_stack, &s_task_control);
@@ -1785,7 +1797,7 @@ void od2_ble_protocol_stop(void)
         portENTER_CRITICAL(&s_meta_lock);
         const bool no_producer = s_submit_active == 0U;
         portEXIT_CRITICAL(&s_meta_lock);
-        if (no_producer && eTaskGetState(s_task) == eSuspended) {
+        if (no_producer && s_thread_exited && eTaskGetState(s_task) == eSuspended) {
             break;
         }
         vTaskDelay(1);

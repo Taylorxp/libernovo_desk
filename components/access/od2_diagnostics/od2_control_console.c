@@ -24,6 +24,7 @@
 #include "od2_pressure_guard.h"
 #include "od2_supervisor.h"
 #include "od2_exchange.h"
+#include "od2_work_pool.h"
 
 /* 从可修改输入行取出下一个空白分隔字段。 */
 static char *next_token(char **cursor)
@@ -311,6 +312,14 @@ static void handle_status_command(char *line)
                (unsigned long)route.full, (unsigned long)route.closed, (unsigned long)route.discarded,
                (unsigned long)route.peak, (unsigned long)route.max_wait_ms);
     }
+    static const char *const workers[] = {"ota", "mesh", "prefs"};
+    for (unsigned i = 0U; i < OD2_WORK_COUNT; i++) {
+        od2_work_stats_t member;
+        od2_work_pool_statistics((od2_work_slot_t)i, &member);
+        printf("od2_bg.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu\r\n", workers[i],
+               (unsigned long)member.calls, (unsigned long)member.max_step_us, (unsigned long)member.max_gap_ms);
+    }
+    printf("od2_bg.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_stack_free());
     printf("resource: heap=%lu min_heap=%lu stack_free=%u\r\n",
            (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size(),
            (unsigned)uxTaskGetStackHighWaterMark(NULL));

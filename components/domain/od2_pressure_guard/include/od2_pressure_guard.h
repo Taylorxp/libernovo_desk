@@ -96,13 +96,10 @@ void od2_pressure_guard_note_motion(const od2_command_t *command,
 void od2_pressure_guard_set_protection_enabled(bool protection_enabled);
 
 /**
- * @brief 按 1～3 档设置压力膜防撞触发偏差并写入 NVS。
- *
- * @param[in] level 防撞档位，有效范围 OD2_PRESSURE_LEVEL_MIN～OD2_PRESSURE_LEVEL_MAX。
- * @return 档位非法返回 ESP_ERR_INVALID_ARG；NVS 写入失败返回对应错误；
- *         成功返回 ESP_OK 并立即生效。
- * @note 只能在控制任务上下文调用（与 od2_pressure_guard_tick 串行）；
- *       NVS 保存失败时保持旧偏差不变并返回错误。
+ * @brief 验证等级并换算 NVS 偏差值，不修改有效保护阈值。
+ * @param level 原 A 灵敏度档位。
+ * @param[out] delta 编码后的触发偏差。
+ * @return 校验结果；持久化成功由 Control 另行应用。
  */
 esp_err_t od2_pressure_guard_prepare_level(uint8_t level, uint16_t *delta);
 /** 只在原 NVS 保存成功后由 Control 应用；不在工作线程修改保护状态。 */

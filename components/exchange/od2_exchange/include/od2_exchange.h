@@ -36,24 +36,41 @@ typedef struct {
     uint32_t offered, delivered, full, closed, discarded, peak, max_wait_ms;
 } od2_route_stats_t;
 
+/** @brief 组合根在任何生产者之前初始化进程期唤醒量；失败返回 false。 */
 bool od2_exchange_start(void);
+/** @brief 由唯一生命周期所有者开关一个端点。关闭会丢弃未受理消息并计数。 */
 void od2_exchange_open(od2_endpoint_t endpoint, bool open);
+/** @brief 非阻塞复制单个输入，true 只表示准入，不表示控制受理或物理运动。 */
 bool od2_exchange_command(const od2_command_t *command);
 typedef struct {
     od2_command_t command;
     bool canceled;
 } od2_delivery_t;
+/** @brief 仅 Control 取出一个 FIFO 项；超时无项返回 false，canceled 项不得驱动设备。 */
 bool od2_exchange_take_command(od2_delivery_t *delivery, uint32_t timeout_ms);
 /** 仅 Control 等待配置写时使用；dispatch 成败必须随后交给 finish_stop。 */
 bool od2_exchange_take_stop(od2_command_t *stop);
+/** @brief 仅 Control 回填紧急通道的实际分发结果；成功才使被超越的旧运动失效。 */
 void od2_exchange_finish_stop(bool dispatched);
+/** @brief 置入 Direct 受理结果；不向 BLE 转发非 Direct 来源。 */
 bool od2_exchange_result(const od2_command_result_t *result);
+/** @brief 置入关联原 request/action ID 的执行终态，不假定远端收达。 */
 bool od2_exchange_outcome(const od2_operation_outcome_t *outcome);
+/** @brief 提交状态变更提示；满载返回 false，可由后续快照重同步。 */
 bool od2_exchange_state(const od2_state_changed_event_t *state);
+/** @brief 提交组件故障通知；与 Mesh 路由及控制队列隔离。 */
 bool od2_exchange_fault(const od2_component_fault_event_t *fault);
+/** @brief 仅 Direct owner 非阻塞取回一个消息副本，保持 FIFO。 */
 bool od2_exchange_take_notice(od2_notice_t *notice);
+/** @brief 向 Mesh owner 复制档位广播意图；满载或关闭返回 false。 */
 bool od2_exchange_gear(const od2_mesh_gear_event_t *gear);
+/** @brief 仅 Mesh owner 读取档位意图；调用者获得内联副本。 */
 bool od2_exchange_take_gear(od2_mesh_gear_event_t *gear);
+/** 手控器只发布最新 UI 样本；不直接写 Control 快照，读取消费由唯一 Control 完成。 */
+void od2_exchange_hand_lock(bool locked);
+/** @brief 仅 Control 获取并清除最新样本标记；无变化返回 false。 */
+bool od2_exchange_take_hand_lock(bool *locked);
+/** @brief 对端点的投递/drop/水位/等待统计作线程安全拷贝。 */
 void od2_exchange_statistics(od2_endpoint_t endpoint, od2_route_stats_t *out);
 
 #endif /* OD2_EXCHANGE_H */

@@ -126,3 +126,8 @@ void od2_work_pool_statistics(od2_work_slot_t id, od2_work_stats_t *out)
         portEXIT_CRITICAL(&lock_);
     }
 }
+
+uint32_t od2_work_pool_stack_free(void)
+{
+    return worker_ != NULL ? (uint32_t)uxTaskGetStackHighWaterMark(worker_) : 0U;
+}

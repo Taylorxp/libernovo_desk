@@ -2,11 +2,12 @@
  * @file drv_jcb35n_cmd.c
  * @brief JCB35N UART 命令发送与状态轮询传输。
  *
- * 协议帧构造/解析在共享协议组件 jcb35n_protocol（components/protocols/），
+ * 协议帧构造和解析位于本设备的私有 protocol/ 内，
  * 本文件只做 UART IO 胶水（2026-10-22 提炼后）。
  */
 
 #include "drv_jcb35n_desk.h"
+#include "jcb35n_proto.h"
 
 #include "bsp_desk.h"
 

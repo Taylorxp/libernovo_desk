@@ -68,7 +68,10 @@ static void run(void) { observe_unlocked(); assert(worker); worker(100); }
 static uint32_t od2_ble_session_generation(void) { return generation; }
 static const char *esp_err_to_name(esp_err_t e) { assert(e!=ESP_OK); return "SDK_ERROR"; }
 static void desk_ble_reassembly_reset(int *p) { assert(p==&s_reassembly); ++released; }
-static void send_command_response(const char *id,uint32_t code,const char *err) {
+typedef struct {const char *request_id,*error_code;uint32_t result;} response_view_t;
+static void send_response_to_session(const response_view_t *reply,uint32_t session) {
+    const char *id=reply->request_id,*err=reply->error_code;uint32_t code=reply->result;
+    assert(session==generation);
     observe_unlocked(); assert(!s_rx_leased); ++acks;
     assert(strlen(id)<sizeof(ack_id) && strlen(err)<sizeof(ack_error));
     strcpy(ack_id,id); strcpy(ack_error,err); ack_result=code;

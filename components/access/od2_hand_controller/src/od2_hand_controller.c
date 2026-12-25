@@ -530,7 +530,7 @@ static void toggle_child_lock(uint32_t now_ms)
         // 上锁成功立即显示 LOC 提示，解锁不显示。
         begin_child_lock_display(now_ms);
     }
-    od2_control_set_hand_child_lock(is_locked);
+    od2_exchange_hand_lock(is_locked);
     APP_LOGI(TAG, "Child lock %s", is_locked ? "locked" : "unlocked");
 }
 
@@ -673,7 +673,7 @@ esp_err_t od2_hand_controller_start(void)
     s_wait_all_released = false;
     s_combo_started_ms = 0U;
     s_combo_handled = false;
-    od2_control_set_hand_child_lock(false);
+    od2_exchange_hand_lock(false);
     uint8_t saved_gear = 0U;
     (void)od2_control_get_hand_gear_save(&saved_gear, &s_gear_save_sequence);
     s_gear_save_display_gear = 0U;
@@ -713,6 +713,6 @@ void od2_hand_controller_stop(void)
     memset(&s_unpair_gesture, 0, sizeof(s_unpair_gesture));
     APP_LOGD(TAG, "SW5 gesture stopped status=%u", (unsigned)s_started);
     s_wait_all_released = false;
-    od2_control_set_hand_child_lock(false);
+    od2_exchange_hand_lock(false);
     od2_gn1650_stop();
 }

@@ -1,27 +1,34 @@
 /**
- * @file od2_ble_internal.h
- * @brief BLE 直连、协议和 Mesh 子模块的内部接口。
+ * @file od2_ble_host.h
+ * @brief NimBLE/GATT/广播/工厂地址边界；Host 回调只向固定接入口提交工作。
  */
-#ifndef OD2_BLE_INTERNAL_H
-#define OD2_BLE_INTERNAL_H
-
+#ifndef OD2_BLE_HOST_H
+#define OD2_BLE_HOST_H
+#include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdint.h>
-
 #include "esp_err.h"
-
+typedef struct {
+    void (*session_changed)(uint32_t session);
+    esp_err_t (*identity)(uint8_t *bytes, size_t capacity, size_t *length);
+    esp_err_t (*receive)(const uint8_t *bytes, size_t length);
+    void (*request_state)(void);
+    esp_err_t (*direct_start)(void);
+    void (*direct_stop)(void);
+    esp_err_t (*mesh_start)(void);
+    void (*mesh_stop)(void);
+    void (*mesh_link)(bool connected);
+    void (*mesh_status)(esp_err_t result);
+} od2_ble_host_hooks_t;
+esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks);
+void od2_ble_host_stop(void);
+esp_err_t od2_ble_host_request_unpair(void);
 /** Mesh 工厂随机静态地址固定为 6 字节，按蓝牙空中传输顺序保存。 */
 enum {
     OD2_BLE_MESH_ADDRESS_LENGTH = 6U,
 };
 
-esp_err_t od2_ble_protocol_start(void);
-void od2_ble_protocol_stop(void);
-void od2_ble_protocol_request_state(void);
-esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length);
-esp_err_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, size_t *length);
-esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length);
+esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length, uint32_t generation);
 uint16_t od2_ble_negotiated_mtu(void);
 bool od2_ble_can_notify(void);
 /** 周期状态仅在通知缓冲余量充足时入队，避免占满关键回执所需内存。 */
@@ -52,20 +59,13 @@ void od2_ble_unpair_defer(uint32_t generation);
 /** 通知失败或发送队列排空超时恢复广播并保留本地密钥。 */
 void od2_ble_unpair_cancel(uint32_t generation);
 /** 由手控器原子消费一次本地密钥删除成功提示。 */
-uint32_t od2_ble_take_unpair_success(void);
+uint32_t od2_ble_host_take_unpair_success(void);
 /** Host 维护事件同时处理准备、超时恢复和资源统计。 */
 void od2_ble_log_host_resources(void);
 /** 协议任务按截止时间触发已加密连接的 MTU 重试。 */
 void od2_ble_mtu_poll(uint32_t now_ms);
 const char *od2_ble_device_name(void);
 
-esp_err_t od2_ble_mesh_start(void);
-void od2_ble_mesh_stop(void);
-/** 直连占用唯一 GATT 连接时暂停未配网 PB-ADV，避免与通知并发触发控制器断言。 */
-void od2_ble_mesh_set_direct_connection(bool connected);
-esp_err_t od2_ble_mesh_request_reset(void);
-uint32_t od2_ble_mesh_take_reset_success(void);
-void od2_ble_mesh_tick(uint32_t now_ms);
 /**
  * @brief 从 NVS 读取并校验工厂分配的 Mesh 随机静态地址。
  * @param[out] address 接收 6 字节蓝牙地址。
@@ -81,4 +81,4 @@ esp_err_t od2_ble_mesh_address_save(const uint8_t *address);
 
 uint32_t od2_ble_session_generation(void);
 
-#endif /* OD2_BLE_INTERNAL_H */
+#endif /* OD2_BLE_HOST_H */

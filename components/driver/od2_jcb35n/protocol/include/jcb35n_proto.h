@@ -13,6 +13,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "drv_jcb35n_status.h"
 
 /** @brief 命令帧最大长度（bytes）。 */
 #define JCB35N_PROTO_MAX_FRM_SZ 16U
@@ -46,14 +47,7 @@ typedef enum jcb35n_proto_parse_res {
 /**
  * @brief 从一帧合法 JCB35N 响应解码出的原始字段。
  */
-typedef struct jcb35n_proto_sts {
-    bool    height_valid;   /**< 本帧含高度与记忆位字段。 */
-    bool    err_valid;      /**< 本帧含错误字段。 */
-    int32_t curr_height_mm; /**< 当前桌面高度（mm）。 */
-    uint8_t memory_flags;   /**< 高度响应中的记忆位标志。 */
-    uint8_t raw_state;      /**< 未识别的响应功能码。 */
-    uint8_t raw_err;        /**< 错误响应中的错误码。 */
-} jcb35n_proto_sts_t;
+typedef drv_jcb35n_sts_t jcb35n_proto_sts_t;
 
 /**
  * @brief 构造 JCB35N 命令帧。

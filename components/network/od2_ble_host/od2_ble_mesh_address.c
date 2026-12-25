@@ -2,7 +2,7 @@
  * @file od2_ble_mesh_address.c
  * @brief 持久化并校验工厂分配给 BLE Mesh 广播的随机静态地址。
  */
-#include "od2_ble_internal.h"
+#include "od2_ble_host.h"
 
 #include <stdbool.h>
 #include <stddef.h>

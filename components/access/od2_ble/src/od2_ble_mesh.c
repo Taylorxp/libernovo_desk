@@ -354,9 +354,6 @@ static void config_callback(esp_ble_mesh_cfg_server_cb_event_t event, esp_ble_me
     }
 }
 
-/* 对称释放 Mesh 组件的通知订阅和队列资源。 */
-
-
 /* 手控器任务仅登记退网请求，由 BLE 协议任务执行协议栈操作。 */
 esp_err_t od2_ble_mesh_request_reset(void)
 {

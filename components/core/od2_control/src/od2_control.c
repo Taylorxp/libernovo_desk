@@ -24,7 +24,6 @@
 #include "od2_persist_jobs.h"
 #include <stdatomic.h>
 #include "od2_pressure_guard.h"
-#include "od2_control_console.h"
 #include "od2_tof_service.h"
 #include "od2_exchange.h"
 
@@ -105,6 +104,7 @@ static StaticTask_t s_task_control;
 static StackType_t s_task_stack[CONTROL_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_task;
 static atomic_bool s_started;
+static atomic_bool s_thread_exited;
 /* 以下状态只由 Control 读写，worker 永不访问业务命令或设备。 */
 static struct {
     bool pending, prewrite, publish, online;
@@ -336,9 +336,6 @@ static bool is_reserved_gear_command(const od2_command_t *command)
            command->int_value == 4;
 }
 
-/* 由控制组件发布一项小型状态或结果事件。 */
-
-
 /* 把已受理的配置命令映射为统一状态变化位。 */
 static uint32_t prv_state_change_mask(od2_command_type_t type)
 {
@@ -418,7 +415,7 @@ static void refresh_control_snapshot(void)
     next.last_command_os_error = s_last_command_os_error;
     portENTER_CRITICAL(&s_control_snapshot_lock);
     s_control_snapshot = next;
-    // 在同一个临界区内取最新童锁状态，避免整份快照回写覆盖手控器的并发更新。
+    /* 童锁由 Control 消费最近一次手控样本，快照没有第二个写者。 */
     s_control_snapshot.hand_child_lock = s_hand_child_lock;
     portEXIT_CRITICAL(&s_control_snapshot_lock);
 }
@@ -544,9 +541,6 @@ static void begin_operation(control_operation_t *operation,
     }
 }
 
-/* 发布随动开关变化，供 BLE 和诊断模块同步。 */
-
-
 /* 消费一次随动终态；发布后保留 ON，由下一次桌高变化触发新周期。 */
 static void prv_service_follow_outcome(void)
 {
@@ -614,9 +608,6 @@ static void abandon_follow_after_replacement(od2_command_type_t replacement)
     finish_operation(&s_follow_operation, ESP_OK,
                      canceled_by_stop ? OD2_ERROR_CANCELED_BY_STOP : OD2_ERROR_SUPERSEDED);
 }
-
-/* 在控制任务上下文消费一条统一命令。 */
-
 
 /* 执行档位保存，保存当前桌面高度和小桌板位置。 */
 static esp_err_t prepare_gear(uint8_t gear, od2_persist_request_t *request)
@@ -1741,6 +1732,11 @@ static void control_task(void *context)
     (void)context;
     uint32_t last_resource_ms = 0U;
     while (s_started || persistence_.pending) {
+        bool locked;
+        if (od2_exchange_take_hand_lock(&locked)) {
+            s_hand_child_lock = locked;
+            refresh_control_snapshot();
+        }
         service_persistence();
         if (s_started) {
             service_input();
@@ -1819,11 +1815,9 @@ static void control_task(void *context)
                      (unsigned)uxTaskGetStackHighWaterMark(NULL));
         }
     }
+    s_thread_exited = true;
     vTaskSuspend(NULL);
 }
-
-/* 对称释放控制组件的通知订阅和队列资源。 */
-
 
 esp_err_t od2_control_start(void)
 {
@@ -1832,10 +1826,6 @@ esp_err_t od2_control_start(void)
     }
     memset(s_command_history, 0, sizeof(s_command_history));
     s_command_history_next = 0U;
-    const esp_err_t console_error = od2_control_register_console_commands();
-    if (console_error != ESP_OK) {
-        return console_error;
-    }
     (void)od2_app_stored_load(&s_app_stored);
     const esp_err_t pressure_error = od2_pressure_guard_start();
     if (pressure_error != ESP_OK) {
@@ -1847,6 +1837,7 @@ esp_err_t od2_control_start(void)
     for (size_t index = 0U; index < OD2_GEAR_COUNT; ++index) {
         s_gear_keyboard_mm[index] = (float)s_app_stored.gear_keyboard_tenth_mm[index] / 10.0F;
     }
+    s_hand_child_lock = false;
     refresh_control_snapshot();
     const od2_command_t speed_command = {
         .type = OD2_CMD_KEYBOARD_SPEED,
@@ -1873,6 +1864,7 @@ esp_err_t od2_control_start(void)
     persistence_.online = od2_persist_jobs_start();
     persistence_.pending = false;
     od2_exchange_open(OD2_ENDPOINT_CONTROL, true);
+    s_thread_exited = false;
     s_started = true;
     s_motion_ready_logged = false;
     s_pressure_protection_suppressed = false;
@@ -1909,7 +1901,7 @@ void od2_control_stop(void)
     }
     s_started = false;
     od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
-    while (eTaskGetState(s_task) != eSuspended) {
+    while (!s_thread_exited || eTaskGetState(s_task) != eSuspended) {
         vTaskDelay(1);
     }
     if (persistence_.online) {
@@ -1950,14 +1942,4 @@ bool od2_control_get_hand_gear_save(uint8_t *gear, uint32_t *sequence)
     *sequence = s_hand_gear_save_sequence;
     portEXIT_CRITICAL(&s_control_snapshot_lock);
     return true;
-}
-
-void od2_control_set_hand_child_lock(bool locked)
-{
-    // 童锁只限制本地手控器按键，这里仅更新快照供 BLE 和串口回显。
-    portENTER_CRITICAL(&s_control_snapshot_lock);
-    s_hand_child_lock = locked;
-    s_control_snapshot.hand_child_lock = locked;
-    portEXIT_CRITICAL(&s_control_snapshot_lock);
-    APP_LOGD(TAG, "Hand child lock updated locked=%u", (unsigned)locked);
 }

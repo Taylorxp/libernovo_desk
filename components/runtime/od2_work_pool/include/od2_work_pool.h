@@ -11,10 +11,16 @@ typedef enum { OD2_WORK_OTA, OD2_WORK_MESH, OD2_WORK_PREFS, OD2_WORK_COUNT } od2
 typedef void (*od2_work_step_t)(uint32_t now_ms);
 typedef struct { uint32_t calls, max_step_us, max_gap_ms; } od2_work_stats_t;
 
+/** @brief 组合根启动唯一后台任务，静态栈、固定优先级；重复调用返回已启动状态。 */
 bool od2_work_pool_start(void);
+/** @brief 单一生命周期所有者安装一个固定成员；槽位忙、关闭中或执行器缺失则返回 false。 */
 bool od2_work_pool_bind(od2_work_slot_t slot, od2_work_step_t step);
 /** 只从生命周期管理线程调用，返回后不再有该成员回调持有资源。 */
 void od2_work_pool_unbind(od2_work_slot_t slot);
+/** @brief 非 ISR 的唤醒提示；合并唤醒，不代表有业务消息被丢弃。 */
 void od2_work_pool_kick(void);
+/** @brief 读取单成员调用次数、最长步骤和相邻调度间隔，不包含 RF 时延。 */
 void od2_work_pool_statistics(od2_work_slot_t slot, od2_work_stats_t *stats);
+/** @brief 返回后台任务的栈历史最低余量字节；未启动返回 0。 */
+uint32_t od2_work_pool_stack_free(void);
 #endif /* OD2_WORK_POOL_H */

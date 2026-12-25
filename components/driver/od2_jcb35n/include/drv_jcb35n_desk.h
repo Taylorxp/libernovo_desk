@@ -6,16 +6,13 @@
 #ifndef OD2_JCB35N_DESK_H
 #define OD2_JCB35N_DESK_H
 
-#include "jcb35n_proto.h"
+#include "drv_jcb35n_status.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
-/* driver 持有 UART IO 传输；协议帧构造、校验和与响应解析见共享协议组件
- * components/protocols/jcb35n_protocol/（2026-10-22 提炼）。 */
+/* UART 与设备帧编解码同属本驱动，protocol/ 的公开状态类型仅用于设备读回。 */
 
-/** @brief 从一帧合法 JCB35N 响应解码出的原始字段。 */
-typedef jcb35n_proto_sts_t drv_jcb35n_sts_t;
 
 /**
  * @brief 初始化升降桌 UART 传输。
