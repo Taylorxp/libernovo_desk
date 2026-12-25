@@ -193,6 +193,10 @@ int main(void){
     assert(n_sent==before && probes==4 && creates==2 && joins==2 && prior_state_us<221001);
     return 0;
 }
+
+#include "osal_api.h"
+int64_t osal_now_us(void){return esp_timer_get_time();}
+osal_ticks_t osal_ticks_from_ms(uint32_t ms){return ms;}
 """
 
 with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
@@ -206,7 +210,7 @@ with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
     includes = [tmp, sources / "application/access/diagnostics", sources / "application/access/include",
                 sources / "bsp/include", sources / "application/domain_services/include",
                 sources / "hardware/device/include", sources / "common/contracts/include",
-                sources / "application/exchange/include"]
+                sources / "application/exchange/include", sources / "middleware/osal/include"]
     exe = tmp / "test.exe"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-pthread",
                     *[f"-I{d}" for d in includes], str(tmp / "test.c"),

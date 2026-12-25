@@ -7,10 +7,10 @@
 
 #include <stdbool.h>
 
-#include "esp_err.h"
 #include "od2_contracts.h"
+#include "od2_status.h"
 
-void od2_supervisor_record(od2_component_t component, esp_err_t error);
+void od2_supervisor_record(od2_component_t component, od2_status_t error);
 bool od2_supervisor_snapshot(od2_system_snapshot_t *snapshot);
 bool od2_supervisor_component_ready(od2_component_t component);
 

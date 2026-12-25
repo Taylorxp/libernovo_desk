@@ -8,8 +8,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "esp_err.h"
 #include "od2_contracts.h"
+#include "od2_status.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,10 +46,10 @@ typedef struct od2_pressure_guard_snapshot {
 /**
  * @brief 启动压力膜保护组件。
  *
- * @return 参数和编译配置有效时返回 `ESP_OK`。
+ * @return 参数和编译配置有效时返回 `OD2_OK`。
  * @note 仅初始化静态状态，不创建任务、队列或动态内存。
  */
-esp_err_t od2_pressure_guard_start(void);
+od2_status_t od2_pressure_guard_start(void);
 
 /**
  * @brief 停止压力膜保护组件并清空基准、滤波和事务状态。
@@ -99,7 +99,7 @@ void od2_pressure_guard_set_protection_enabled(bool protection_enabled);
  * @param[out] delta 编码后的触发偏差。
  * @return 校验结果；持久化成功由 Control 另行应用。
  */
-esp_err_t od2_pressure_guard_prepare_level(uint8_t level, uint16_t *delta);
+od2_status_t od2_pressure_guard_prepare_level(uint8_t level, uint16_t *delta);
 /** 只在原 NVS 保存成功后由 Control 应用；不在工作线程修改保护状态。 */
 void od2_pressure_guard_apply_saved_level(uint16_t delta);
 
@@ -107,14 +107,14 @@ void od2_pressure_guard_apply_saved_level(uint16_t delta);
  * @brief 重新采集单路压力膜空载基准，成功后替换旧基准（可高可低）。
  *
  * @param[in] channel_index 通道编号，0 为 A 路、1 为 B 路。
- * @return 通道非法返回 ESP_ERR_INVALID_ARG；组件未启动、保护事务进行中或该路校准
- *         已在进行时返回 ESP_ERR_INVALID_STATE；受理成功返回 ESP_OK。
+ * @return 通道非法返回 OD2_ERR_INVALID_ARG；组件未启动、保护事务进行中或该路校准
+ *         已在进行时返回 OD2_ERR_INVALID_STATE；受理成功返回 OD2_OK。
  * @note 只能在控制任务上下文调用（与 od2_pressure_guard_tick 串行）。
  *       校准只在保护空闲且桌面、小桌板静止时推进，约 100 ms 完成，2 s 超时失败；
  *       校准期间遥测快照对应基准上报 -1，失败或超时保持旧基准不变。
  *       基准只在内存中生效，不写入 NVS。
  */
-esp_err_t od2_pressure_guard_calibrate(uint8_t channel_index);
+od2_status_t od2_pressure_guard_calibrate(uint8_t channel_index);
 
 /**
  * @brief 读取压力膜遥测快照，供串口协议状态帧跨任务使用。

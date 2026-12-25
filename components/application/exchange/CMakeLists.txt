@@ -3,4 +3,4 @@ idf_component_register(
         "od2_exchange.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts
-    PRIV_REQUIRES freertos)
+    PRIV_REQUIRES ipc osal)

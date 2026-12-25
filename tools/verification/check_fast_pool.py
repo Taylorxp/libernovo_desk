@@ -252,6 +252,17 @@ int main(void){
     assert(od2_work_pool_bind(OD2_WORK_DIRECT,direct));od2_work_pool_unbind(OD2_WORK_DIRECT);
     return 0;
 }
+
+/* Match the real public OSAL ABI while injecting this test's clock and lock scheduling. */
+#include "osal_api.h"
+void osal_critical_enter(osal_critical_t *p){while(__atomic_exchange_n(&p->state,1,__ATOMIC_ACQUIRE)){}}
+void osal_critical_exit(osal_critical_t *p){__atomic_store_n(&p->state,0,__ATOMIC_RELEASE);}
+osal_ticks_t osal_tick_count(void){return xTaskGetTickCount();}
+uint32_t osal_ticks_to_ms(osal_ticks_t t){return t;}
+osal_ticks_t osal_ticks_from_ms(uint32_t t){return t;}
+osal_semaphore_handle_t osal_binary_semaphore_create_static(osal_semaphore_storage_t *s){s->available=false;return s;}
+bool osal_semaphore_take(osal_semaphore_handle_t h,osal_ticks_t t){assert(!t);osal_semaphore_storage_t *s=h;bool v=s->available;s->available=false;return v;}
+bool osal_semaphore_give(osal_semaphore_handle_t h){osal_semaphore_storage_t *s=h;s->available=true;return true;}
 '''
 with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
     d=Path(td)
@@ -259,7 +270,7 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
         p=d/name;p.parent.mkdir(exist_ok=True);p.write_text(content,encoding="utf-8")
     (d/"harness.c").write_text(HARNESS,encoding="utf-8")
     names=("od2_work_pool.c","od2_hand_controller.c","od2_exchange.c","od2_ble_tx.c","desk_ble_frame.c","desk_ble_message.c")
-    headers=("od2_work_pool.h","od2_hand_controller.h","od2_exchange.h","od2_contracts.h","od2_ble_host.h",
+    headers=("osal_api.h","app_ipc_lock.h","od2_work_pool.h","od2_hand_controller.h","od2_exchange.h","od2_contracts.h","od2_ble_host.h",
              "od2_ble_tx.h","desk_ble_message.h","desk_ble_frame.h","od2_desk_service.h","od2_control.h",
              "od2_follow_service.h","od2_ble.h","od2_gn1650.h")
     cc=shutil.which("gcc") or shutil.which("clang")

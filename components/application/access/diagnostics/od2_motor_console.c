@@ -35,8 +35,8 @@ static void prv_handle_motorstatus_command(char *line)
         puts("usage: motorstatus");
         return;
     }
-    const esp_err_t error = od2_m0603_link_query_status();
-    printf("motorstatus: %s\r\n", error == ESP_OK ? "accepted" : "rejected");
+    const od2_status_t error = od2_m0603_link_query_status();
+    printf("motorstatus: %s\r\n", error == OD2_OK ? "accepted" : "rejected");
 }
 
 /* 主动查询只增加调试入口，回帧继续使用现有模式反馈解析。 */
@@ -82,7 +82,7 @@ static void prv_handle_motorpid_command(char *line)
     char          kind      = '\0';
     unsigned long value     = 0UL;
     const int     fields    = line != NULL ? sscanf(line, "%*s %7s %u %c %lu", action, &segment, &kind, &value) : 0;
-    esp_err_t     error     = ESP_ERR_INVALID_ARG;
+    od2_status_t  error     = OD2_ERR_INVALID_ARG;
     if (fields == 1 && strcasecmp(action, "show") == 0) {
         od2_m0603_config_t config = { 0 };
         if (od2_m0603_link_get_config(&config)) {
@@ -107,7 +107,7 @@ static void prv_handle_motorpid_command(char *line)
         puts("usage: motorpid show | motorpid set <0..7> <p|i> <numerator> | motorpid reset");
         return;
     }
-    if (error == ESP_OK) {
+    if (error == OD2_OK) {
         puts("motorpid: accepted; changes are active but not saved to ESP32 flash");
     } else {
         puts("motorpid: failed; check motor state");
@@ -170,16 +170,16 @@ static void prv_handle_motorcfg_command(char *line)
         return;
     }
     if (fields == 1 && strcasecmp(action, "reset") == 0) {
-        const esp_err_t error = od2_m0603_link_reset_config();
-        puts(error == ESP_OK ? "motorcfg: defaults restored but not saved to ESP32 flash" : "motorcfg: reset failed");
+        const od2_status_t error = od2_m0603_link_reset_config();
+        puts(error == OD2_OK ? "motorcfg: defaults restored but not saved to ESP32 flash" : "motorcfg: reset failed");
         return;
     }
     od2_m0603_config_param_t param = OD2_M0603_PARAM_COUNT;
     if (fields == 3 && strcasecmp(action, "set") == 0 && prv_parse_config_param(name, &param) && value >= INT32_MIN &&
         value <= INT32_MAX) {
-        const esp_err_t error = od2_m0603_link_set_config_param(param, (int32_t)value);
+        const od2_status_t error = od2_m0603_link_set_config_param(param, (int32_t)value);
         puts(
-            error == ESP_OK ? "motorcfg: accepted and active but not saved to ESP32 flash" : "motorcfg: update failed");
+            error == OD2_OK ? "motorcfg: accepted and active but not saved to ESP32 flash" : "motorcfg: update failed");
         return;
     }
     puts("usage: motorcfg show | motorcfg set <name> <value> | motorcfg reset");
@@ -199,9 +199,9 @@ static void prv_handle_motorsave_command(char *line)
         puts("usage: motorsave");
         return;
     }
-    const esp_err_t error = od2_m0603_link_save_config();
+    const od2_status_t error = od2_m0603_link_save_config();
     puts(
-        error == ESP_OK ? "motorsave: accepted; data will be stored in ESP32 flash while idle"
+        error == OD2_OK ? "motorsave: accepted; data will be stored in ESP32 flash while idle"
                         : "motorsave: request failed");
 }
 
@@ -212,20 +212,20 @@ static const od2_console_command_t s_motorsave_command = {
 };
 
 /* 在控制台启动前注册驱动调试命令，任一注册失败即返回错误。 */
-esp_err_t od2_m0603_driver_adapter_register_console(void)
+od2_status_t od2_m0603_driver_adapter_register_console(void)
 {
-    esp_err_t error = od2_console_register_command(&s_motorlog_command);
+    od2_status_t error = od2_console_register_command(&s_motorlog_command);
     /* 主动查询与已有驱动调试命令共用动态注册入口。 */
-    if (error == ESP_OK) {
+    if (error == OD2_OK) {
         error = od2_console_register_command(&s_motorstatus_command);
     }
-    if (error == ESP_OK) {
+    if (error == OD2_OK) {
         error = od2_console_register_command(&s_motorpid_command);
     }
-    if (error == ESP_OK) {
+    if (error == OD2_OK) {
         error = od2_console_register_command(&s_motorcfg_command);
     }
-    if (error == ESP_OK) {
+    if (error == OD2_OK) {
         error = od2_console_register_command(&s_motorsave_command);
     }
     return error;

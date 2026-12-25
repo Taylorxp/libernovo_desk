@@ -4,9 +4,12 @@
  */
 #include "od2_exchange.h"
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
+#include "app_ipc_mailbox.h"
+#include "osal_api.h"
+
+APP_IPC_MAILBOX_DEFINE(hand_lock_mailbox, bool)
+
+static hand_lock_mailbox_t hand_lock_ = { .lock = APP_IPC_LOCK_INITIALIZER };
 
 enum {
     COMMAND_ORDINARY = 8,
@@ -21,32 +24,29 @@ typedef struct {
 } route_t;
 typedef struct {
     od2_command_t value;
-    TickType_t    tick;
+    osal_ticks_t  tick;
     bool          canceled, candidate;
 } command_slot_t;
 typedef struct {
     od2_notice_t value;
-    TickType_t   tick;
+    osal_ticks_t tick;
 } direct_slot_t;
 typedef struct {
     od2_mesh_gear_event_t value;
-    TickType_t            tick;
+    osal_ticks_t          tick;
 } mesh_slot_t;
 /** 限定容量、统计和唤醒对象统一由 Exchange 拥有；无跨模块可写状态。 */
 static struct {
-    struct {
-        bool value, dirty;
-    } hand;
-    route_t           routes[OD2_ENDPOINT_COUNT];
-    command_slot_t    commands[COMMAND_SLOTS];
-    uint8_t           order[COMMAND_SLOTS];
-    direct_slot_t     notices[DIRECT_SLOTS];
-    mesh_slot_t       gears[MESH_SLOTS];
-    unsigned          usage[5];
-    portMUX_TYPE      lock;
-    StaticSemaphore_t wake_store;
-    SemaphoreHandle_t wake;
-} bus_ = { .lock = portMUX_INITIALIZER_UNLOCKED };
+    route_t                  routes[OD2_ENDPOINT_COUNT];
+    command_slot_t           commands[COMMAND_SLOTS];
+    uint8_t                  order[COMMAND_SLOTS];
+    direct_slot_t            notices[DIRECT_SLOTS];
+    mesh_slot_t              gears[MESH_SLOTS];
+    unsigned                 usage[5];
+    app_ipc_lock_t           lock;
+    osal_semaphore_storage_t wake_store;
+    osal_semaphore_handle_t  wake;
+} bus_ = { .lock = APP_IPC_LOCK_INITIALIZER };
 
 /* 初始化由组合根在启动任何生产者之前执行。唤醒量在整个固件生命周期内有效。 */
 bool od2_exchange_start(void)
@@ -55,7 +55,7 @@ bool od2_exchange_start(void)
         for (unsigned i = 0; i < COMMAND_SLOTS; ++i) {
             bus_.order[i] = i;
         }
-        bus_.wake = xSemaphoreCreateBinaryStatic(&bus_.wake_store);
+        bus_.wake = osal_binary_semaphore_create_static(&bus_.wake_store);
     }
     return bus_.wake != NULL;
 }
@@ -65,21 +65,21 @@ void od2_exchange_open(od2_endpoint_t id, bool open)
     if ((unsigned)id >= OD2_ENDPOINT_COUNT) {
         return;
     }
-    portENTER_CRITICAL(&bus_.lock);
+    app_ipc_lock_enter(&bus_.lock);
     route_t *r = &bus_.routes[id];
     if (!open) {
         r->stats.discarded += r->count;
         r->head  = 0;
         r->count = 0;
         if (id == OD2_ENDPOINT_CONTROL) {
-            bus_.hand.dirty = false;
+            hand_lock_mailbox_rst(&hand_lock_);
             for (unsigned i = 0; i < 5U; ++i) {
                 bus_.usage[i] = 0;
             }
         }
     }
     r->open = open;
-    portEXIT_CRITICAL(&bus_.lock);
+    app_ipc_lock_exit(&bus_.lock);
 }
 
 /** @brief 队尾预留；由持锁调用方写完值之后再离开临界区。 */
@@ -102,12 +102,12 @@ static int reserve(route_t *r, unsigned cap, bool quota)
 }
 
 /** @brief 在已锁定的 FIFO 记录送达、采样排队时延并推进头索引。 */
-static void release(route_t *r, unsigned cap, TickType_t age)
+static void release(route_t *r, unsigned cap, osal_ticks_t age)
 {
     r->head = (r->head + 1U) % cap;
     r->count--;
     r->stats.delivered++;
-    uint32_t ms = (int32_t)age > 0 ? pdTICKS_TO_MS(age) : 0U;
+    uint32_t ms = (int32_t)age > 0 ? osal_ticks_to_ms(age) : 0U;
     if (ms > r->stats.max_wait_ms) {
         r->stats.max_wait_ms = ms;
     }
@@ -138,9 +138,9 @@ bool od2_exchange_command(const od2_command_t *value)
     if (value == NULL || bus_.wake == NULL) {
         return false;
     }
-    const unsigned   group = command_class(value);
-    const TickType_t now   = xTaskGetTickCount();
-    portENTER_CRITICAL(&bus_.lock);
+    const unsigned     group = command_class(value);
+    const osal_ticks_t now   = osal_tick_count();
+    app_ipc_lock_enter(&bus_.lock);
     const int i =
         reserve(&bus_.routes[OD2_ENDPOINT_CONTROL], COMMAND_SLOTS, bus_.usage[group] < (group ? 1U : COMMAND_ORDINARY));
     if (i >= 0) {
@@ -151,9 +151,9 @@ bool od2_exchange_command(const od2_command_t *value)
         slot->candidate      = false;
         bus_.usage[group]++;
     }
-    portEXIT_CRITICAL(&bus_.lock);
+    app_ipc_lock_exit(&bus_.lock);
     if (i >= 0) {
-        (void)xSemaphoreGive(bus_.wake);
+        (void)osal_semaphore_give(bus_.wake);
     }
     return i >= 0;
 }
@@ -161,10 +161,10 @@ bool od2_exchange_command(const od2_command_t *value)
 /** @brief 非阻塞取队首值及停机作废标记，不调用业务回调。 */
 static bool try_command(od2_delivery_t *value)
 {
-    route_t         *r   = &bus_.routes[OD2_ENDPOINT_CONTROL];
-    const TickType_t now = xTaskGetTickCount();
-    bool             ok  = false;
-    portENTER_CRITICAL(&bus_.lock);
+    route_t           *r   = &bus_.routes[OD2_ENDPOINT_CONTROL];
+    const osal_ticks_t now = osal_tick_count();
+    bool               ok  = false;
+    app_ipc_lock_enter(&bus_.lock);
     if (r->count) {
         command_slot_t *slot = &bus_.commands[bus_.order[r->head]];
         value->command       = slot->value;
@@ -173,7 +173,7 @@ static bool try_command(od2_delivery_t *value)
         release(r, COMMAND_SLOTS, now - slot->tick);
         ok = true;
     }
-    portEXIT_CRITICAL(&bus_.lock);
+    app_ipc_lock_exit(&bus_.lock);
     return ok;
 }
 
@@ -185,7 +185,7 @@ bool od2_exchange_take_command(od2_delivery_t *value, uint32_t timeout_ms)
     if (try_command(value)) {
         return true;
     }
-    (void)xSemaphoreTake(bus_.wake, pdMS_TO_TICKS(timeout_ms));
+    (void)osal_semaphore_take(bus_.wake, osal_ticks_from_ms(timeout_ms));
     return try_command(value);
 }
 
@@ -216,10 +216,10 @@ bool od2_exchange_take_stop(od2_command_t *stop)
     if (!stop) {
         return false;
     }
-    route_t         *r     = &bus_.routes[OD2_ENDPOINT_CONTROL];
-    const TickType_t now   = xTaskGetTickCount();
-    bool             found = false;
-    portENTER_CRITICAL(&bus_.lock);
+    route_t           *r     = &bus_.routes[OD2_ENDPOINT_CONTROL];
+    const osal_ticks_t now   = osal_tick_count();
+    bool               found = false;
+    app_ipc_lock_enter(&bus_.lock);
     for (unsigned k = 0U; k < r->count; k++) {
         const uint8_t   index = bus_.order[(r->head + k) % COMMAND_SLOTS];
         command_slot_t *slot  = &bus_.commands[index];
@@ -239,13 +239,13 @@ bool od2_exchange_take_stop(od2_command_t *stop)
         found = true;
         break;
     }
-    portEXIT_CRITICAL(&bus_.lock);
+    app_ipc_lock_exit(&bus_.lock);
     return found;
 }
 
 void od2_exchange_finish_stop(bool dispatched)
 {
-    portENTER_CRITICAL(&bus_.lock);
+    app_ipc_lock_enter(&bus_.lock);
     route_t *r = &bus_.routes[OD2_ENDPOINT_CONTROL];
     for (unsigned k = 0; k < r->count; ++k) {
         command_slot_t *slot = &bus_.commands[bus_.order[(r->head + k) % COMMAND_SLOTS]];
@@ -254,20 +254,20 @@ void od2_exchange_finish_stop(bool dispatched)
             slot->candidate = false;
         }
     }
-    portEXIT_CRITICAL(&bus_.lock);
+    app_ipc_lock_exit(&bus_.lock);
 }
 
 /** @brief 将内联 notice 拷贝至 Direct 专属 FIFO，未在线或已满显式返回失败。 */
 static bool send_notice(const od2_notice_t *value)
 {
-    const TickType_t now = xTaskGetTickCount();
-    portENTER_CRITICAL(&bus_.lock);
+    const osal_ticks_t now = osal_tick_count();
+    app_ipc_lock_enter(&bus_.lock);
     const int i = reserve(&bus_.routes[OD2_ENDPOINT_DIRECT], DIRECT_SLOTS, true);
     if (i >= 0) {
         bus_.notices[i].value = *value;
         bus_.notices[i].tick  = now;
     }
-    portEXIT_CRITICAL(&bus_.lock);
+    app_ipc_lock_exit(&bus_.lock);
     return i >= 0;
 }
 bool od2_exchange_result(const od2_command_result_t *value)
@@ -315,14 +315,14 @@ bool od2_exchange_gear(const od2_mesh_gear_event_t *value)
     if (value == NULL) {
         return false;
     }
-    const TickType_t now = xTaskGetTickCount();
-    portENTER_CRITICAL(&bus_.lock);
+    const osal_ticks_t now = osal_tick_count();
+    app_ipc_lock_enter(&bus_.lock);
     const int i = reserve(&bus_.routes[OD2_ENDPOINT_MESH], MESH_SLOTS, true);
     if (i >= 0) {
         bus_.gears[i].value = *value;
         bus_.gears[i].tick  = now;
     }
-    portEXIT_CRITICAL(&bus_.lock);
+    app_ipc_lock_exit(&bus_.lock);
     return i >= 0;
 }
 bool od2_exchange_take_notice(od2_notice_t *out)
@@ -330,17 +330,17 @@ bool od2_exchange_take_notice(od2_notice_t *out)
     if (out == NULL) {
         return false;
     }
-    route_t         *r   = &bus_.routes[OD2_ENDPOINT_DIRECT];
-    const TickType_t now = xTaskGetTickCount();
-    bool             ok  = false;
-    portENTER_CRITICAL(&bus_.lock);
+    route_t           *r   = &bus_.routes[OD2_ENDPOINT_DIRECT];
+    const osal_ticks_t now = osal_tick_count();
+    bool               ok  = false;
+    app_ipc_lock_enter(&bus_.lock);
     if (r->count) {
         const direct_slot_t *slot = &bus_.notices[r->head];
         *out                      = slot->value;
         release(r, DIRECT_SLOTS, now - slot->tick);
         ok = true;
     }
-    portEXIT_CRITICAL(&bus_.lock);
+    app_ipc_lock_exit(&bus_.lock);
     return ok;
 }
 
@@ -349,48 +349,35 @@ bool od2_exchange_take_gear(od2_mesh_gear_event_t *out)
     if (out == NULL) {
         return false;
     }
-    route_t         *r   = &bus_.routes[OD2_ENDPOINT_MESH];
-    const TickType_t now = xTaskGetTickCount();
-    bool             ok  = false;
-    portENTER_CRITICAL(&bus_.lock);
+    route_t           *r   = &bus_.routes[OD2_ENDPOINT_MESH];
+    const osal_ticks_t now = osal_tick_count();
+    bool               ok  = false;
+    app_ipc_lock_enter(&bus_.lock);
     if (r->count) {
         const mesh_slot_t *slot = &bus_.gears[r->head];
         *out                    = slot->value;
         release(r, MESH_SLOTS, now - slot->tick);
         ok = true;
     }
-    portEXIT_CRITICAL(&bus_.lock);
+    app_ipc_lock_exit(&bus_.lock);
     return ok;
 }
 
 void od2_exchange_statistics(od2_endpoint_t id, od2_route_stats_t *out)
 {
     if (out != NULL && (unsigned)id < OD2_ENDPOINT_COUNT) {
-        portENTER_CRITICAL(&bus_.lock);
+        app_ipc_lock_enter(&bus_.lock);
         *out = bus_.routes[id].stats;
-        portEXIT_CRITICAL(&bus_.lock);
+        app_ipc_lock_exit(&bus_.lock);
     }
 }
 
 void od2_exchange_hand_lock(bool locked)
 {
-    portENTER_CRITICAL(&bus_.lock);
-    bus_.hand.value = locked;
-    bus_.hand.dirty = true;
-    portEXIT_CRITICAL(&bus_.lock);
+    hand_lock_mailbox_store(&hand_lock_, &locked);
 }
 
 bool od2_exchange_take_hand_lock(bool *locked)
 {
-    if (locked == NULL) {
-        return false;
-    }
-    portENTER_CRITICAL(&bus_.lock);
-    bool available = bus_.hand.dirty;
-    if (available) {
-        *locked         = bus_.hand.value;
-        bus_.hand.dirty = false;
-    }
-    portEXIT_CRITICAL(&bus_.lock);
-    return available;
+    return hand_lock_mailbox_take(&hand_lock_, locked);
 }

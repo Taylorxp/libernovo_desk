@@ -296,36 +296,51 @@ void osal_critical_exit(osal_critical_t *critical)
 /** @copydoc osal_mutex_create_static */
 osal_semaphore_handle_t osal_mutex_create_static(osal_semaphore_storage_t *storage)
 {
-    (void)storage;
-    return NULL;
+    if (storage != NULL) {
+        storage->available = true;
+    }
+    return storage;
 }
 
 /** @copydoc osal_binary_semaphore_create_static */
 osal_semaphore_handle_t osal_binary_semaphore_create_static(osal_semaphore_storage_t *storage)
 {
-    (void)storage;
-    return NULL;
+    if (storage != NULL) {
+        storage->available = false;
+    }
+    return storage;
 }
 
 /** @copydoc osal_semaphore_take */
 bool osal_semaphore_take(osal_semaphore_handle_t semaphore, osal_ticks_t timeout)
 {
-    (void)semaphore;
+    osal_semaphore_storage_t *s = semaphore;
+    if (s == NULL || !s->available) {
+        return false;
+    }
     (void)timeout;
-    return false;
+    s->available = false;
+    return true;
 }
 
 /** @copydoc osal_semaphore_give */
 bool osal_semaphore_give(osal_semaphore_handle_t semaphore)
 {
-    (void)semaphore;
-    return false;
+    osal_semaphore_storage_t *s = semaphore;
+    if (s == NULL || s->available) {
+        return false;
+    }
+    s->available = true;
+    return true;
 }
 
 /** @copydoc osal_semaphore_delete */
 void osal_semaphore_delete(osal_semaphore_handle_t semaphore)
 {
-    (void)semaphore;
+    osal_semaphore_storage_t *s = semaphore;
+    if (s != NULL) {
+        s->available = false;
+    }
 }
 
 /** @copydoc osal_event_create_static */

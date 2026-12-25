@@ -3,15 +3,12 @@
  * @brief 实现六按键消抖、方向控制、童锁、预留按键和数码管显示。
  */
 #include "od2_hand_controller.h"
+#include "osal_api.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "app_log.h"
-#include "esp_heap_caps.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "od2_ble.h"
 #include "od2_contracts.h"
 #include "od2_control.h"
@@ -343,11 +340,11 @@ static void trigger_ble_clear(uint32_t now_ms)
     s_follow_display_valid          = false;
     s_gear_save_display_gear        = 0U;
     s_reset_display_active          = false;
-    const esp_err_t direct_error    = od2_ble_request_unpair();
-    const esp_err_t mesh_error      = od2_ble_request_mesh_reset();
-    s_unpair_gesture.mesh_left      = mesh_error == ESP_ERR_NOT_SUPPORTED;
+    const od2_status_t direct_error = od2_ble_request_unpair();
+    const od2_status_t mesh_error   = od2_ble_request_mesh_reset();
+    s_unpair_gesture.mesh_left      = mesh_error == OD2_ERR_NOT_SUPPORTED;
     APP_LOGI(
-        TAG, "BLE clear gesture key=SW5 direct=%s mesh=%s", esp_err_to_name(direct_error), esp_err_to_name(mesh_error));
+        TAG, "BLE clear gesture key=SW5 direct=%s mesh=%s", od2_status_name(direct_error), od2_status_name(mesh_error));
 }
 
 /* 组合键取消本次 SW5 手势，避免松手后误触随动或清配对。 */
@@ -628,18 +625,20 @@ static void hand_step(uint32_t now_ms)
     if (now_ms - s_resource_logged_ms >= 30000U) {
         s_resource_logged_ms = now_ms;
         APP_LOGD(
-            TAG, "Resources heap=%u min_heap=%u stack_hwm=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT), (unsigned)uxTaskGetStackHighWaterMark(NULL));
+            TAG, "Resources heap=%u min_heap=%u stack_hwm=%u",
+            (unsigned)osal_heap_free_bytes(OSAL_HEAP_BYTE_ACCESSIBLE),
+            (unsigned)osal_heap_minimum_bytes(OSAL_HEAP_BYTE_ACCESSIBLE),
+            (unsigned)osal_task_stack_high_water_mark(NULL));
     }
 }
 
-esp_err_t od2_hand_controller_start(void)
+od2_status_t od2_hand_controller_start(void)
 {
     if (s_started) {
-        return ESP_OK;
+        return OD2_OK;
     }
-    const esp_err_t display_error = od2_gn1650_start();
-    if (display_error != ESP_OK) {
+    const od2_status_t display_error = od2_gn1650_start();
+    if (display_error != OD2_OK) {
         return display_error;
     }
     s_started                     = true;
@@ -672,9 +671,9 @@ esp_err_t od2_hand_controller_start(void)
     if (!od2_work_pool_bind(OD2_WORK_HAND, hand_step)) {
         s_started = false;
         od2_gn1650_stop();
-        return ESP_ERR_NO_MEM;
+        return OD2_ERR_NO_MEM;
     }
-    return ESP_OK;
+    return OD2_OK;
 }
 
 void od2_hand_controller_stop(void)

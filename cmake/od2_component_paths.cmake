@@ -14,6 +14,7 @@ set(OD2_COMPONENT_PATHS
     components/drivers/m0603
     components/hardware/device
     components/middleware/desk_ble_protocol
+    components/middleware/ipc
     components/middleware/logging
     components/middleware/osal
     components/middleware/storage

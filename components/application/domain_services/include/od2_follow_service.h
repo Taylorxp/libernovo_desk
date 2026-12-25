@@ -9,8 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "esp_err.h"
 #include "od2_contracts.h"
+#include "od2_status.h"
 
 /** 随动状态机当前所需的调度频率。 */
 typedef enum od2_follow_schedule_mode {
@@ -29,19 +29,19 @@ typedef struct od2_follow_status {
     /* 触发随动的桌高变化阈值，单位毫米。 */
     uint16_t follow_height_delta_mm;
     /* 当前是否存在正在执行的自动内收或外伸周期。 */
-    bool      cycle_active;
-    bool      completion_success;
-    uint32_t  completion_sequence;
-    esp_err_t completion_error;
-    uint32_t  completion_os_error;
+    bool         cycle_active;
+    bool         completion_success;
+    uint32_t     completion_sequence;
+    od2_status_t completion_error;
+    uint32_t     completion_os_error;
 } od2_follow_status_t;
 
-esp_err_t od2_follow_service_start(void);
-void      od2_follow_service_stop(void);
-esp_err_t od2_follow_service_set_enabled(bool follow_enabled);
-esp_err_t od2_follow_service_set_safe_distance(uint8_t distance_mm);
+od2_status_t od2_follow_service_start(void);
+void         od2_follow_service_stop(void);
+od2_status_t od2_follow_service_set_enabled(bool follow_enabled);
+od2_status_t od2_follow_service_set_safe_distance(uint8_t distance_mm);
 /** @brief 设置触发随动的桌高变化阈值，单位毫米。 */
-esp_err_t od2_follow_service_set_height_delta(uint16_t height_delta_mm);
+od2_status_t od2_follow_service_set_height_delta(uint16_t height_delta_mm);
 /** @brief 取消当前自动周期并保持随动模式开关状态。 */
 void od2_follow_service_cancel_cycle(void);
 void od2_follow_service_abandon_cycle(bool canceled_by_stop);

@@ -3,14 +3,13 @@
  * @brief 实现桌高变化监控、自动内收和 TOF 跟随外伸。
  */
 #include "od2_follow_service.h"
+#include "osal_api.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "app_log.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
 #include "od2_keyboard.h"
 
 enum {
@@ -67,12 +66,12 @@ static uint32_t            s_loop_restore_started_ms;
 static bool                s_loop_restore_requested;
 static bool                s_stop_for_distance;
 static uint32_t            s_completion_sequence;
-static esp_err_t           s_completion_error;
+static od2_status_t        s_completion_error;
 static uint32_t            s_completion_os_error;
 static bool                s_completion_success;
 static bool                s_immediate_update_requested;
 static od2_follow_status_t s_published_status;
-static portMUX_TYPE        s_status_lock = portMUX_INITIALIZER_UNLOCKED;
+static osal_critical_t     s_status_lock = OSAL_CRITICAL_INITIALIZER;
 
 /** 一次有效 TOF 测量，too_close 表示近障存在而非目标丢失。 */
 typedef struct follow_distance_sample {
@@ -96,9 +95,9 @@ static void prv_publish_status(void)
         .completion_error        = s_completion_error,
         .completion_os_error     = s_completion_os_error,
     };
-    portENTER_CRITICAL(&s_status_lock);
+    osal_critical_enter(&s_status_lock);
     s_published_status = next;
-    portEXIT_CRITICAL(&s_status_lock);
+    osal_critical_exit(&s_status_lock);
 }
 
 /* 更新阶段并使恢复外伸时重新确认停车条件。 */
@@ -221,7 +220,7 @@ static bool set_follow_target(const od2_keyboard_snapshot_t *keyboard, float tar
         .settle_ms          = FOLLOW_ARRIVAL_STABLE_MS,
         .seek_retract_limit = s_state == OD2_FOLLOW_RETRACTING,
     };
-    if (od2_keyboard_set_motion(&request) != ESP_OK) {
+    if (od2_keyboard_set_motion(&request) != OD2_OK) {
         return false;
     }
     s_last_target_mm        = target_mm;
@@ -285,20 +284,20 @@ static void begin_follow_stop(uint32_t now_ms)
         s_arrival_since_ms        = 0U;
         APP_LOGI(
             TAG, "Follow stopping cycle=%lu error=%s os_error=0x%08lx", (unsigned long)s_motion_cycle_id,
-            esp_err_to_name(s_completion_error), (unsigned long)s_completion_os_error);
+            od2_status_name(s_completion_error), (unsigned long)s_completion_os_error);
     }
     prv_set_state(OD2_FOLLOW_STOPPING);
 }
 
 /* 本轮失败后不再发送位置目标；失败终态在停车确认后发布。 */
-static void fail_cycle(esp_err_t error, uint32_t os_error)
+static void fail_cycle(od2_status_t error, uint32_t os_error)
 {
     s_completion_error     = error;
     s_completion_os_error  = os_error;
     s_completion_success   = false;
     s_stop_for_distance    = false;
     s_wait_stable_baseline = true;
-    begin_follow_stop((uint32_t)(esp_timer_get_time() / 1000));
+    begin_follow_stop((uint32_t)(osal_now_us() / 1000));
 }
 
 /* 为成功、失败或取消生成独立终态序号，控制层不会漏掉相邻事件。 */
@@ -306,7 +305,7 @@ static void prv_mark_cycle_completed(bool success)
 {
     s_cycle_active        = false;
     s_completion_success  = success;
-    s_completion_error    = success ? ESP_OK : s_completion_error;
+    s_completion_error    = success ? OD2_OK : s_completion_error;
     s_completion_os_error = success ? OD2_ERROR_NONE : s_completion_os_error;
     ++s_completion_sequence;
 }
@@ -314,7 +313,7 @@ static void prv_mark_cycle_completed(bool success)
 /* 无论成功失败都清除目标并保留 ON；失败等待稳定桌高重新建立基准。 */
 static void complete_cycle(const od2_desk_snapshot_t *desk)
 {
-    prv_mark_cycle_completed(s_completion_error == ESP_OK);
+    prv_mark_cycle_completed(s_completion_error == OD2_OK);
     prv_clear_cycle_target();
     s_height_baseline_valid = desk->height_valid;
     if (s_height_baseline_valid) {
@@ -336,10 +335,10 @@ static void
 update_follow_stop(const od2_desk_snapshot_t *desk, const od2_keyboard_snapshot_t *keyboard, uint32_t now_ms)
 {
     /* 停止标志可早于物理停车，必须收到停车请求之后的新鲜零速反馈。 */
-    if (s_completion_error == ESP_OK &&
+    if (s_completion_error == OD2_OK &&
         (!keyboard->online || keyboard->fault || keyboard->mode_failed ||
          (keyboard->motion_cycle_id == s_motion_cycle_id && keyboard->motion_failure != OD2_KEYBOARD_MOTION_OK))) {
-        s_completion_error     = ESP_FAIL;
+        s_completion_error     = OD2_FAIL;
         s_completion_os_error  = keyboard->motion_failure == OD2_KEYBOARD_MOTION_OUTER_BLOCKED
                                      ? OD2_ERROR_KEYBOARD_OUTER_STALL
                                      : OD2_ERROR_KEYBOARD_FAULT;
@@ -354,11 +353,11 @@ update_follow_stop(const od2_desk_snapshot_t *desk, const od2_keyboard_snapshot_
         follow_distance_sample_t sample     = { 0 };
         const bool               has_target = filtered_tof_distance(&sample, now_ms);
         /* 丢失前已捕获目标后持续无样本才报告 TOF 不可用；初始丢目标仍伸到上限。 */
-        if (s_completion_error == ESP_OK && s_stop_for_distance && !has_target) {
-            s_completion_error    = ESP_FAIL;
+        if (s_completion_error == OD2_OK && s_stop_for_distance && !has_target) {
+            s_completion_error    = OD2_FAIL;
             s_completion_os_error = OD2_ERROR_TOF_UNAVAILABLE;
         }
-        if (s_completion_error == ESP_OK && s_stop_for_distance &&
+        if (s_completion_error == OD2_OK && s_stop_for_distance &&
             (!has_target || sample.too_close ||
              fabsf(sample.distance_mm - s_follow_safe_distance_mm) > FOLLOW_DISTANCE_STOP_TOLERANCE_MM)) {
             s_last_target_mm = NAN;
@@ -368,15 +367,15 @@ update_follow_stop(const od2_desk_snapshot_t *desk, const od2_keyboard_snapshot_
         if (s_arrival_since_ms == 0U) {
             s_arrival_since_ms = now_ms;
         }
-        if (s_completion_error != ESP_OK || now_ms - s_arrival_since_ms >= FOLLOW_ARRIVAL_STABLE_MS) {
+        if (s_completion_error != OD2_OK || now_ms - s_arrival_since_ms >= FOLLOW_ARRIVAL_STABLE_MS) {
             complete_cycle(desk);
         }
         return;
     }
     s_arrival_since_ms = 0U;
     if (now_ms - s_loop_restore_started_ms >= FOLLOW_LOOP_RESTORE_TIMEOUT_MS) {
-        if (s_completion_error == ESP_OK) {
-            s_completion_error    = ESP_ERR_TIMEOUT;
+        if (s_completion_error == OD2_OK) {
+            s_completion_error    = OD2_ERR_TIMEOUT;
             s_completion_os_error = OD2_ERROR_TIMEOUT;
         }
         s_wait_stable_baseline = true;
@@ -401,7 +400,7 @@ static bool start_cycle(const od2_desk_snapshot_t *desk, const od2_keyboard_snap
     }
     s_cycle_active         = true;
     s_cycle_started_ms     = now_ms;
-    s_completion_error     = ESP_OK;
+    s_completion_error     = OD2_OK;
     s_completion_os_error  = OD2_ERROR_NONE;
     s_completion_success   = false;
     s_wait_stable_baseline = false;
@@ -477,7 +476,7 @@ static void command_safe_follow_target(const od2_keyboard_snapshot_t *keyboard, 
     }
     const bool inner_unreachable = keyboard->position_mm <= FOLLOW_DISTANCE_STOP_TOLERANCE_MM && reverse_confirmed;
     if (inner_unreachable) {
-        fail_cycle(ESP_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
+        fail_cycle(OD2_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
         return;
     }
     if (distance_reached || outer_reached) {
@@ -490,7 +489,7 @@ static void command_safe_follow_target(const od2_keyboard_snapshot_t *keyboard, 
     }
     if (now_ms - s_last_follow_target_ms >= FOLLOW_TARGET_UPDATE_MS &&
         !set_follow_target(keyboard, target_mm, now_ms)) {
-        fail_cycle(ESP_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
+        fail_cycle(OD2_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
     }
 }
 
@@ -499,18 +498,18 @@ static bool prv_cycle_feedback_failed(const od2_keyboard_snapshot_t *keyboard, u
 {
     if (now_ms - keyboard->position_sampled_ms >= FOLLOW_POSITION_MAX_AGE_MS ||
         now_ms - s_cycle_started_ms >= FOLLOW_CYCLE_TIMEOUT_MS) {
-        fail_cycle(ESP_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
+        fail_cycle(OD2_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
         return true;
     }
     if (!keyboard->online || keyboard->fault || keyboard->mode_failed || !keyboard->origin_valid) {
-        fail_cycle(ESP_ERR_INVALID_STATE, OD2_ERROR_KEYBOARD_FAULT);
+        fail_cycle(OD2_ERR_INVALID_STATE, OD2_ERROR_KEYBOARD_FAULT);
         return true;
     }
     if (keyboard->motion_cycle_id == s_motion_cycle_id && keyboard->motion_failure != OD2_KEYBOARD_MOTION_OK) {
         const uint32_t error = keyboard->motion_failure == OD2_KEYBOARD_MOTION_OUTER_BLOCKED
                                    ? OD2_ERROR_KEYBOARD_OUTER_STALL
                                    : OD2_ERROR_POSITION_NOT_REACHED;
-        fail_cycle(ESP_ERR_INVALID_STATE, error);
+        fail_cycle(OD2_ERR_INVALID_STATE, error);
         return true;
     }
     return false;
@@ -554,7 +553,7 @@ prv_wait_height_trigger(const od2_desk_snapshot_t *desk, const od2_keyboard_snap
     }
     if (abs(delta_mm) >= s_follow_height_delta_mm) {
         if (!start_cycle(desk, keyboard, now_ms)) {
-            fail_cycle(ESP_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
+            fail_cycle(OD2_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
         }
         return;
     }
@@ -577,7 +576,7 @@ update_height_follow(const od2_desk_snapshot_t *desk, const od2_keyboard_snapsho
         return;
     }
     if (!desk->height_valid || now_ms - desk->sampled_ms > FOLLOW_DESK_SAMPLE_MAX_AGE_MS) {
-        fail_cycle(ESP_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
+        fail_cycle(OD2_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
         return;
     }
     const bool desk_stable = desk_is_stable(desk, now_ms);
@@ -616,10 +615,10 @@ update_height_follow(const od2_desk_snapshot_t *desk, const od2_keyboard_snapsho
 }
 
 /* 初始化随动状态；周期标识保留，重复启动不引用旧目标。 */
-esp_err_t od2_follow_service_start(void)
+od2_status_t od2_follow_service_start(void)
 {
     if (s_started) {
-        return ESP_OK;
+        return OD2_OK;
     }
     memset(s_tof, 0, sizeof(s_tof));
     s_tof_count               = 0U;
@@ -645,14 +644,14 @@ esp_err_t od2_follow_service_start(void)
     s_loop_restore_started_ms     = 0U;
     s_loop_restore_requested      = false;
     /* 序号与周期标识跨重复启动保留，避免旧反馈与新一轮碰撞。 */
-    s_completion_error           = ESP_OK;
+    s_completion_error           = OD2_OK;
     s_completion_os_error        = OD2_ERROR_NONE;
     s_completion_success         = false;
     s_immediate_update_requested = false;
     s_started                    = true;
     prv_publish_status();
     APP_LOGI(TAG, "Follow service started cycle=%lu", (unsigned long)s_motion_cycle_id);
-    return ESP_OK;
+    return OD2_OK;
 }
 
 /* 停止服务并取消活动周期，清除本轮缓存。 */
@@ -674,18 +673,18 @@ void od2_follow_service_stop(void)
 }
 
 /* 切换 ON 状态；重复打开不重置活动周期。 */
-esp_err_t od2_follow_service_set_enabled(bool follow_enabled)
+od2_status_t od2_follow_service_set_enabled(bool follow_enabled)
 {
     if (!s_started) {
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
     if (follow_enabled && s_follow_enabled) {
         s_immediate_update_requested = true;
         prv_publish_status();
-        return ESP_OK;
+        return OD2_OK;
     }
     if (!follow_enabled && !s_follow_enabled) {
-        return ESP_OK;
+        return OD2_OK;
     }
     if (!follow_enabled) {
         od2_follow_service_cancel_cycle();
@@ -703,35 +702,35 @@ esp_err_t od2_follow_service_set_enabled(bool follow_enabled)
     s_immediate_update_requested  = follow_enabled;
     prv_publish_status();
     APP_LOGI(TAG, "Follow mode changed enabled=%u", (unsigned)follow_enabled);
-    return ESP_OK;
+    return OD2_OK;
 }
 
 /* 校验并更新安全距离，活动周期下一拍立即使用。 */
-esp_err_t od2_follow_service_set_safe_distance(uint8_t distance_mm)
+od2_status_t od2_follow_service_set_safe_distance(uint8_t distance_mm)
 {
     if (!s_started) {
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
     if (distance_mm < OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM ||
         distance_mm > OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     s_follow_safe_distance_mm    = distance_mm;
     s_immediate_update_requested = true;
     prv_publish_status();
     APP_LOGI(TAG, "Follow safe distance set: %u mm", (unsigned)distance_mm);
-    return ESP_OK;
+    return OD2_OK;
 }
 
 /* 更新桌高触发阈值，空闲时重建基准。 */
-esp_err_t od2_follow_service_set_height_delta(uint16_t height_delta_mm)
+od2_status_t od2_follow_service_set_height_delta(uint16_t height_delta_mm)
 {
     if (!s_started) {
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
     if (height_delta_mm < OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM ||
         height_delta_mm > OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     s_follow_height_delta_mm = height_delta_mm;
     if (s_follow_enabled && !s_cycle_active) {
@@ -742,7 +741,7 @@ esp_err_t od2_follow_service_set_height_delta(uint16_t height_delta_mm)
     s_immediate_update_requested = true;
     prv_publish_status();
     APP_LOGI(TAG, "Follow height delta set: %u mm", (unsigned)height_delta_mm);
-    return ESP_OK;
+    return OD2_OK;
 }
 
 /* 结束当前随动周期；停止输出由外部取消或新命令提交方决定。 */
@@ -756,7 +755,7 @@ static void prv_finish_cycle(bool should_stop_motion, bool canceled_by_stop)
             (void)od2_keyboard_stop_motion();
         }
         /* 先写取消原因再生成序号，终态快照才能携带 SUPERSEDED。 */
-        s_completion_error    = ESP_ERR_INVALID_STATE;
+        s_completion_error    = OD2_ERR_INVALID_STATE;
         s_completion_os_error = canceled_by_stop ? OD2_ERROR_CANCELED_BY_STOP : OD2_ERROR_SUPERSEDED;
         prv_mark_cycle_completed(false);
     }
@@ -836,9 +835,9 @@ bool od2_follow_service_get_state(od2_follow_state_t *state)
     if (state == NULL || !s_started) {
         return false;
     }
-    portENTER_CRITICAL(&s_status_lock);
+    osal_critical_enter(&s_status_lock);
     *state = s_published_status.state;
-    portEXIT_CRITICAL(&s_status_lock);
+    osal_critical_exit(&s_status_lock);
     return true;
 }
 
@@ -848,8 +847,8 @@ bool od2_follow_service_get_status(od2_follow_status_t *status)
     if (status == NULL || !s_started) {
         return false;
     }
-    portENTER_CRITICAL(&s_status_lock);
+    osal_critical_enter(&s_status_lock);
     *status = s_published_status;
-    portEXIT_CRITICAL(&s_status_lock);
+    osal_critical_exit(&s_status_lock);
     return true;
 }
