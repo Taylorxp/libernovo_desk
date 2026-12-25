@@ -2,6 +2,7 @@
  * @file od2_ble_mesh.c
  * @brief 在统一 NimBLE Host 上运行 BLE Mesh Node 与档位 Vendor Model。
  */
+#include "od2_work_pool.h"
 #include "od2_ble_internal.h"
 
 #include <stdbool.h>
@@ -463,6 +464,10 @@ esp_err_t od2_ble_mesh_start(void)
         s_provisioning_pending = prov_error != ESP_OK;
         s_last_prov_retry_ms = (uint32_t)(esp_timer_get_time() / 1000);
     }
+    if (!od2_work_pool_bind(OD2_WORK_MESH, od2_ble_mesh_tick)) {
+        od2_ble_mesh_stop();
+        return ESP_ERR_INVALID_STATE;
+    }
     return prov_error;
 }
 
@@ -471,6 +476,7 @@ void od2_ble_mesh_stop(void)
     if (!s_initialized) {
         return;
     }
+    od2_work_pool_unbind(OD2_WORK_MESH);
     esp_ble_mesh_deinit_param_t params = { .erase_flash = false };
     (void)esp_ble_mesh_deinit(&params);
     s_initialized = false;

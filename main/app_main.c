@@ -24,6 +24,7 @@
 #include "od2_supervisor.h"
 #include "od2_tof_service.h"
 #include "od2_exchange.h"
+#include "od2_work_pool.h"
 
 static const char *TAG = "od2_main";
 
@@ -45,6 +46,11 @@ void app_main(void)
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, exchange_ready ? ESP_OK : ESP_FAIL);
     if (!exchange_ready) {
         APP_LOGE(TAG, "Static exchange initialization failed; continuing in degraded mode");
+    }
+    const bool pool_ready = od2_work_pool_start();
+    if (!pool_ready) {
+        APP_LOGE(TAG, "Background work pool unavailable; network jobs disabled");
+        od2_supervisor_record(OD2_COMPONENT_SYSTEM, ESP_ERR_NO_MEM);
     }
     init_nvs();
     const od2_platform_init_result_t platform = od2_platform_init();

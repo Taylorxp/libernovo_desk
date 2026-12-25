@@ -2,7 +2,7 @@
 
 USB Serial/JTAG 上的 D2 二进制调试协议，负责：
 
-- 以 50 Hz 周期输出状态帧（桌高、小桌板位置/速度/Iq 电流/母线电流原始值/TOF/故障位/母线防撞阈值/母线遇阻档位/压力膜遥测）。
+- 按 10 ms 名义任务间隔输出状态帧（实际频率受采样、调度和串口写耗时影响）（桌高、小桌板位置/速度/Iq 电流/母线电流原始值/TOF/故障位/母线防撞阈值/母线遇阻档位/压力膜遥测）。
 - 解析下行命令帧，映射为统一 `od2_command_t` 并发布到控制服务。
 - 支持设置母线防撞阈值 `0x10`（与 BLE/键盘共用参数并写入 NVS）。
 - 支持按母线遇阻档位设置 `0x12`（1..4 档，分别写入 1000/1400/1800/2200 raw，与 `0x10` 共用同一参数）。
@@ -21,7 +21,7 @@ USB Serial/JTAG 上的 D2 二进制调试协议，负责：
 
 1. `od2_serial_protocol_register()` 向 console 注入 `protocol_control` 回调，不注册字节钩子、不创建任务；
 2. `od2_console_start()` 启动终端任务，逐字节读取 USB；
-3. 在终端执行 `proto on` 后，console 调用回调，才注册字节钩子并创建 50 Hz 状态帧任务；
+3. 在终端执行 `proto on` 后，console 调用回调，才注册字节钩子并创建名义间隔 10 ms 的状态帧任务；
 4. console 把每个字节先交给字节处理器；返回 true 的帧字节不回显、不进入文本行；
 5. 执行 `proto off` 后注销字节钩子，任务在下一个周期自行退出。
 
@@ -68,5 +68,5 @@ AA 55 | LEN | CMD | PAYLOAD | CRC16(小端)
 
 - `od2_console`：字节钩子与文本通道。
 - `od2_desk_service`、`od2_keyboard`、`od2_tof_service`、`od2_pressure_guard`：状态快照。
-- `od2_sys_notify`：命令发布。
+- `od2_exchange`：类型化命令投递到 Control，D2 线协议不因内部路由变更而改动。
 - `od2_platform`：日志宏。

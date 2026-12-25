@@ -1,0 +1,171 @@
+/**
+ * @file od2_ble_jobs.c
+ * @brief OTA 作业与确认在同一后台所有者里串行执行；不复制整个 8 KiB 重组区。
+ */
+#include "od2_ble_jobs.h"
+#include "od2_ble_ota_internal.h"
+#include "od2_work_pool.h"
+#include "freertos/FreeRTOS.h"
+#include <string.h>
+
+typedef enum { JOB_IDLE, JOB_QUEUED, JOB_ACTIVE, JOB_DONE } job_phase_t;
+typedef struct {
+    job_phase_t phase;
+    bool open, abort, confirm;
+    desk_ble_message_t message;
+    od2_ble_ota_reply_t reply;
+} ota_job_t;
+static ota_job_t job_;
+static uint32_t session_;
+static portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
+
+/* 当前步骤独占 OTA 状态。锁内只转移待办标志，不调用 NVS/Flash/协议栈。 */
+static void work_step(uint32_t now_ms)
+{
+    (void)now_ms;
+    portENTER_CRITICAL(&lock_);
+    const bool abort = job_.abort;
+    const bool confirm = job_.confirm;
+    const bool execute = job_.phase == JOB_QUEUED;
+    job_.abort = false;
+    job_.confirm = false;
+    if (execute) {
+        job_.phase = JOB_ACTIVE;
+    }
+    portEXIT_CRITICAL(&lock_);
+    if (abort && od2_ble_ota_active()) {
+        od2_ble_ota_reset();
+    }
+    if (confirm) {
+        od2_ble_ota_confirm_running();
+    }
+    if (!execute) {
+        return;
+    }
+    const desk_ble_message_t *message = &job_.message;
+    uint32_t result = 3U;
+    esp_err_t error;
+    switch (message->kind) {
+    case DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN: error = od2_ble_ota_begin(message, &result); break;
+    case DESK_BLE_MESSAGE_FIRMWARE_UPDATE_CHUNK: error = od2_ble_ota_chunk(message, &result); break;
+    case DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH: error = od2_ble_ota_finish(message, &result); break;
+    default: error = ESP_ERR_NOT_SUPPORTED; break;
+    }
+    portENTER_CRITICAL(&lock_);
+    job_.reply.error = error;
+    job_.reply.result = result;
+    job_.reply.restart = message->kind == DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH && error == ESP_OK && result == 1U;
+    job_.phase = JOB_DONE;
+    portEXIT_CRITICAL(&lock_);
+}
+
+bool od2_ble_jobs_start(void)
+{
+    if (!od2_work_pool_bind(OD2_WORK_OTA, work_step)) {
+        return false;
+    }
+    portENTER_CRITICAL(&lock_);
+    job_.open = true;
+    portEXIT_CRITICAL(&lock_);
+    return true;
+}
+
+void od2_ble_jobs_stop(void)
+{
+    portENTER_CRITICAL(&lock_);
+    job_.open = false;
+    if (job_.phase == JOB_QUEUED) {
+        job_.phase = JOB_IDLE;
+    }
+    portEXIT_CRITICAL(&lock_);
+    od2_work_pool_unbind(OD2_WORK_OTA);
+    /* 在途 flash 已返回，此后不再读取借用的输入。 */
+    od2_ble_ota_reset();
+    portENTER_CRITICAL(&lock_);
+    job_ = (ota_job_t){0};
+    portEXIT_CRITICAL(&lock_);
+}
+
+bool od2_ble_jobs_submit(const desk_ble_message_t *message, uint32_t session)
+{
+    if (message == NULL || (message->request_id.size && message->request_id.data == NULL)) {
+        return false;
+    }
+    portENTER_CRITICAL(&lock_);
+    bool ok = job_.open && session == session_ && job_.phase == JOB_IDLE;
+    if (ok) {
+        job_.message = *message;
+        job_.reply.session = session;
+        const size_t n = message->request_id.size < sizeof(job_.reply.request_id) - 1 ? message->request_id.size : sizeof(job_.reply.request_id) - 1;
+        if (n) {
+            memcpy(job_.reply.request_id, message->request_id.data, n);
+        }
+        job_.reply.request_id[n] = '\0';
+        job_.phase = JOB_QUEUED;
+    }
+    portEXIT_CRITICAL(&lock_);
+    if (ok) {
+        od2_work_pool_kick();
+    }
+    return ok;
+}
+
+bool od2_ble_jobs_take(od2_ble_ota_reply_t *reply)
+{
+    if (reply == NULL) {
+        return false;
+    }
+    portENTER_CRITICAL(&lock_);
+    const bool done = job_.phase == JOB_DONE;
+    if (done) {
+        *reply = job_.reply;
+        job_.phase = JOB_IDLE;
+    }
+    portEXIT_CRITICAL(&lock_);
+    return done;
+}
+
+/** 在 lock_ 下线性化取消；已被 worker claim 的 SDK 操作不可中断。 */
+static void invalidate(void)
+{
+    job_.abort = job_.open;
+    if (job_.phase == JOB_QUEUED) {
+        job_.reply.error = ESP_ERR_INVALID_STATE;
+        job_.reply.result = 3U;
+        job_.reply.restart = false;
+        job_.phase = JOB_DONE;
+    }
+}
+
+void od2_ble_jobs_session_changed(uint32_t session)
+{
+    portENTER_CRITICAL(&lock_);
+    if (session_ != session) {
+        session_ = session;
+        invalidate();
+    }
+    portEXIT_CRITICAL(&lock_);
+    od2_work_pool_kick();
+}
+
+void od2_ble_jobs_abort(void)
+{
+    portENTER_CRITICAL(&lock_);
+    invalidate();
+    portEXIT_CRITICAL(&lock_);
+    od2_work_pool_kick();
+}
+
+bool od2_ble_jobs_confirm(void)
+{
+    portENTER_CRITICAL(&lock_);
+    const bool open = job_.open;
+    if (open) {
+        job_.confirm = true;
+    }
+    portEXIT_CRITICAL(&lock_);
+    if (open) {
+        od2_work_pool_kick();
+    }
+    return open;
+}

@@ -79,6 +79,6 @@ esp_err_t od2_ble_mesh_address_load(uint8_t *address);
  */
 esp_err_t od2_ble_mesh_address_save(const uint8_t *address);
 
-bool od2_ble_ota_active(void);
+uint32_t od2_ble_session_generation(void);
 
 #endif /* OD2_BLE_INTERNAL_H */

@@ -1,0 +1,215 @@
+"""Exercise production OTA job ownership and the production BLE reply consumer on a host.
+
+The firmware worker callback is registered with a deterministic test pool. Flash, BLE TX,
+reboot and time are instrumented fakes: this is a lifecycle/contract test, not an OTA
+signature, RF, partition, timing or power-loss test. Requires C11 GCC/Clang with pthreads.
+"""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+COMPONENTS = ROOT / "components"
+
+
+def unique(name: str) -> Path:
+    found = list(COMPONENTS.rglob(name))
+    if len(found) != 1:
+        raise RuntimeError(f"Expected one production {name}, got {found}")
+    return found[0]
+
+
+jobs = unique("od2_ble_jobs.c")
+protocol = unique("od2_ble_protocol.c")
+# Exercise the exact reply function rather than duplicating its conditional logic.
+body = re.search(r"^static\s+void\s+take_ota_reply\s*\(\s*void\s*\)\s*\{.*?^}",
+                 protocol.read_text(encoding="utf-8"), re.M | re.S)
+if body is None:
+    raise RuntimeError("Cannot locate the production take_ota_reply() definition")
+cc = shutil.which("gcc") or shutil.which("clang")
+if cc is None:
+    raise SystemExit("Install host C11 GCC/Clang with pthread support")
+
+HOST = r'''
+#include <assert.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include "od2_ble_jobs.h"
+#include "od2_ble_ota_internal.h"
+#include "od2_work_pool.h"
+#include "freertos/FreeRTOS.h"
+
+_Thread_local unsigned mux_depth;
+static od2_work_step_t worker;
+static pthread_mutex_t sync_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t sync_cv = PTHREAD_COND_INITIALIZER;
+static bool block_sdk, entered, permit, running;
+static bool sdk_active, change_in_call, fail_sdk, pause_during_delay, s_rx_leased, s_started, stopping;
+static unsigned begins, chunks, finishes, resets, confirms, acks, restarts, delays, released, kicks;
+static unsigned generation, ack_result;
+static char ack_id[128], ack_error[64];
+static int s_reassembly;
+static const uint8_t payload[] = {65, 42, 13};
+static const uint8_t rid[] = "job.1";
+static unsigned calls(void) { return begins + chunks + finishes; }
+static void observe_unlocked(void) { assert(mux_depth == 0); }
+static void set_session(unsigned s) { generation=s; od2_ble_jobs_session_changed(s); }
+static desk_ble_message_t make_job(desk_ble_message_kind_t kind) {
+    desk_ble_message_t m = {0};
+    m.kind=kind; m.request_id=(desk_ble_bytes_t){rid,sizeof(rid)-1};
+    m.chunk_data=(desk_ble_bytes_t){payload,sizeof(payload)};
+    return m;
+}
+static void run(void) { observe_unlocked(); assert(worker); worker(100); }
+static uint32_t od2_ble_session_generation(void) { return generation; }
+static const char *esp_err_to_name(esp_err_t e) { assert(e!=ESP_OK); return "SDK_ERROR"; }
+static void desk_ble_reassembly_reset(int *p) { assert(p==&s_reassembly); ++released; }
+static void send_command_response(const char *id,uint32_t code,const char *err) {
+    observe_unlocked(); assert(!s_rx_leased); ++acks;
+    assert(strlen(id)<sizeof(ack_id) && strlen(err)<sizeof(ack_error));
+    strcpy(ack_id,id); strcpy(ack_error,err); ack_result=code;
+}
+static void vTaskDelay(unsigned ms) { observe_unlocked(); assert(ms==500); ++delays; if(pause_during_delay)s_started=false; }
+static void esp_restart(void) { observe_unlocked(); assert(delays>0); ++restarts; }
+#include "reply.inc"
+
+bool od2_work_pool_bind(od2_work_slot_t id,od2_work_step_t cb) {
+    observe_unlocked(); assert(id==OD2_WORK_OTA && cb); if(worker) return false; worker=cb; return true;
+}
+void od2_work_pool_kick(void) { observe_unlocked(); ++kicks; }
+void od2_work_pool_unbind(od2_work_slot_t id) {
+    observe_unlocked(); assert(id==OD2_WORK_OTA);
+    pthread_mutex_lock(&sync_m);
+    if (block_sdk && running) {
+        desk_ble_message_t probe=make_job(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN);
+        assert(!od2_ble_jobs_submit(&probe,generation));  /* admission closed before lease drain */
+        stopping=true; permit=true; pthread_cond_broadcast(&sync_cv);
+        while(running) pthread_cond_wait(&sync_cv,&sync_m);
+    }
+    worker=NULL;
+    pthread_mutex_unlock(&sync_m);
+}
+bool od2_ble_ota_active(void) { observe_unlocked(); return sdk_active; }
+void od2_ble_ota_reset(void) {
+    observe_unlocked();
+    if(stopping) { pthread_mutex_lock(&sync_m); assert(!running); pthread_mutex_unlock(&sync_m); }
+    sdk_active=false; ++resets;
+}
+void od2_ble_ota_confirm_running(void) { observe_unlocked(); ++confirms; }
+static esp_err_t backend(const desk_ble_message_t *m,uint32_t *result) {
+    observe_unlocked(); assert(m && result);
+    assert(m->chunk_data.data==payload && m->chunk_data.size==sizeof(payload) && m->chunk_data.data[1]==42);
+    if(block_sdk) {
+        pthread_mutex_lock(&sync_m); entered=true; pthread_cond_broadcast(&sync_cv);
+        while(!permit) pthread_cond_wait(&sync_cv,&sync_m);
+        pthread_mutex_unlock(&sync_m);
+    }
+    if(change_in_call) { change_in_call=false; set_session(generation+1); }
+    if(fail_sdk) return -77;
+    if(m->kind==DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN) sdk_active=true;
+    if(m->kind==DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH) sdk_active=false;
+    *result=1; return ESP_OK;
+}
+esp_err_t od2_ble_ota_begin(const desk_ble_message_t *m,uint32_t *r){ ++begins; return backend(m,r); }
+esp_err_t od2_ble_ota_chunk(const desk_ble_message_t *m,uint32_t *r){ ++chunks; return backend(m,r); }
+esp_err_t od2_ble_ota_finish(const desk_ble_message_t *m,uint32_t *r){ ++finishes; return backend(m,r); }
+
+static void init(void) {
+    assert(od2_ble_jobs_start());
+    set_session(generation+1); run();
+    s_started=true; s_rx_leased=false; fail_sdk=false; pause_during_delay=false;
+}
+static void submit(desk_ble_message_kind_t kind) {
+    desk_ble_message_t m=make_job(kind); assert(od2_ble_jobs_submit(&m,generation));
+    s_rx_leased=true; assert(!od2_ble_jobs_submit(&m,generation));
+}
+static void consume(void) { take_ota_reply(); assert(!s_rx_leased); }
+static void *dispatch_thread(void *ignored) {
+    (void)ignored; run();
+    pthread_mutex_lock(&sync_m); running=false; pthread_cond_broadcast(&sync_cv); pthread_mutex_unlock(&sync_m);
+    return NULL;
+}
+int main(void) {
+    desk_ble_message_t m=make_job(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN);
+    assert(!od2_ble_jobs_submit(&m,0)); assert(!od2_ble_jobs_confirm());
+    init();
+    assert(!od2_ble_jobs_submit(NULL,generation)); assert(!od2_ble_jobs_take(NULL));
+    assert(!od2_ble_jobs_submit(&m,generation-1));
+    m.request_id.data=NULL; assert(!od2_ble_jobs_submit(&m,generation));
+    assert(od2_ble_jobs_confirm()); assert(od2_ble_jobs_confirm()); assert(confirms==0); run(); assert(confirms==1);
+    for(int k=6;k<=8;k++) {
+        unsigned before=acks, before_rel=released;
+        submit((desk_ble_message_kind_t)k); take_ota_reply(); assert(s_rx_leased && acks==before);
+        run(); consume(); assert(acks==before+1 && released==before_rel+1);
+        assert(!strcmp(ack_id,"job.1") && !ack_error[0] && ack_result==1);
+        take_ota_reply(); assert(acks==before+1);  /* consume once */
+    }
+    assert(begins==1 && chunks==1 && finishes==1 && restarts==1);
+    /* A queued job revoked on generation change must never enter flash. */
+    for(int k=6;k<=8;k++) {
+        unsigned n=calls(), ack=acks, restart=restarts; submit((desk_ble_message_kind_t)k);
+        set_session(generation+1); run(); consume();
+        assert(calls()==n && acks==ack && restarts==restart);
+    }
+    /* Explicit abort of a queued job in the same session reports a rejection, not success. */
+    unsigned n=calls(); submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH);
+    od2_ble_jobs_abort(); run(); consume(); assert(calls()==n && ack_result==3 && ack_error[0] && restarts==1);
+    /* Once flash starts, it may finish. Never ACK on the new connection.
+       An already-selected image retains A's restart policy; other old transfers are reset. */
+    for(int k=6;k<=8;k++) {
+        unsigned ack=acks, restart=restarts, rs=resets;
+        if(k!=6) sdk_active=true;
+        submit((desk_ble_message_kind_t)k); change_in_call=true; run(); consume(); run();
+        assert(acks==ack && restarts==restart+(k==8));
+        assert(!sdk_active); if(k!=8) assert(resets>rs);
+    }
+    /* FINISH failure never requests reboot. A successful reply is not a phone ACK. */
+    n=restarts; fail_sdk=true; submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH); run(); consume();
+    assert(ack_result==3 && ack_error[0] && restarts==n); fail_sdk=false;
+    pause_during_delay=true; submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH); run(); consume();
+    assert(restarts==n && !s_started); pause_during_delay=false;
+    /* Queued stop releases borrowed input without executing it. */
+    n=calls(); submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_CHUNK); od2_ble_jobs_stop();
+    od2_ble_ota_reply_t reply;
+    assert(calls()==n && !od2_ble_jobs_take(&reply) && !worker);
+    init();
+    /* ACTIVE stop must wait for worker lease; no fake RTOS lock is held during flash or drain. */
+    block_sdk=true; permit=false; entered=false; running=true;
+    submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN);
+    pthread_t thread; assert(pthread_create(&thread,NULL,dispatch_thread,NULL)==0);
+    pthread_mutex_lock(&sync_m); while(!entered) pthread_cond_wait(&sync_cv,&sync_m); pthread_mutex_unlock(&sync_m);
+    od2_ble_jobs_stop(); assert(pthread_join(thread,NULL)==0);
+    assert(stopping && !running && !worker && !sdk_active && !od2_ble_jobs_take(&reply));
+    block_sdk=false; stopping=false; init(); submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN);
+    run(); consume(); od2_ble_jobs_stop(); assert(kicks>0 && !sdk_active);
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory(prefix="od2-ota-jobs-") as tmp:
+    t = Path(tmp)
+    (t / "freertos").mkdir()
+    (t / "freertos/FreeRTOS.h").write_text(r"""#pragma once
+#include <assert.h>
+#include <pthread.h>
+typedef pthread_mutex_t portMUX_TYPE;
+extern _Thread_local unsigned mux_depth;
+#define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
+#define portENTER_CRITICAL(p) do { assert(!mux_depth); pthread_mutex_lock(p); ++mux_depth; } while(0)
+#define portEXIT_CRITICAL(p) do { assert(mux_depth==1); --mux_depth; pthread_mutex_unlock(p); } while(0)
+#define pdMS_TO_TICKS(x) (x)
+""", encoding="utf-8")
+    (t / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n"
+                                 "#define ESP_ERR_INVALID_STATE 17\n#define ESP_ERR_NOT_SUPPORTED 18\n", encoding="utf-8")
+    (t / "reply.inc").write_text(body.group() + "\n", encoding="utf-8")
+    (t / "test.c").write_text(HOST, encoding="utf-8")
+    exe = t / "ota_jobs.exe"
+    subprocess.run([cc, "-std=c11", "-pthread", "-Wall", "-Wextra", "-Werror", "-I", str(t),
+                    "-I", str(jobs.parent), "-I", str(unique("desk_ble_message.h").parent),
+                    "-I", str(unique("od2_work_pool.h").parent), str(jobs), str(t / "test.c"),
+                    "-o", str(exe)], check=True, timeout=45)
+    subprocess.run([str(exe)], check=True, timeout=20)
+print("PASS: production OTA jobs + reply boundary; normal/failure, queued/active change, stop/drain, restart and reacquire.")

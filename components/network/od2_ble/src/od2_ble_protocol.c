@@ -25,7 +25,8 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "od2_ble_ota_internal.h"
+#include "od2_ble_jobs.h"
+#include <stdatomic.h>
 #include "od2_contracts.h"
 #include "od2_control.h"
 #include "od2_desk_service.h"
@@ -56,6 +57,7 @@ enum {
 };
 
 typedef struct direct_frame_item {
+    uint32_t session;
     size_t length;
     uint8_t bytes[BLE_FRAME_LIMIT];
 } direct_frame_item_t;
@@ -97,7 +99,10 @@ static direct_frame_item_t s_submit_frame;
 static StaticTask_t s_task_control;
 static StackType_t s_task_stack[BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_task;
-static bool s_started;
+static atomic_bool s_started;
+static bool s_rx_leased;
+static uint32_t s_reassembly_session;
+static unsigned s_submit_active;
 static bool s_fragment_mtu_logged;
 static desk_ble_reassembly_t s_reassembly;
 static uint8_t s_reassembly_buffer[BLE_MESSAGE_LIMIT];
@@ -337,9 +342,7 @@ static void tick_unpair(uint32_t now_ms)
         s_advertising_delay_started = false;
         s_unpair_request_id[0] = '\0';
         // 新代次中止旧 OTA，释放句柄与哈希上下文。
-        if (od2_ble_ota_active()) {
-            od2_ble_ota_reset();
-        }
+        od2_ble_jobs_abort();
     }
     if (phase == OD2_BLE_UNPAIR_PREPARING && (int32_t)(now_ms - s_unpair_due_ms) >= 0) {
         od2_ble_unpair_kick(generation);
@@ -1153,7 +1156,7 @@ static void send_state(bool force_full)
         }
         ESP_LOGI(TAG, "BLE state report mode=%s seq=%llu base=%llu", full ? "full" : "delta",
                  (unsigned long long)message.state_seq, (unsigned long long)message.base_state_seq);
-        od2_ble_ota_confirm_running();
+        (void)od2_ble_jobs_confirm();
     }
     cJSON_Delete(root);
 }
@@ -1572,8 +1575,15 @@ static void fault_callback(const od2_component_fault_event_t *fault)
 /* 消费一个完整分片并处理重组完成后的消息。 */
 static void process_frame(const direct_frame_item_t *item)
 {
+    if (item == NULL || item->session != od2_ble_session_generation()) {
+        return;
+    }
+    if (s_reassembly_session != item->session) {
+        desk_ble_reassembly_reset(&s_reassembly);
+        s_reassembly_session = item->session;
+    }
     desk_ble_frame_t frame = { 0 };
-    if (item == NULL || !desk_ble_frame_decode(item->bytes, item->length, &frame)) {
+    if (!desk_ble_frame_decode(item->bytes, item->length, &frame)) {
         return;
     }
     const desk_ble_reassembly_result_t result =
@@ -1609,27 +1619,39 @@ static void process_frame(const direct_frame_item_t *item)
         (void)dispatch_legacy(&message);
     } else if (message.kind >= DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN &&
                message.kind <= DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH) {
-        uint32_t ota_result = 3U;
-        esp_err_t error = ESP_ERR_NOT_SUPPORTED;
-        if (message.kind == DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN) {
-            error = od2_ble_ota_begin(&message, &ota_result);
-        } else if (message.kind == DESK_BLE_MESSAGE_FIRMWARE_UPDATE_CHUNK) {
-            error = od2_ble_ota_chunk(&message, &ota_result);
-        } else {
-            error = od2_ble_ota_finish(&message, &ota_result);
+        if (od2_ble_jobs_submit(&message, item->session)) {
+            /* 解码字段借用重组区，收到后台完成通知之前禁止复用。 */
+            s_rx_leased = true;
+            return;
         }
-        char request_id[65];
-        const size_t size = message.request_id.size < sizeof(request_id) - 1U ? message.request_id.size
-                                                                               : sizeof(request_id) - 1U;
-        memcpy(request_id, message.request_id.data, size);
-        request_id[size] = '\0';
-        send_command_response(request_id, ota_result, error == ESP_OK ? "" : esp_err_to_name(error));
-        if (message.kind == DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH && error == ESP_OK && ota_result == 1U) {
-            vTaskDelay(pdMS_TO_TICKS(500U));
+        char request_id[65] = {0};
+        const size_t n = message.request_id.size < sizeof(request_id) - 1U ? message.request_id.size : sizeof(request_id) - 1U;
+        if (n && message.request_id.data != NULL) {
+            memcpy(request_id, message.request_id.data, n);
+        }
+        send_command_response(request_id, 3U, "ESP_ERR_INVALID_STATE");
+    }
+    desk_ble_reassembly_reset(&s_reassembly);
+}
+
+/** 回收后台回复并释放借用区；仅向原连接回复，已提交的镜像仍按原策略重启。 */
+static void take_ota_reply(void)
+{
+    od2_ble_ota_reply_t reply;
+    if (!od2_ble_jobs_take(&reply)) {
+        return;
+    }
+    s_rx_leased = false;
+    desk_ble_reassembly_reset(&s_reassembly);
+    if (reply.session == od2_ble_session_generation()) {
+        send_command_response(reply.request_id, reply.result, reply.error == ESP_OK ? "" : esp_err_to_name(reply.error));
+    }
+    if (reply.restart) {
+        vTaskDelay(pdMS_TO_TICKS(500U));
+        if (s_started) {
             esp_restart();
         }
     }
-    desk_ble_reassembly_reset(&s_reassembly);
 }
 
 /* 协议任务串行重组帧、周期发状态并处理结果事件。 */
@@ -1638,7 +1660,12 @@ static void protocol_task(void *context)
     (void)context;
     uint32_t resource_logged_ms = 0U;
     while (s_started) {
-        if (xQueueReceive(s_rx_queue, &s_task_frame, pdMS_TO_TICKS(20U)) == pdPASS) {
+        if (s_rx_leased) {
+            take_ota_reply();
+        }
+        if (s_rx_leased) {
+            vTaskDelay(pdMS_TO_TICKS(5U));
+        } else if (xQueueReceive(s_rx_queue, &s_task_frame, pdMS_TO_TICKS(20U)) == pdPASS) {
             process_frame(&s_task_frame);
         }
         od2_notice_t notice;
@@ -1651,10 +1678,11 @@ static void protocol_task(void *context)
             }
         }
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-        tick_unpair(now_ms);
+        if (!s_rx_leased) {
+            tick_unpair(now_ms);
+        }
         /* MTU 重试复用既有协议循环与 Host 事件，不增加任务栈。 */
         od2_ble_mtu_poll(now_ms);
-        od2_ble_mesh_tick(now_ms);
         bool send_pending = false;
         if (od2_ble_can_notify()) {
             portENTER_CRITICAL(&s_meta_lock);
@@ -1719,6 +1747,14 @@ esp_err_t od2_ble_protocol_start(void)
                    (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
     (void)snprintf(s_boot_id, sizeof(s_boot_id), "%016llx",
                    (unsigned long long)(((uint64_t)esp_random() << 32U) | esp_random()));
+    if (!od2_ble_jobs_start()) {
+        vQueueDelete(s_rx_queue);
+        s_rx_queue = NULL;
+        vSemaphoreDelete(s_send_lock);
+        s_send_lock = NULL;
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_rx_leased = false;
     od2_exchange_open(OD2_ENDPOINT_DIRECT, true);
     s_started = true;
     s_task = xTaskCreateStatic(protocol_task, "ble_protocol", BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t), NULL,
@@ -1730,6 +1766,7 @@ esp_err_t od2_ble_protocol_start(void)
         vSemaphoreDelete(s_send_lock);
         s_send_lock = NULL;
         od2_exchange_open(OD2_ENDPOINT_DIRECT, false);
+        od2_ble_jobs_stop();
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -1740,7 +1777,21 @@ void od2_ble_protocol_stop(void)
     if (!s_started) {
         return;
     }
+    portENTER_CRITICAL(&s_meta_lock);
     s_started = false;
+    portEXIT_CRITICAL(&s_meta_lock);
+    /* 等待协议步骤退出以及 Host 的已准入入队写结束，才可以回收静态队列。 */
+    for (;;) {
+        portENTER_CRITICAL(&s_meta_lock);
+        const bool no_producer = s_submit_active == 0U;
+        portEXIT_CRITICAL(&s_meta_lock);
+        if (no_producer && eTaskGetState(s_task) == eSuspended) {
+            break;
+        }
+        vTaskDelay(1);
+    }
+    od2_ble_jobs_stop();
+    s_rx_leased = false;
     s_state_send_pending = false;
     vTaskDelete(s_task);
     s_task = NULL;
@@ -1754,7 +1805,6 @@ void od2_ble_protocol_stop(void)
     s_rx_queue = NULL;
     vSemaphoreDelete(s_send_lock);
     s_send_lock = NULL;
-    od2_ble_ota_reset();
 }
 
 esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
@@ -1768,8 +1818,19 @@ esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
         return ESP_ERR_INVALID_STATE;
     }
     /* NimBLE Host 串行调用 GATT 回调，固定暂存不会跨请求并发。 */
+    portENTER_CRITICAL(&s_meta_lock);
+    if (!s_started) {
+        portEXIT_CRITICAL(&s_meta_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    ++s_submit_active;
+    portEXIT_CRITICAL(&s_meta_lock);
+    s_submit_frame.session = od2_ble_session_generation();
     s_submit_frame.length = length;
     memcpy(s_submit_frame.bytes, frame, length);
     const bool accepted = xQueueSend(s_rx_queue, &s_submit_frame, 0U) == pdPASS;
+    portENTER_CRITICAL(&s_meta_lock);
+    --s_submit_active;
+    portEXIT_CRITICAL(&s_meta_lock);
     return accepted ? ESP_OK : ESP_ERR_NO_MEM;
 }

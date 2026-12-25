@@ -15,6 +15,7 @@ esp_err_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
 esp_err_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *result);
 esp_err_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result);
 void od2_ble_ota_reset(void);
+bool od2_ble_ota_active(void);
 void od2_ble_ota_confirm_running(void);
 
 #endif /* OD2_BLE_OTA_INTERNAL_H */

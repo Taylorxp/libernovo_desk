@@ -36,7 +36,9 @@
 
 #include "desk_ble_frame.h"
 #include "od2_ble_internal.h"
+#include "od2_ble_jobs.h"
 #include "od2_ble_ota_internal.h"
+#include <stdatomic.h>
 #include "od2_console.h"
 #include "od2_supervisor.h"
 
@@ -88,6 +90,18 @@ static uint16_t s_identity_handle;
 static uint16_t s_request_handle;
 static uint16_t s_response_handle;
 static uint16_t s_connection = BLE_HS_CONN_HANDLE_NONE;
+static atomic_uint_least32_t session_generation_;
+/** GAP 所有者在连接边界推进代次；协议任务用它识别排队期间的旧连接。 */
+uint32_t od2_ble_session_generation(void)
+{
+    return atomic_load(&session_generation_);
+}
+/** 唯一 Host 生命周期写点：在传播新代次时使所有未领取的旧作业失效。 */
+static void advance_session(void)
+{
+    const uint32_t next = atomic_fetch_add(&session_generation_, 1U) + 1U;
+    od2_ble_jobs_session_changed(next);
+}
 static bool s_notify_exhaustion_logged;
 static uint16_t s_mtu;
 static bool s_response_subscribed;
@@ -713,6 +727,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             }
             ESP_LOGI(TAG, "BLE direct advertising stopped conn=%u status=%d", (unsigned)incoming_connection,
                      advertising_stop_status);
+            advance_session();
             s_connection = incoming_connection;
             s_notify_exhaustion_logged = false;
             // 停广播前已经在途的新连接不进入配对，等待本轮解绑完成。
@@ -745,6 +760,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         const bool is_active_connection = event->disconnect.conn.conn_handle == s_connection;
         prv_log_connection_state("BLE disconnected", &event->disconnect.conn, event->disconnect.reason);
         if (is_active_connection) {
+            advance_session();
             s_connection = BLE_HS_CONN_HANDLE_NONE;
             s_mtu = BLE_ATT_MTU_DFLT;
             s_response_subscribed = false;
@@ -857,6 +873,7 @@ static void host_sync(void)
 /* Host 复位时关闭旧连接并记录原因。 */
 static void host_reset(int reason)
 {
+    advance_session();
     s_connection = BLE_HS_CONN_HANDLE_NONE;
     s_mtu = BLE_ATT_MTU_DFLT;
     s_response_subscribed = false;
@@ -1070,6 +1087,7 @@ void od2_ble_stop(void)
 #endif
     od2_ble_protocol_stop();
     (void)nimble_port_stop();
+    advance_session();
     s_connection = BLE_HS_CONN_HANDLE_NONE;
     s_mtu = BLE_ATT_MTU_DFLT;
     s_response_subscribed = false;
@@ -1251,5 +1269,8 @@ uint32_t od2_ble_take_mesh_reset_success(void)
 
 void od2_ble_confirm_running_image(void)
 {
-    od2_ble_ota_confirm_running();
+    if (!od2_ble_jobs_confirm()) {
+        /* 未启动 BLE 后台时仍保留原机型的降级启动确认策略。 */
+        od2_ble_ota_confirm_running();
+    }
 }
