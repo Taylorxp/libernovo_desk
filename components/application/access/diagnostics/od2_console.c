@@ -3,7 +3,11 @@
  * @brief 提供 USB Serial/JTAG 行编辑、基础命令和动态命令注册。
  */
 #include "od2_console.h"
+#include "osal_worker.h"
 
+#include "app_log.h"
+#include "platform.h"
+#include <assert.h>
 #include <ctype.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -12,20 +16,12 @@
 #include <string.h>
 #include <strings.h>
 
-#include "esp_app_desc.h"
-#include "esp_log.h"
-#include "esp_system.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
 #include "od2_serial_port.h"
 
 enum {
-    CONSOLE_IDLE_WAIT_MS     = 100U,
-    CONSOLE_LINE_BYTES       = 128U,
-    CONSOLE_MAX_COMMANDS     = 20U,
-    CONSOLE_TASK_STACK_BYTES = 4096U,
-    CONSOLE_TASK_PRIORITY    = 5U,
+    CONSOLE_IDLE_WAIT_MS = 100U,
+    CONSOLE_LINE_BYTES   = 128U,
+    CONSOLE_MAX_COMMANDS = 20U,
 };
 
 static const char                     *TAG = "od2_console";
@@ -34,11 +30,9 @@ static size_t                          s_command_count;
 static od2_console_byte_handler_fn     s_byte_handler;
 static od2_console_protocol_control_fn s_protocol_control;
 static od2_console_protocol_service_fn s_protocol_service;
-static StaticSemaphore_t               s_exit_store;
-static SemaphoreHandle_t               s_exit;
-static StaticTask_t                    s_task_control;
-static StackType_t                     s_task_stack[CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t)];
-static TaskHandle_t                    s_task;
+static osal_semaphore_storage_t        s_exit_store;
+static osal_semaphore_handle_t         s_exit;
+static const osal_worker_t            *s_task;
 static atomic_bool                     s_started;
 
 /* 输出提示符并立即刷新，便于串口工具稳定显示。 */
@@ -74,8 +68,9 @@ static void print_help(void)
 /* 输出当前固件描述信息。 */
 static void print_version(void)
 {
-    const esp_app_desc_t *description = esp_app_get_description();
-    printf("version: %s\r\n", description != NULL ? description->version : "unknown");
+    platform_fw_identity_t identity;
+    printf(
+        "version: %s\r\n", platform_fw_identity(&identity) && identity.version_str ? identity.version_str : "unknown");
     fflush(stdout);
 }
 
@@ -137,8 +132,8 @@ static void dispatch_line(char *line)
     if (strcmp(command, "reboot") == 0) {
         puts("reboot: accepted");
         fflush(stdout);
-        vTaskDelay(pdMS_TO_TICKS(100U));
-        esp_restart();
+        osal_delay_ticks(osal_ticks_from_ms(100U));
+        platform_restart();
     }
     if (strcmp(command, "proto") == 0) {
         handle_proto_command(line);
@@ -150,7 +145,7 @@ static void dispatch_line(char *line)
             return;
         }
     }
-    ESP_LOGI(TAG, "Unknown command: %s", command);
+    APP_LOGI(TAG, "Unknown command: %s", command);
     /* 问号作为普通未知命令处理，不再自动输出帮助。 */
     if (strcmp(command, "?") != 0) {
         print_help();
@@ -158,7 +153,7 @@ static void dispatch_line(char *line)
 }
 
 /* 从 USB FIFO 逐字节接收，完成回显、退格和整行分派。 */
-static void console_task(void *context)
+void od2_console_run(void *context)
 {
     (void)context;
     char    line[CONSOLE_LINE_BYTES] = { 0 };
@@ -174,7 +169,7 @@ static void console_task(void *context)
         if (wait_ms > CONSOLE_IDLE_WAIT_MS) {
             wait_ms = CONSOLE_IDLE_WAIT_MS;
         }
-        const int received = od2_serial_port_read_bytes(&value, 1U, pdMS_TO_TICKS(wait_ms));
+        const int received = od2_serial_port_read_bytes(&value, 1U, osal_ticks_from_ms(wait_ms));
         if (!s_started || received <= 0) {
             continue;
         }
@@ -217,8 +212,8 @@ static void console_task(void *context)
     if (s_protocol_control != NULL) {
         (void)s_protocol_control(false);
     }
-    (void)xSemaphoreGive(s_exit);
-    vTaskSuspend(NULL);
+    (void)osal_semaphore_give(s_exit);
+    osal_task_suspend(NULL);
 }
 
 /* 注册唯一原始字节处理器；仅在终端启动前的组装阶段调用。 */
@@ -238,49 +233,50 @@ void od2_console_set_protocol_service(od2_console_protocol_service_fn service)
     s_protocol_service = service;
 }
 
-esp_err_t od2_console_register_command(const od2_console_command_t *command)
+od2_status_t od2_console_register_command(const od2_console_command_t *command)
 {
     if (command == NULL || command->name == NULL || command->help == NULL || command->handler == NULL ||
         command->name[0] == '\0' || s_started) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     if (s_command_count >= CONSOLE_MAX_COMMANDS) {
-        return ESP_ERR_NO_MEM;
+        return OD2_ERR_NO_MEM;
     }
     for (size_t index = 0U; index < s_command_count; ++index) {
         if (strcmp(command->name, s_commands[index]->name) == 0) {
-            return ESP_ERR_INVALID_STATE;
+            return OD2_ERR_INVALID_STATE;
         }
     }
     s_commands[s_command_count++] = command;
-    return ESP_OK;
+    return OD2_OK;
 }
 
-esp_err_t od2_console_start(void)
+od2_status_t od2_console_start(const osal_worker_t *worker)
 {
+    if (!worker || worker->entry != od2_console_run || (s_task && s_task != worker))
+        return OD2_ERR_INVALID_ARG;
+    if (!s_task)
+        s_task = worker;
     if (s_started) {
-        return ESP_OK;
+        return OD2_OK;
     }
-    if (od2_serial_port_start() != ESP_OK) {
-        return ESP_FAIL;
+    if (od2_serial_port_start() != OD2_OK) {
+        return OD2_FAIL;
     }
     if (s_exit == NULL) {
-        s_exit = xSemaphoreCreateBinaryStatic(&s_exit_store);
+        s_exit = osal_binary_semaphore_create_static(&s_exit_store);
     }
     if (s_exit == NULL) {
         od2_serial_port_stop();
-        return ESP_ERR_NO_MEM;
+        return OD2_ERR_NO_MEM;
     }
     s_started = true;
-    s_task    = xTaskCreateStatic(
-        console_task, "usb_console", CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t), NULL, CONSOLE_TASK_PRIORITY,
-        s_task_stack, &s_task_control);
-    if (s_task == NULL) {
+    if (!osal_worker_start(s_task, od2_console_run)) {
         s_started = false;
         od2_serial_port_stop();
-        return ESP_ERR_NO_MEM;
+        return OD2_ERR_NO_MEM;
     }
-    return ESP_OK;
+    return OD2_OK;
 }
 
 void od2_console_stop(void)
@@ -288,14 +284,10 @@ void od2_console_stop(void)
     if (!s_started) {
         return;
     }
-    configASSERT(xTaskGetCurrentTaskHandle() != s_task);
+    assert(!osal_worker_is_current(s_task));
     s_started = false;
-    (void)xSemaphoreTake(s_exit, portMAX_DELAY);
+    (void)osal_semaphore_take(s_exit, osal_max_delay());
     /* 双核上退出信号可能先于自挂起被观察到。等待挂起，避免重启复用尚在另一核运行的静态栈。 */
-    while (eTaskGetState(s_task) != eSuspended) {
-        vTaskDelay(1);
-    }
-    vTaskDelete(s_task);
-    s_task = NULL;
+    osal_worker_join(s_task);
     od2_serial_port_stop();
 }

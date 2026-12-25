@@ -8,8 +8,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "esp_err.h"
 #include "od2_m0603_config.h"
+#include "od2_status.h"
+
+struct osal_worker;
 
 /** 当前周期的失败结果，普通停止不覆盖已记录的遇阻原因。 */
 typedef enum od2_m0603_motion_failure {
@@ -66,36 +68,38 @@ typedef struct od2_m0603_snapshot {
     od2_m0603_motion_failure_t motion_failure;      /**< 对应周期的持久失败结果。 */
 } od2_m0603_snapshot_t;
 
-esp_err_t od2_m0603_link_start(void);
-void      od2_m0603_link_stop(void);
-esp_err_t od2_m0603_link_set_target_mm(float target_mm);
+od2_status_t od2_m0603_link_start(const struct osal_worker *worker);
+/** @brief 产品任务表的执行入口。 @param context 未使用；只能由调度器调用。 */
+void         od2_m0603_link_run(void *context);
+void         od2_m0603_link_stop(void);
+od2_status_t od2_m0603_link_set_target_mm(float target_mm);
 /**
  * @brief 把随动目标与减速参数作为同一笔请求放入邮箱。
  * @param[in] request 非空、cycle_id 非零，目标单位 um。
- * @return ESP_OK 已提交；驱动拒绝和遇阻通过同周期快照返回。
+ * @return OD2_OK 已提交；驱动拒绝和遇阻通过同周期快照返回。
  */
-esp_err_t od2_m0603_link_set_motion(const od2_m0603_motion_request_t *request);
-esp_err_t od2_m0603_link_set_speed_rpm(uint16_t speed_rpm);
-esp_err_t od2_m0603_link_set_acceleration_ms_per_rpm(uint8_t acceleration_ms_per_rpm);
-esp_err_t od2_m0603_link_set_speed_loop_stall_bus_current_raw(uint16_t current_raw);
-esp_err_t od2_m0603_link_home(void);
-esp_err_t od2_m0603_link_stop_motion(void);
-esp_err_t od2_m0603_link_emergency_stop(void);
-esp_err_t od2_m0603_link_clear_fault(void);
+od2_status_t od2_m0603_link_set_motion(const od2_m0603_motion_request_t *request);
+od2_status_t od2_m0603_link_set_speed_rpm(uint16_t speed_rpm);
+od2_status_t od2_m0603_link_set_acceleration_ms_per_rpm(uint8_t acceleration_ms_per_rpm);
+od2_status_t od2_m0603_link_set_speed_loop_stall_bus_current_raw(uint16_t current_raw);
+od2_status_t od2_m0603_link_home(void);
+od2_status_t od2_m0603_link_stop_motion(void);
+od2_status_t od2_m0603_link_emergency_stop(void);
+od2_status_t od2_m0603_link_clear_fault(void);
 /**
  * @brief 异步请求一次模式状态查询，独立于运动命令邮箱，重复待处理请求合并。
- * @return ESP_OK 表示已提交；通信任务未启动返回 ESP_ERR_INVALID_STATE。
+ * @return OD2_OK 表示已提交；通信任务未启动返回 OD2_ERR_INVALID_STATE。
  * @note 不等待发送或回帧；驱动受理结果由通信任务日志报告。
  */
-esp_err_t od2_m0603_link_query_status(void);
-bool      od2_m0603_link_get_snapshot(od2_m0603_snapshot_t *snapshot);
-bool      od2_m0603_link_set_uart_log_enabled(bool enabled);
-bool      od2_m0603_link_get_uart_log_enabled(void);
-esp_err_t od2_m0603_link_set_speed_pi(uint8_t segment, bool integral, uint32_t value);
-esp_err_t od2_m0603_link_reset_speed_pi(void);
-esp_err_t od2_m0603_link_set_config_param(od2_m0603_config_param_t param, int32_t value);
-esp_err_t od2_m0603_link_reset_config(void);
-esp_err_t od2_m0603_link_save_config(void);
-bool      od2_m0603_link_get_config(od2_m0603_config_t *config);
+od2_status_t od2_m0603_link_query_status(void);
+bool         od2_m0603_link_get_snapshot(od2_m0603_snapshot_t *snapshot);
+bool         od2_m0603_link_set_uart_log_enabled(bool enabled);
+bool         od2_m0603_link_get_uart_log_enabled(void);
+od2_status_t od2_m0603_link_set_speed_pi(uint8_t segment, bool integral, uint32_t value);
+od2_status_t od2_m0603_link_reset_speed_pi(void);
+od2_status_t od2_m0603_link_set_config_param(od2_m0603_config_param_t param, int32_t value);
+od2_status_t od2_m0603_link_reset_config(void);
+od2_status_t od2_m0603_link_save_config(void);
+bool         od2_m0603_link_get_config(od2_m0603_config_t *config);
 
 #endif /* !OD2_M0603_LINK_H */

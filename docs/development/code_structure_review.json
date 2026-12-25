@@ -19,16 +19,16 @@
       }
     },
     "components/application/access/diagnostics/od2_console.c": {
-      "sha256": "2a8cc3702742b073f3b324e2ea0bb26139e8e22a09a86a41186c9007b2c933fc",
+      "sha256": "17e7bf028a5e131548f7bbb57fe4b505b64ab23a7323565bc45cd245abe0891b",
       "findings": {
         "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。"
       }
     },
     "components/application/access/diagnostics/od2_control_console.c": {
-      "sha256": "bb22f8d2073d5e0ee538aa220ba887b1ea9dd3d1baa6eb11924a45e0f7bb6cb5",
+      "sha256": "bcc8704989cbac350341a6a5f3a7b2a70702bbc2d4dc2d7b1cc3e9445973db23",
       "findings": {
         "function:handle_keyboard_command": "文本命令解析位置/速度/加速度/回零等子命令，再提交到控制入口；保留用户命令拼写及参数含义。",
-        "function:handle_status_command": "USB 诊断列出五个固定成员的实际步耗时与间隙，两条池线程栈分别读取，测量不在控制环执行。"
+        "function:handle_status_command": "只读输出路由/池成员和装配层注入的完整任务表；逐行借用句柄读取剩余栈，避免诊断与静态 TCB 回收竞争。"
       }
     },
     "components/application/access/od2_hand_controller.c": {
@@ -54,21 +54,21 @@
       }
     },
     "components/application/core/od2_control.c": {
-      "sha256": "a733919cda007c9ce229e415b4ddf095aa565414f63b2dbddea5ae1dbeeffe35",
+      "sha256": "f44f21c97d8aebf5de98bb211de60d727ae617df0681afb72e7faf892213cb1e",
       "findings": {
         "function:prv_filtered_tof_distance": "单一采样窗口按有效时间戳去重并求抗离群距离；空值、样本不足和过期不应变成可用避障距离。",
         "function:start_gear": "同一档位事务依据当前随动所有权、轴反馈及起始运动选择第一阶段；失败的停机和回执顺序不能仅为缩行而改。",
         "function:tick_gear": "档位阶段推进统一检查速度、余量、到位、卡滞和阶段超时，结束后提交原请求终态。宜以状态转换测试为后续拆分前提。",
         "function:execute_command": "受理先检查重复标识、回零/压力互锁与参数，再分发、维护在途和受理回执；幂等和实际执行终态须区分，词法审查不证明物理停止。",
         "function:after_dispatch": "在控制上下文发受理响应、做手动操作的接管与在途动作终结，并将五项标量偏好投递持久化；其受理和最终保存结果为不同事件。真实 continuation 与 writer 差分测试分别验收，不能把该函数再交给后台运行。",
-        "function:control_task": "控制周期内取有界命令、轮询两轴、检查 TOF/压力、推进档位与随动并刷新快照；保留因果顺序，执行尾延迟需实机采样。",
-        "function:od2_control_start": "初始化偏好、保护、状态和交换入口，最后建立任务并处理失败；启动期读取与稳定运行期写入应分别审查。",
+        "function:od2_control_start": "先装载偏好、开控制端点再创建表中 Control 行；创建失败关闭端点并回退已启用的持久化成员，不提前启动其他行。",
         "state": "调度器、各动作/档位状态、TOF 去噪、去重历史及带锁快照属于不同子职责。单写控制入口仍保留历史体量，后续拆状态结构不能增加写者。",
-        "file": "保留 A 的运动仲裁、档位状态机、压力接管、随动和执行终态次序；是明确的拆分债务，不将文件长度或编译通过视为机电行为等价。"
+        "file": "保留 A 的运动仲裁、档位状态机、压力接管、随动和执行终态次序；是明确的拆分债务，不将文件长度或编译通过视为机电行为等价。",
+        "function:od2_control_run": "控制周期内取有界命令、轮询两轴、检查 TOF/压力、推进档位与随动并刷新快照；保留因果顺序，执行尾延迟需实机采样。"
       }
     },
     "components/hardware/device/od2_m0603_driver_adapter.c": {
-      "sha256": "ffd7bc027f1247f1cbf1c3e9aa6f1ec802fd7a1396d398e6f827fc3d504fd800",
+      "sha256": "30e1c4c00a27670f4ac85fc54b2ae00945d5b3e0c4437185d9e233cd72581df3",
       "findings": {
         "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。 复核：目标换算、快照翻译和硬件操作表不变；状态类型与原整数 ABI 相同。"
       }
@@ -138,12 +138,12 @@
       }
     },
     "components/drivers/m0603/od2_m0603_link.c": {
-      "sha256": "1e598578545143f632cb5cc1a7e8fed9db2df78edac90dbd93a7131afa78566e",
+      "sha256": "9d567f83ce11c4fd5f15855acdf6a56ff2bdfcf4744e884cdad930454458c242",
       "findings": {
         "function:update_snapshot": "从电机实例取配置和遥测，锁内更新跨任务副本，再作日志；保持读取者无法改变 UART 状态。",
         "function:update_speed_loop_progress_stall": "按实际运动、观测到的原始位置和时间窗判断速度环进度堵转，需保留 A 的启动宽限和制动结果。",
         "function:execute_command": "唯一链路任务消费紧急/普通设备命令，转换到运动、回零、驱动参数和故障控制；不由 BLE/Control 直接写串口。",
-        "state": "紧急/普通邮箱、静态任务、遥测副本、锁、速度环保护参考和延迟保存各有既定寿命；不可并入普通消息池。",
+        "state": "通信邮箱、保护与轴反馈仍由 M0603 管理；只借入装配层选定的静态任务行，模块不持有 TCB、栈或优先级。",
         "file": "M0603 通信所有者及其就地运动保护不可抢占性拆成多个写者；保留调度隔离，时序/最大等待交给台架。"
       }
     },

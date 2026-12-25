@@ -7,6 +7,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+struct osal_worker;
+
+/** @brief 产品表使用的快组入口，由调度器调用。 @param context 未使用。 */
+void od2_work_pool_fast_run(void *context);
+/** @brief 产品表使用的慢组入口，由调度器调用。 @param context 未使用。 */
+void od2_work_pool_slow_run(void *context);
+
 typedef enum {
     OD2_WORK_OTA,
     OD2_WORK_MESH,
@@ -22,9 +29,9 @@ typedef struct {
 } od2_work_stats_t;
 
 /** @brief 组合根启动唯一后台任务，静态栈、固定优先级；重复调用返回已启动状态。 */
-bool od2_work_pool_start(void);
+bool od2_work_pool_start(const struct osal_worker *worker);
 /** @brief 独立启动 P5 快组，不等待慢组 SDK。 */
-bool od2_work_pool_fast_start(void);
+bool od2_work_pool_fast_start(const struct osal_worker *worker);
 /** @brief 单一生命周期所有者安装一个固定成员；槽位忙、关闭中或执行器缺失则返回 false。 */
 bool od2_work_pool_bind(od2_work_slot_t slot, od2_work_step_t step);
 /** @brief 由生命周期线程解绑并等待该成员退出；不得在后台步骤内自我解绑。 */

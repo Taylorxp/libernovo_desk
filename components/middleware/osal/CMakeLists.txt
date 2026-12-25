@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "src/osal_freertos.c" "src/osal_od2.c" "src/backends/esp_idf/osal_freertos_port.c"
+    SRCS "src/osal_worker.c" "src/osal_freertos.c" "src/osal_od2.c" "src/backends/esp_idf/osal_freertos_port.c"
     INCLUDE_DIRS "include" "include/backends/esp_idf"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES freertos

@@ -62,7 +62,8 @@ uint32_t osal_ticks_to_ms(osal_ticks_t ticks);
 /** @brief 查询原有诊断使用的所有可字节访问堆，或内部堆（含不支持 8 位的数据）。 */
 typedef enum {
     OSAL_HEAP_BYTE_ACCESSIBLE,
-    OSAL_HEAP_INTERNAL
+    OSAL_HEAP_INTERNAL,
+    OSAL_HEAP_DEFAULT
 } osal_heap_scope_t;
 /** @brief 返回指定能力集合当前空闲字节数。 */
 size_t osal_heap_free_bytes(osal_heap_scope_t scope);

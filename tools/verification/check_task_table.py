@@ -1,0 +1,112 @@
+"""Run the production product manifest and static-slot lifecycle on a deterministic fake scheduler."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+COMP = ROOT / "components"
+SOURCE = r"""
+#include <assert.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <string.h>
+#include "od2_task_table.h"
+#define STUB(name) void name(void *ctx) {(void)ctx;}
+STUB(od2_work_pool_fast_run) STUB(od2_work_pool_slow_run) STUB(od2_control_run)
+STUB(od2_m0603_link_run) STUB(od2_tof_service_run) STUB(od2_console_run)
+static unsigned attempts, deletes, wakes;
+static bool fail;
+static atomic_bool hold_notify;
+static atomic_bool blocked, pinned, stop_wait;
+static pthread_mutex_t critical=PTHREAD_MUTEX_INITIALIZER;
+void osal_critical_enter(osal_critical_t *l){(void)l; assert(!pthread_mutex_lock(&critical));}
+void osal_critical_exit(osal_critical_t *l){(void)l; assert(!pthread_mutex_unlock(&critical));}
+osal_task_handle_t osal_task_current(void){return NULL;}
+void osal_task_notify_give(osal_task_handle_t h){assert(h);++wakes;if(atomic_load(&hold_notify)){atomic_store(&pinned,true);while(atomic_load(&hold_notify))sched_yield();}}
+bool osal_task_is_suspended(osal_task_handle_t h){assert(h);return true;}
+void osal_delay_ticks(osal_ticks_t t){assert(t==1);atomic_store(&stop_wait,true);sched_yield();}
+void osal_task_delete(osal_task_handle_t h){assert(h && !atomic_load(&blocked));++deletes;}
+uint32_t osal_task_stack_high_water_mark(osal_task_handle_t h){
+    assert(h);if(atomic_load(&blocked)){atomic_store(&pinned,true);while(atomic_load(&blocked))sched_yield();} return 733;
+}
+osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
+    ++attempts;
+    assert(cfg && cfg->name && cfg->entry && !cfg->parameter);
+    bool found=false;
+    for(unsigned i=0;i<OD2_TASK_COUNT;i++){
+        const osal_worker_t *r=od2_task_table+i;
+        if(r->entry!=cfg->entry)continue;
+        assert(!strcmp(cfg->name,r->name) && cfg->priority==r->priority && cfg->stack_size_bytes==r->stack_bytes);
+        assert(cfg->stack_buffer==r->stack && cfg->task_storage==&r->state->storage);found=true;
+    }
+    assert(found);
+    return fail ? NULL : cfg->task_storage;
+}
+static void *read_diag(void *row){assert(osal_worker_stack_free(row)==733);return NULL;}
+static void *notify_row(void *row){osal_worker_kick(row);return NULL;}
+static void *join_task(void *row){osal_worker_join(row);return NULL;}
+int main(void){
+    struct expect {const char *name;unsigned prio,bytes;osal_task_entry_t entry;};
+    const struct expect expected[]={
+        [OD2_TASK_FAST]={"od2_fast",5,8192,od2_work_pool_fast_run},
+        [OD2_TASK_BACKGROUND]={"od2_bg",3,8192,od2_work_pool_slow_run},
+        [OD2_TASK_CONTROL]={"od2_control",6,6144,od2_control_run},
+        [OD2_TASK_MOTOR]={"m0603_link",7,4096,od2_m0603_link_run},
+        [OD2_TASK_TOF]={"tof_service",4,4096,od2_tof_service_run},
+        [OD2_TASK_USB]={"usb_console",5,4096,od2_console_run}
+    };
+    assert(sizeof(expected)/sizeof(*expected)==OD2_TASK_COUNT && OD2_TASK_COUNT==6);
+    unsigned total=0;
+    for(unsigned i=0;i<OD2_TASK_COUNT;i++){
+        const osal_worker_t *r=od2_task_table+i;
+        assert(!strcmp(r->name,expected[i].name) && r->priority==expected[i].prio && r->stack_bytes==expected[i].bytes
+               && r->entry==expected[i].entry && r->stack && r->state);
+        total+=r->stack_bytes;
+        for(unsigned j=0;j<i;j++){
+            const osal_worker_t *p=od2_task_table+j;
+            uintptr_t a=(uintptr_t)r->stack,b=(uintptr_t)p->stack;
+            assert(r->state!=p->state && (a+r->stack_bytes<=b || b+p->stack_bytes<=a));
+        }
+        assert(!osal_worker_running(r) && !osal_worker_stack_free(r));osal_worker_kick(r);osal_worker_join(r);
+        unsigned prev=attempts;
+        assert(!osal_worker_start(r,expected[(i+1)%OD2_TASK_COUNT].entry) && attempts==prev);
+        fail=true;assert(!osal_worker_start(r,r->entry));assert(!osal_worker_running(r));fail=false;
+        assert(osal_worker_start(r,r->entry) && osal_worker_start(r,r->entry) && attempts==prev+2);
+        assert(osal_worker_stack_free(r)==733);osal_worker_kick(r);
+        osal_worker_join(r);assert(!osal_worker_running(r));osal_worker_join(r);
+        assert(osal_worker_start(r,r->entry));osal_worker_join(r);
+    }
+    assert(total==34816 && wakes==6 && deletes==12);
+    const osal_worker_t *r=od2_task_table+OD2_TASK_TOF; assert(osal_worker_start(r,r->entry));
+    atomic_store(&blocked,true);pthread_t d,j;
+    assert(!pthread_create(&d,NULL,read_diag,(void*)r));while(!atomic_load(&pinned))sched_yield();
+    assert(!pthread_create(&j,NULL,join_task,(void*)r));while(!atomic_load(&stop_wait))sched_yield();
+    assert(!osal_worker_start(r,r->entry) && !osal_worker_running(r));osal_worker_kick(r);
+    assert(wakes==6 && deletes==12);atomic_store(&blocked,false);
+    assert(!pthread_join(d,NULL) && !pthread_join(j,NULL));assert(deletes==13 && !osal_worker_running(r));
+    assert(osal_worker_start(r,r->entry));
+    atomic_store(&pinned,false);atomic_store(&stop_wait,false);atomic_store(&hold_notify,true);
+    assert(!pthread_create(&d,NULL,notify_row,(void*)r));while(!atomic_load(&pinned))sched_yield();
+    assert(!pthread_create(&j,NULL,join_task,(void*)r));while(!atomic_load(&stop_wait))sched_yield();
+    assert(!osal_worker_running(r) && wakes==7 && deletes==13);atomic_store(&hold_notify,false);
+    assert(!pthread_join(d,NULL) && !pthread_join(j,NULL));assert(deletes==14);
+    return 0;
+}
+"""
+cc = shutil.which("gcc") or shutil.which("clang")
+assert cc, "Install a C11 host compiler"
+with tempfile.TemporaryDirectory(prefix="od2-task-table-") as folder:
+    tmp = Path(folder)
+    (tmp / "test.c").write_text(SOURCE, encoding="utf-8")
+    (tmp / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n", encoding="utf-8")
+    exe = tmp / "test.exe"
+    incs = [tmp, ROOT / "main", *sorted(COMP.rglob("include"))]
+    subprocess.run([cc, "-std=c11", "-pthread", "-Wall", "-Werror", *[f"-I{p}" for p in incs],
+                    str(tmp / "test.c"), str(ROOT / "main/od2_task_table.c"),
+                    str(COMP / "middleware/osal/src/osal_worker.c"), "-o", str(exe)], check=True, timeout=40)
+    subprocess.run([str(exe)], check=True, timeout=15)
+print("PASS: six real, distinct manifest rows, 34816 stack bytes, isolated failure/retry, idempotence, "
+      "stop/restart and a watermark reader concurrent with reclamation.")

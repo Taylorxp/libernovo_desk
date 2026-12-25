@@ -8,7 +8,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "esp_err.h"
+#include "od2_status.h"
+
+struct osal_worker;
 
 /** 调试命令处理回调，参数为包含命令和参数的完整输入行。 */
 typedef void (*od2_console_command_handler_fn)(char *line);
@@ -39,10 +41,12 @@ typedef struct od2_console_command {
 } od2_console_command_t;
 
 /** 在终端启动前注册一项命令。 */
-esp_err_t od2_console_register_command(const od2_console_command_t *command);
+od2_status_t od2_console_register_command(const od2_console_command_t *command);
 
 /** 启动 USB Serial/JTAG 调试终端。 */
-esp_err_t od2_console_start(void);
+od2_status_t od2_console_start(const struct osal_worker *worker);
+/** @brief 产品任务表的执行入口。 @param context 未使用；只能由调度器调用。 */
+void od2_console_run(void *context);
 /** @brief 串行生命周期调用：从诊断线程之外请求退出并等待当前 USB/命令调用完成，再回收驱动。 */
 void od2_console_stop(void);
 

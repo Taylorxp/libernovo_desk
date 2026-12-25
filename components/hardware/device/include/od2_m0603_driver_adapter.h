@@ -7,6 +7,8 @@
 
 #include "od2_contracts.h"
 
-const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(void);
+struct osal_worker;
+
+const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(const struct osal_worker *worker);
 
 #endif /* !OD2_M0603_DRIVER_ADAPTER_H */

@@ -4,4 +4,4 @@ idf_component_register(
         "od2_tof_service.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts esp_common
-    PRIV_REQUIRES bsp esp_timer freertos gp2ap04vt logging m0603)
+    PRIV_REQUIRES osal bsp gp2ap04vt logging m0603)

@@ -4,4 +4,4 @@ idf_component_register(
         "od2_work_pool.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts esp_common
-    PRIV_REQUIRES esp_timer exchange freertos logging osal)
+    PRIV_REQUIRES exchange logging osal)

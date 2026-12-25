@@ -3,6 +3,7 @@
  * @brief 将 USB 终端命令转换为控制事件并输出系统状态。
  */
 #include "od2_control_console.h"
+#include "osal_worker.h"
 
 #include <ctype.h>
 #include <stdbool.h>
@@ -11,9 +12,6 @@
 #include <string.h>
 #include <strings.h>
 
-#include "esp_system.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "od2_console.h"
 #include "od2_contracts.h"
 #include "od2_control.h"
@@ -25,6 +23,10 @@
 #include "od2_pressure_guard.h"
 #include "od2_supervisor.h"
 #include "od2_work_pool.h"
+#include "osal_api.h"
+
+static const osal_worker_t *task_rows_;
+static size_t               task_count_;
 
 /* 从可修改输入行取出下一个空白分隔字段。 */
 static char *next_token(char **cursor)
@@ -313,11 +315,19 @@ static void handle_status_command(char *line)
             workers[i], (unsigned long)member.calls, (unsigned long)member.max_step_us,
             (unsigned long)member.max_gap_ms);
     }
+    for (size_t i = 0; i < task_count_; ++i) {
+        const osal_worker_t *row = &task_rows_[i];
+        uint32_t             free_bytes;
+        const bool           running = osal_worker_measure(row, &free_bytes);
+        printf(
+            "task.%s: running=%u priority=%u stack_bytes=%lu stack_free_bytes=%lu\r\n", row->name, (unsigned)running,
+            (unsigned)row->priority, (unsigned long)row->stack_bytes, (unsigned long)free_bytes);
+    }
     printf("od2_fast.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_fast_stack_free());
     printf("od2_bg.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_stack_free());
     printf(
-        "resource: heap=%lu min_heap=%lu stack_free=%u\r\n", (unsigned long)esp_get_free_heap_size(),
-        (unsigned long)esp_get_minimum_free_heap_size(), (unsigned)uxTaskGetStackHighWaterMark(NULL));
+        "resource: heap=%lu min_heap=%lu stack_free=%u\r\n", (unsigned long)osal_heap_free_bytes(OSAL_HEAP_DEFAULT),
+        (unsigned long)osal_heap_minimum_bytes(OSAL_HEAP_DEFAULT), (unsigned)osal_task_stack_high_water_mark(NULL));
     fflush(stdout);
 }
 
@@ -331,17 +341,21 @@ static const od2_console_command_t s_console_commands[] = {
 
 static bool s_commands_registered;
 
-esp_err_t od2_control_register_console_commands(void)
+od2_status_t od2_control_register_console_commands(const osal_worker_t *rows, size_t count)
 {
+    if (!rows || !count)
+        return OD2_ERR_INVALID_ARG;
     if (s_commands_registered) {
-        return ESP_OK;
+        return OD2_OK;
     }
+    task_rows_  = rows;
+    task_count_ = count;
     for (size_t index = 0U; index < sizeof(s_console_commands) / sizeof(s_console_commands[0]); ++index) {
-        const esp_err_t error = od2_console_register_command(&s_console_commands[index]);
-        if (error != ESP_OK) {
+        const od2_status_t error = od2_console_register_command(&s_console_commands[index]);
+        if (error != OD2_OK) {
             return error;
         }
     }
     s_commands_registered = true;
-    return ESP_OK;
+    return OD2_OK;
 }
