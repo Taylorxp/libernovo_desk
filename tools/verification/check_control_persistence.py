@@ -59,13 +59,13 @@ static unsigned applied_pressure,ac,fc,dc,notes,last_os,lastid;
 static int ackerr,terminal;
 static unsigned kinds_dispatched[128];
 static bool queued,done;
-static esp_err_t store_result;
+static od2_status_t store_result;
 static od2_persist_request_t job;
-static void prv_record_command_history(const od2_command_t*,esp_err_t,uint32_t);
-static void publish_result(const od2_command_t*c,esp_err_t e,uint32_t os){
+static void prv_record_command_history(const od2_command_t*,od2_status_t,uint32_t);
+static void publish_result(const od2_command_t*c,od2_status_t e,uint32_t os){
     ++ac;ackerr=e;last_os=os;lastid=c->request_id;prv_record_command_history(c,e,os);}
 static void begin_operation(control_operation_t*o,const od2_command_t*c,uint32_t ms){o->active=true;o->request_id=c->request_id;(void)ms;}
-static void finish_operation(control_operation_t*o,esp_err_t e,uint32_t os){(void)os;if(o->active){++fc;terminal=e;lastid=o->request_id;o->active=false;}}
+static void finish_operation(control_operation_t*o,od2_status_t e,uint32_t os){(void)os;if(o->active){++fc;terminal=e;lastid=o->request_id;o->active=false;}}
 static bool od2_desk_service_snapshot(od2_desk_snapshot_t*out){out->online=true;out->height_valid=true;out->height_mm=799;return true;}
 static bool od2_keyboard_snapshot(od2_keyboard_snapshot_t*out){out->online=true;out->origin_valid=true;out->position_mm=82.5f;return true;}
 static bool od2_keyboard_is_homing(void){return homing;}
@@ -77,12 +77,12 @@ static void publish_state_changed(uint32_t n){(void)n;}
 static void note_hand_gear_save(uint8_t gear){(void)gear;++notes;}
 static void od2_pressure_guard_note_motion(const od2_command_t*c,const od2_desk_snapshot_t*d){(void)c;(void)d;}
 static float od2_keyboard_command_max_mm(void){return 225.0f;}
-static esp_err_t od2_pressure_guard_prepare_level(uint8_t level,uint16_t*v){if(level!=2)return ESP_ERR_INVALID_ARG;*v=419;return ESP_OK;}
+static od2_status_t od2_pressure_guard_prepare_level(uint8_t level,uint16_t*v){if(level!=2)return OD2_ERR_INVALID_ARG;*v=419;return OD2_OK;}
 static void od2_pressure_guard_apply_saved_level(uint16_t v){applied_pressure=v;}
-static esp_err_t dispatch_command(const od2_command_t*c){
-    assert((unsigned)c->type<128);++kinds_dispatched[c->type];++dc;return ESP_OK;}
+static od2_status_t dispatch_command(const od2_command_t*c){
+    assert((unsigned)c->type<128);++kinds_dispatched[c->type];++dc;return OD2_OK;}
 bool od2_persist_jobs_submit(const od2_persist_request_t*r){if(queued)return false;queued=true;job=*r;return true;}
-bool od2_persist_jobs_take(od2_persist_request_t*r,esp_err_t*e){if(!queued||!done)return false;*r=job;*e=store_result;queued=false;done=false;return true;}
+bool od2_persist_jobs_take(od2_persist_request_t*r,od2_status_t*e){if(!queued||!done)return false;*r=job;*e=store_result;queued=false;done=false;return true;}
 #include "control.inc"
 static void complete(int result){assert(queued);done=true;store_result=result;service_persistence();assert(!persistence_.pending);}
 static od2_command_t make(od2_command_type_t t,unsigned id,int v){
@@ -97,9 +97,9 @@ int main(void){
     for(unsigned i=0;i<5;i++){
         od2_command_t c=make(scalars[i],20+i,30+i);
         const unsigned a=ac,f=fc,d=dc;assert(execute_command(&c,true));
-        assert(ac==a+1 && dc==d+1 && ackerr==ESP_OK && fc==f && queued && !persistence_.prewrite);
+        assert(ac==a+1 && dc==d+1 && ackerr==OD2_OK && fc==f && queued && !persistence_.prewrite);
         assert(job.type==c.type && job.value==c.int_value);service_persistence();assert(fc==f);
-        int result=i&1 ? -18 : ESP_OK;complete(result);assert(fc==f+1 && terminal==result && dc==d+1 && ac==a+1);
+        int result=i&1 ? -18 : OD2_OK;complete(result);assert(fc==f+1 && terminal==result && dc==d+1 && ac==a+1);
         /* Repeat an associated ID; after durable failure the stored first outcome is not false success. */
         (void)execute_command(&c,true);assert(ac==a+2 && ackerr==result && dc==d+1 && !queued);
     }
@@ -108,7 +108,7 @@ int main(void){
         unsigned a=ac,n=notes;const uint16_t h=s_gear_height_mm[1];float pos=s_gear_keyboard_mm[1];
         (void)execute_command(&gear,true);assert(queued && job.heights[1]==799 && job.positions[1]==82.5f);
         service_persistence();assert(s_gear_height_mm[1]==h && s_gear_keyboard_mm[1]==pos && ac==a && notes==n);
-        int result=i?ESP_OK:-26;complete(result);
+        int result=i?OD2_OK:-26;complete(result);
         assert(ac==a+1 && ackerr==result && s_gear_height_mm[1]==(i?799:h) && s_gear_keyboard_mm[1]==(i?82.5f:pos));
         assert(notes==n+i);
         (void)execute_command(&gear,true);assert(!queued && ackerr==result && notes==n+i);
@@ -117,7 +117,7 @@ int main(void){
         od2_command_t pressure=make(OD2_CMD_PRESSURE_LEVEL,50+i,2);
         unsigned a=ac; (void)execute_command(&pressure,true);assert(queued && job.value==419 && ac==a);
         service_persistence();assert(applied_pressure==0 && ac==a);
-        int result=i?ESP_OK:-33;complete(result);assert(ac==a+1 && ackerr==result && applied_pressure==(i?419:0));
+        int result=i?OD2_OK:-33;complete(result);assert(ac==a+1 && ackerr==result && applied_pressure==(i?419:0));
     }
     /* Physical I/O mocked: prove stop can overtake old queued motion while flash is outstanding;
        old motion is reported canceled but motion admitted later is not suppressed/replayed. */
@@ -125,10 +125,10 @@ int main(void){
                   stop=make(OD2_CMD_DESK_EMERGENCY_STOP,62,0),later=make(OD2_CMD_DESK_HEIGHT,63,860);
     assert(execute_command(&saved,true)&&queued);
     assert(od2_exchange_command(&old)&&od2_exchange_command(&stop)&&od2_exchange_command(&later));service_input();
-    assert(lastid==62 && ackerr==ESP_OK && kinds_dispatched[OD2_CMD_DESK_EMERGENCY_STOP]==1 && !kinds_dispatched[OD2_CMD_DESK_HEIGHT]);
+    assert(lastid==62 && ackerr==OD2_OK && kinds_dispatched[OD2_CMD_DESK_EMERGENCY_STOP]==1 && !kinds_dispatched[OD2_CMD_DESK_HEIGHT]);
     complete(-81);assert(!kinds_dispatched[OD2_CMD_DESK_HEIGHT]);service_input();
     assert(lastid==61 && last_os==OD2_ERROR_CANCELED_BY_STOP && !kinds_dispatched[OD2_CMD_DESK_HEIGHT]);
-    service_input();assert(lastid==63 && ackerr==ESP_OK && kinds_dispatched[OD2_CMD_DESK_HEIGHT]==1);
+    service_input();assert(lastid==63 && ackerr==OD2_OK && kinds_dispatched[OD2_CMD_DESK_HEIGHT]==1);
     return 0;
 }
 """
@@ -137,8 +137,6 @@ if cc is None:
     raise SystemExit("Host C11 compiler required")
 with tempfile.TemporaryDirectory(prefix="od2-control-prefs-") as td:
     t=Path(td)
-    (t/"esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n"
-                               "#define ESP_ERR_INVALID_STATE 1\n#define ESP_ERR_INVALID_ARG 2\n",encoding="utf-8")
     (t/"types.inc").write_text("\n".join(types),encoding="utf-8")
     (t/"control.inc").write_text("\n".join(parts),encoding="utf-8")
     (t/"test.c").write_text(HOST,encoding="utf-8")

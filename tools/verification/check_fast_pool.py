@@ -17,19 +17,7 @@ def locate(name):
 
 
 HEADERS={
-"esp_err.h": """#pragma once
-#include "od2_status.h"
-typedef od2_status_t esp_err_t;
-#define ESP_OK OD2_OK
-#define ESP_FAIL OD2_FAIL
-#define ESP_ERR_INVALID_STATE OD2_ERR_INVALID_STATE
-#define ESP_ERR_INVALID_ARG OD2_ERR_INVALID_ARG
-#define ESP_ERR_INVALID_SIZE OD2_ERR_INVALID_SIZE
-#define ESP_ERR_NO_MEM OD2_ERR_NO_MEM
-#define ESP_ERR_TIMEOUT OD2_ERR_TIMEOUT
-#define ESP_ERR_NOT_SUPPORTED OD2_ERR_NOT_SUPPORTED
-const char *esp_err_to_name(esp_err_t);
-""",
+
 "esp_log.h": """#pragma once
 #define ESP_LOGD(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
@@ -83,6 +71,7 @@ static inline int xSemaphoreTake(unsigned *s,TickType_t t){assert(!t);unsigned n
 }
 HARNESS=r'''
 #include <assert.h>
+#include "od2_status.h"
 #include <setjmp.h>
 #include <stdint.h>
 #include <string.h>
@@ -177,30 +166,30 @@ static void hold_ota(uint32_t n){
     pthread_mutex_unlock(&gate);
 }
 static void *run_held_ota(void *x){(void)x;execute(3,0);return NULL;}
-esp_err_t od2_gn1650_start(void){assert(!hand_running);hand_running=true;++device_starts;return ESP_OK;}
+od2_status_t od2_gn1650_start(void){assert(!hand_running);hand_running=true;++device_starts;return OD2_OK;}
 void od2_gn1650_stop(void){assert(hand_running);hand_running=false;++device_stops;}
-esp_err_t od2_gn1650_read_keys(uint8_t *v){
+od2_status_t od2_gn1650_read_keys(uint8_t *v){
     assert(hand_running && here && here->prio==5);*v=raw_key();
-    if(scan_count)assert(t>scans[scan_count-1]); assert(scan_count<128);scans[scan_count++]=t;return ESP_OK;
+    if(scan_count)assert(t>scans[scan_count-1]); assert(scan_count<128);scans[scan_count++]=t;return OD2_OK;
 }
-esp_err_t od2_gn1650_display_text(const char text[3],uint8_t dots){(void)dots;assert(text);return ESP_OK;}
+od2_status_t od2_gn1650_display_text(const char text[3],uint8_t dots){(void)dots;assert(text);return OD2_OK;}
 bool od2_desk_service_snapshot(od2_desk_snapshot_t*v){memset(v,0,sizeof(*v));return false;}
 bool od2_follow_service_get_status(od2_follow_status_t*v){memset(v,0,sizeof(*v));return false;}
 bool od2_control_get_hand_gear_save(uint8_t*g,uint32_t*s){*g=0;*s=0;return false;}
 uint32_t od2_ble_take_unpair_success(void){return 0;}
 uint32_t od2_ble_take_mesh_reset_success(void){return 0;}
-esp_err_t od2_ble_request_unpair(void){return ESP_OK;}
-esp_err_t od2_ble_request_mesh_reset(void){return ESP_OK;}
+od2_status_t od2_ble_request_unpair(void){return OD2_OK;}
+od2_status_t od2_ble_request_mesh_reset(void){return OD2_OK;}
 uint32_t od2_ble_session_generation(void){return 17;}
 uint16_t od2_ble_negotiated_mtu(void){return 160;}
 static bool slot_busy;static uint32_t slot_due;
-esp_err_t od2_ble_host_submit_notify(const uint8_t *bytes,size_t len,uint32_t g){
+od2_status_t od2_ble_host_submit_notify(const uint8_t *bytes,size_t len,uint32_t g){
     assert(bytes && len && g==17 && here && here->prio==5);
-    assert(!slot_busy && fragments<16);slot_busy=true;slot_due=xTaskGetTickCount()+17;fragment_times[fragments++]=t;return ESP_OK;
+    assert(!slot_busy && fragments<16);slot_busy=true;slot_due=xTaskGetTickCount()+17;fragment_times[fragments++]=t;return OD2_OK;
 }
-bool od2_ble_host_take_notify(esp_err_t *err,uint32_t *ms){
+bool od2_ble_host_take_notify(od2_status_t *err,uint32_t *ms){
     if(!slot_busy || (int32_t)(xTaskGetTickCount()-slot_due)<0)return false;
-    *ms=slot_due;*err=ESP_OK;slot_busy=false;return true;
+    *ms=slot_due;*err=OD2_OK;slot_busy=false;return true;
 }
 static void direct(uint32_t now_ms){
     assert(here && here->prio==5 && now_ms==xTaskGetTickCount()); ++ble_steps;
@@ -208,7 +197,7 @@ static void direct(uint32_t now_ms){
         static const uint8_t blob[480]={1};desk_ble_bytes_t id={(const uint8_t*)"x",1};
         desk_ble_message_t m={.kind=DESK_BLE_MESSAGE_STATE,.message_id=7,.device_id=id,.boot_id=id,
                               .legacy_object={blob,sizeof(blob)}};
-        assert(od2_ble_tx_begin(&m,17,now_ms)==ESP_OK);
+        assert(od2_ble_tx_begin(&m,17,now_ms)==OD2_OK);
     }
     (void)od2_ble_tx_step(now_ms);
 }
@@ -240,8 +229,8 @@ int main(void){
     assert(od2_work_pool_bind(OD2_WORK_OTA,ota));
     assert(od2_work_pool_bind(OD2_WORK_MESH,mesh));
     assert(od2_work_pool_bind(OD2_WORK_PREFS,prefs));
-    assert(od2_hand_controller_start()==ESP_OK && device_starts==1);
-    assert(od2_hand_controller_start()==ESP_OK && device_starts==1);
+    assert(od2_hand_controller_start()==OD2_OK && device_starts==1);
+    assert(od2_hand_controller_start()==OD2_OK && device_starts==1);
     assert(od2_work_pool_bind(OD2_WORK_DIRECT,direct));
     assert(!od2_work_pool_bind(OD2_WORK_DIRECT,direct));
     active_scan=true;jump_gap=true;execute(5,330);
@@ -265,7 +254,7 @@ int main(void){
     assert(!pthread_join(slow,NULL));h=scan_count;b=ble_steps;
     od2_hand_controller_stop();od2_work_pool_unbind(OD2_WORK_DIRECT);
     assert(device_stops==1);execute(5,20);assert(scan_count==h && ble_steps==b);
-    assert(od2_hand_controller_start()==ESP_OK);execute(5,30);assert(scan_count>h);
+    assert(od2_hand_controller_start()==OD2_OK);execute(5,30);assert(scan_count>h);
     od2_hand_controller_stop();assert(device_starts==2 && device_stops==2);
     /* Scheduler counters are not target wall-clock latency measurements. */
     assert(kicks && waits>100);

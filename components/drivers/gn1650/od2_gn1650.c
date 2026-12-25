@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "driver/gpio.h"
+#include "esp_err.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
@@ -117,7 +118,7 @@ static uint8_t digit_command(uint8_t index)
 }
 
 /* 按旧工程时序初始化总线、清四位 RAM 并打开显示。 */
-esp_err_t od2_gn1650_start(void)
+od2_status_t od2_gn1650_start(void)
 {
     if (s_started) {
         return ESP_OK;
@@ -254,7 +255,7 @@ static uint8_t digit_segment_with_point(char value, bool is_decimal_point)
 }
 
 /* 写入三位显示和固定为零的第四位 RAM，并按掩码点亮小数点。 */
-esp_err_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_mask)
+od2_status_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_mask)
 {
     if (!s_started || text == NULL) {
         return ESP_ERR_INVALID_STATE;
@@ -288,7 +289,7 @@ esp_err_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_mask
 }
 
 /* 按原理图把 KI1～KI6 原始码映射为 SW1、SW3、SW5、SW2、SW4、SW6；bit6=0 表示全部释放。 */
-esp_err_t od2_gn1650_read_keys(uint8_t *pressed_mask)
+od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask)
 {
     if (!s_started || pressed_mask == NULL) {
         return ESP_ERR_INVALID_STATE;

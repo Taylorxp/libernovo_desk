@@ -27,6 +27,20 @@ ROLES = {"bsp": "bsp", "common": "common", "drivers": "driver", "hardware": "dev
          "tasks": "runtime", "domain_services": "domain"}
 
 
+def portable_source(name):
+    return name in {"access", "core", "domain_services", "exchange", "preferences", "tasks", "contracts", "device", "main"}
+
+# Allow the C library (including the existing POSIX strings.h console ABI) and local interfaces,
+# rather than guessing SDK header prefixes. Conditional SDK includes are still product dependencies.
+C_LIBRARY = {
+    "assert.h", "complex.h", "ctype.h", "errno.h", "fenv.h", "float.h", "inttypes.h",
+    "iso646.h", "limits.h", "locale.h", "math.h", "setjmp.h", "signal.h", "stdalign.h",
+    "stdarg.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h",
+    "stdnoreturn.h", "string.h", "strings.h", "tgmath.h", "threads.h", "time.h", "uchar.h",
+    "wchar.h", "wctype.h",
+}
+
+
 def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
     """Check the active registry, direction of declared dependencies and actual public/private includes."""
     registry = root / "cmake/od2_component_paths.cmake"
@@ -69,6 +83,8 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
         for inc in re.findall(r'^\s*#\s*include\s*["<]([^">]+)[">]', path.read_text(encoding="utf-8"), re.M):
             name = inc.rsplit("/", 1)[-1]
             if name not in all_headers:
+                if portable_source(src.name) and inc not in C_LIBRARY:
+                    errors.append(f"{path.relative_to(root)}: nonportable external include {inc}")
                 continue
             dest = all_headers[name]
             target = owner(dest)
@@ -96,6 +112,8 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
                 continue
             for dep in re.findall(r"[\w.-]+", value):
                 if dep not in owners:
+                    if portable_source(name):
+                        errors.append(f"{name}: nonportable CMake dependency {dep}")
                     continue
                 edges[name].add(dep)
                 if key == "REQUIRES":

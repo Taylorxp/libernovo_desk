@@ -112,9 +112,9 @@
       }
     },
     "components/drivers/gn1650/od2_gn1650.c": {
-      "sha256": "4157e9321323c8f69bf901b86ba8bd5b2bff463983f55a89e96787317127525a",
+      "sha256": "15ab7fdfd1b1204bb3cd678d300408d138dd446ea9b1eadb2450139cf047311f",
       "findings": {
-        "state": "显示缓冲、按键采样和 ACK/错误计数由 GN1650 接口拥有；GPIO 时序不可与其他调用任意交错。"
+        "state": "显示缓冲、按键采样和 ACK/错误计数由 GN1650 接口拥有；GPIO 时序不可与其他调用任意交错。 公共错误类型已独立，收发位序、引脚、电气时序和静态状态未变。"
       }
     },
     "components/drivers/m0603/drv_m0603b223_motor.c": {

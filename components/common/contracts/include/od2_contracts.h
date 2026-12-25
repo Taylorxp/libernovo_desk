@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "esp_err.h"
+#include "od2_status.h"
 
 #define OD2_GEAR_COUNT                                    4U
 #define OD2_REQUEST_ID_BYTES                              65U
@@ -328,18 +328,18 @@ typedef struct od2_keyboard_snapshot {
 
 /** 小桌板驱动回调表，所有函数在应用控制任务上下文串行调用。 */
 typedef struct od2_keyboard_driver_ops {
-    esp_err_t (*start)(void *context);
+    od2_status_t (*start)(void *context);
     void (*stop)(void *context);
-    esp_err_t (*set_target_um)(void *context, int32_t target_um);
+    od2_status_t (*set_target_um)(void *context, int32_t target_um);
     /* 目标和减速参数必须整体复制，不能拆成两次邮箱写入。 */
-    esp_err_t (*set_motion)(void *context, const od2_keyboard_motion_request_t *request);
-    esp_err_t (*set_speed_rpm)(void *context, uint16_t speed_rpm);
-    esp_err_t (*set_acceleration_ms_per_rpm)(void *context, uint8_t acceleration_ms_per_rpm);
-    esp_err_t (*set_speed_loop_stall_bus_current_raw)(void *context, uint16_t current_raw);
-    esp_err_t (*home)(void *context);
-    esp_err_t (*stop_motion)(void *context);
-    esp_err_t (*emergency_stop)(void *context);
-    esp_err_t (*clear_fault)(void *context);
+    od2_status_t (*set_motion)(void *context, const od2_keyboard_motion_request_t *request);
+    od2_status_t (*set_speed_rpm)(void *context, uint16_t speed_rpm);
+    od2_status_t (*set_acceleration_ms_per_rpm)(void *context, uint8_t acceleration_ms_per_rpm);
+    od2_status_t (*set_speed_loop_stall_bus_current_raw)(void *context, uint16_t current_raw);
+    od2_status_t (*home)(void *context);
+    od2_status_t (*stop_motion)(void *context);
+    od2_status_t (*emergency_stop)(void *context);
+    od2_status_t (*clear_fault)(void *context);
     bool (*get_snapshot)(void *context, od2_keyboard_snapshot_t *snapshot);
 } od2_keyboard_driver_ops_t;
 
@@ -390,7 +390,7 @@ typedef struct od2_system_snapshot {
     bool                    ble_connected;
     uint16_t                initialized_mask;
     uint16_t                failed_mask;
-    esp_err_t               component_error[OD2_COMPONENT_COUNT];
+    od2_status_t            component_error[OD2_COMPONENT_COUNT];
     uint32_t                sequence;
 } od2_system_snapshot_t;
 
