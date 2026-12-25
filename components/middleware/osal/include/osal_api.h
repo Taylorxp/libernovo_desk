@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <stdalign.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -26,6 +27,8 @@
 #elif defined(CONFIG_OSAL_BACKEND_HOST)
 /** @brief 主机测试任务栈字节单元。 */
 typedef uint8_t osal_stack_word_t;
+/** @brief 单元测试栈使用主机自然最大对齐；不是目标 MCU 的栈 ABI。 */
+#define OSAL_STACK_ALIGNMENT      alignof(max_align_t)
 
 /** @brief 主机测试的任务控制块占位。 */
 typedef max_align_t osal_task_storage_t;

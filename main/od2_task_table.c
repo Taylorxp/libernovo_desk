@@ -15,13 +15,15 @@
     X(TOF, tof_service, od2_tof_service_run, 4U, 4096U)      \
     X(USB, usb_console, od2_console_run, 5U, 4096U)
 
-#define STACK(role, name, run, priority, bytes) osal_stack_word_t name[(bytes) / sizeof(osal_stack_word_t)];
+#define STACK(role, name, run, priority, bytes) \
+    alignas(OSAL_STACK_ALIGNMENT) osal_stack_word_t name[(bytes) / sizeof(osal_stack_word_t)];
 static struct {
     OD2_TASKS(STACK)
 } stacks_;
 #undef STACK
 
-#define CHECK_SIZE(role, name, run, priority, bytes) _Static_assert(sizeof(stacks_.name) == (bytes), "unaligned stack");
+#define CHECK_SIZE(role, name, run, priority, bytes) \
+    _Static_assert(sizeof(stacks_.name) == (bytes) && (bytes) % OSAL_STACK_ALIGNMENT == 0, "invalid task stack budget");
 OD2_TASKS(CHECK_SIZE)
 #undef CHECK_SIZE
 

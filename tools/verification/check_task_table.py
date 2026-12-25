@@ -68,6 +68,7 @@ int main(void){
         const osal_worker_t *r=od2_task_table+i;
         assert(!strcmp(r->name,expected[i].name) && r->priority==expected[i].prio && r->stack_bytes==expected[i].bytes
                && r->entry==expected[i].entry && r->stack && r->state);
+        assert((uintptr_t)r->stack % OSAL_STACK_ALIGNMENT == 0);
         total+=r->stack_bytes;
         for(unsigned j=0;j<i;j++){
             const osal_worker_t *p=od2_task_table+j;

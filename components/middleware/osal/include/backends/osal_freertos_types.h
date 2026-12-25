@@ -14,6 +14,8 @@
 
 /** @brief 后端任务栈存储单元。 */
 typedef StackType_t osal_stack_word_t;
+/** @brief 任务栈起点遵循所选 RTOS 端口的 ABI 对齐。 */
+#define OSAL_STACK_ALIGNMENT portBYTE_ALIGNMENT
 /** @brief 静态任务控制块。 */
 typedef StaticTask_t osal_task_storage_t;
 /** @brief 静态信号量控制块。 */
