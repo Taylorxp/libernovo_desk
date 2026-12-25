@@ -6,11 +6,11 @@ if(NOT (CONFIG_APP_TOF_SENSOR_COUNT GREATER 0 AND CONFIG_APP_TOF_SENSOR_COUNT LE
     message(FATAL_ERROR "CONFIG_APP_TOF_SENSOR_COUNT must be 1..3")
 endif()
 
-set(EXTRA_COMPONENT_DIRS
-    "${CMAKE_CURRENT_LIST_DIR}/platform"
-    "${CMAKE_CURRENT_LIST_DIR}/protocol"
-    "${CMAKE_CURRENT_LIST_DIR}/drivers"
-    "${CMAKE_CURRENT_LIST_DIR}/applications")
+# IDF components follow their ownership layer.
+set(EXTRA_COMPONENT_DIRS)
+foreach(layer IN ITEMS access exchange core domain device driver bsp middleware network preferences runtime third_party)
+    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/components/${layer}")
+endforeach()
 
 # 将 ESP-IDF merge-bin 的输出固定为可直接从 0x0 烧录的完整镜像。
 set(ENV{ESP_MERGE_BIN_OUTPUT} "${CMAKE_BINARY_DIR}/factory.bin")
