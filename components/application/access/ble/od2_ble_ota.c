@@ -7,26 +7,19 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ble_ota_port.h"
 #include "desk_ble_frame.h"
-#include "esp_app_desc.h"
-#include "esp_ota_ops.h"
-#include "esp_partition.h"
 #include "nvs.h"
 #include "od2_desk_service.h"
 #include "od2_keyboard.h"
-#include "psa/crypto.h"
 
 typedef struct ota_state {
-    bool                   active;
-    bool                   hash_active;
-    esp_ota_handle_t       handle;
-    const esp_partition_t *partition;
-    uint32_t               image_size;
-    uint32_t               received;
-    uint8_t                expected_sha256[32];
-    psa_hash_operation_t   hash;
-    char                   update_id[65];
-    char                   image_version[65];
+    bool     active;
+    uint32_t image_size;
+    uint32_t received;
+    uint8_t  expected_sha256[32];
+    char     update_id[65];
+    char     image_version[65];
 } ota_state_t;
 
 static ota_state_t s_ota;
@@ -62,13 +55,10 @@ esp_err_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
         *result = 3U;
         return ESP_ERR_INVALID_STATE;
     }
-    const esp_partition_t *partition = esp_ota_get_next_update_partition(NULL);
-    if (partition == NULL || message->image_size_bytes == 0U || message->image_size_bytes > partition->size) {
+    if (ble_ota_port_prepare(message->image_size_bytes) != 0) {
         return ESP_ERR_INVALID_SIZE;
     }
     memset(&s_ota, 0, sizeof(s_ota));
-    s_ota.hash       = psa_hash_operation_init();
-    s_ota.partition  = partition;
     s_ota.image_size = message->image_size_bytes;
     memcpy(s_ota.expected_sha256, message->image_sha256.data, sizeof(s_ota.expected_sha256));
     const size_t update_size =
@@ -78,14 +68,12 @@ esp_err_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
                                     ? message->image_version.size
                                     : sizeof(s_ota.image_version) - 1U;
     memcpy(s_ota.image_version, message->image_version.data, version_size);
-    if (esp_ota_begin(partition, s_ota.image_size, &s_ota.handle) != ESP_OK || psa_crypto_init() != PSA_SUCCESS ||
-        psa_hash_setup(&s_ota.hash, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+    if (ble_ota_port_begin(s_ota.image_size) != 0) {
         od2_ble_ota_reset();
         return ESP_FAIL;
     }
-    s_ota.hash_active = true;
-    s_ota.active      = true;
-    *result           = 1U;
+    s_ota.active = true;
+    *result      = 1U;
     return ESP_OK;
 }
 
@@ -96,8 +84,7 @@ esp_err_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *result)
         return ESP_ERR_INVALID_ARG;
     }
     const size_t size = message->chunk_data.size;
-    if (esp_ota_write(s_ota.handle, message->chunk_data.data, size) != ESP_OK ||
-        psa_hash_update(&s_ota.hash, message->chunk_data.data, size) != PSA_SUCCESS) {
+    if (ble_ota_port_write(message->chunk_data.data, size) != 0) {
         od2_ble_ota_reset();
         return ESP_FAIL;
     }
@@ -110,22 +97,18 @@ esp_err_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result
 {
     (void)message;
     uint8_t actual_sha256[32];
-    size_t  actual_size = 0U;
     if (result == NULL || !s_ota.active || s_ota.received != s_ota.image_size ||
-        psa_hash_finish(&s_ota.hash, actual_sha256, sizeof(actual_sha256), &actual_size) != PSA_SUCCESS ||
-        actual_size != sizeof(actual_sha256) ||
+        ble_ota_port_hash_finish(actual_sha256) != 0 ||
         memcmp(actual_sha256, s_ota.expected_sha256, sizeof(actual_sha256)) != 0) {
         od2_ble_ota_reset();
         return ESP_ERR_INVALID_CRC;
     }
-    s_ota.hash_active = false;
-    if (esp_ota_end(s_ota.handle) != ESP_OK) {
+    if (ble_ota_port_end() != 0) {
         od2_ble_ota_reset();
         return ESP_FAIL;
     }
-    s_ota.handle = 0;
     save_metadata(false);
-    if (esp_ota_set_boot_partition(s_ota.partition) != ESP_OK) {
+    if (ble_ota_port_set_boot() != 0) {
         od2_ble_ota_reset();
         return ESP_FAIL;
     }
@@ -136,12 +119,7 @@ esp_err_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result
 
 void od2_ble_ota_reset(void)
 {
-    if (s_ota.handle != 0U) {
-        (void)esp_ota_abort(s_ota.handle);
-    }
-    if (s_ota.hash_active) {
-        (void)psa_hash_abort(&s_ota.hash);
-    }
+    ble_ota_port_abort();
     memset(&s_ota, 0, sizeof(s_ota));
 }
 
@@ -152,11 +130,8 @@ bool od2_ble_ota_active(void)
 
 void od2_ble_ota_confirm_running(void)
 {
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t   state   = ESP_OTA_IMG_UNDEFINED;
-    if (running != NULL && esp_ota_get_state_partition(running, &state) == ESP_OK &&
-        state == ESP_OTA_IMG_PENDING_VERIFY) {
-        if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+    if (ble_ota_port_pending_verify()) {
+        if (ble_ota_port_mark_valid() == 0) {
             save_metadata(true);
         }
     }
