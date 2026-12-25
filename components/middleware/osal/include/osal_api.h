@@ -30,7 +30,9 @@ typedef uint8_t osal_stack_word_t;
 /** @brief 主机测试的任务控制块占位。 */
 typedef max_align_t osal_task_storage_t;
 /** @brief 主机测试的信号量控制块占位。 */
-typedef max_align_t osal_semaphore_storage_t;
+typedef struct {
+    bool available;
+} osal_semaphore_storage_t;
 /** @brief 主机测试的事件组控制块占位。 */
 typedef max_align_t osal_event_storage_t;
 /** @brief host 静态队列的确定性 FIFO 状态；不模拟真实线程调度。 */
@@ -40,7 +42,7 @@ typedef struct {
 } osal_queue_storage_t;
 /** @brief 主机测试的临界区锁占位。 */
 typedef struct osal_host_critical {
-    uintptr_t words[1]; /**< 测试可观察的临界区状态。 */
+    uintptr_t state; /**< 测试可观察的临界区状态。 */
 } osal_critical_t;
 
 /** @brief 主机测试临界区锁的未持锁初值。 */

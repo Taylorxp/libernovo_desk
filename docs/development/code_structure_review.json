@@ -32,19 +32,19 @@
       }
     },
     "components/application/access/od2_hand_controller.c": {
-      "sha256": "b56b32ee2dc92da1197706bdd9395e6753728853da4142de60666f75e115595b",
+      "sha256": "30b7b5e21d49a240604e5c9245257b8bbcd0f17d1892543c22f1c7a6774bf7e9",
       "findings": {
         "function:update_display": "同一个 GN1650 画面的优先顺序：故障/复位/档位提示/桌高，不在此写运动状态；若拆分，应先固定提示抢占顺序。",
-        "state": "手控状态只由到期快成员推进；启动准备好后绑定，结束等已进入步骤退出再关闭设备，不再拥有线程栈。",
+        "state": "手控状态只由到期快成员推进；启动准备好后绑定，结束等已进入步骤退出再关闭设备，不再拥有线程栈。 复核：堆诊断仍查询 8-bit 能力，锁/按键时序和手势入口未改变。",
         "file": "输入手势与其即时显示反馈由一个设备接入管理；若拆出显示器策略，须保证复位、童锁、档位闪烁优先级。"
       }
     },
     "components/application/access/diagnostics/od2_serial_protocol.c": {
-      "sha256": "02fa3dc468bda6f51a375f467db5c20f19a119398e7af78b4655b386385f0d80",
+      "sha256": "a88b670be31363e333c469677aa3cd42396ad445679ae7c18f2de67ca85c221f",
       "findings": {
         "function:publish_state": "串口兼容协议把多个域快照按既定字段顺序编码成一帧；保留协议入口，不借格式迁移更改数据单位或帧长度。",
         "function:handle_command_frame": "串口输入按历史 opcode 做长度/参数校验，路由至受理或错误回执；不能改命令号及 ACK 时机。",
-        "state": "只有启停代次跨上下文原子切换。USB 独占半帧、序号和下次上报期限；换代清半帧，静默或连续输入都检查周期，超期不补帧。"
+        "state": "只有启停代次跨上下文原子切换。USB 独占半帧、序号和下次上报期限；换代清半帧，静默或连续输入都检查周期，超期不补帧。 复核：USB 唯一执行者和解析状态未变；微秒期限与写入 tick 的来源切换到 OSAL，帧字节和 CRC 不变。"
       }
     },
     "components/bsp/od2_platform.c": {
@@ -68,9 +68,9 @@
       }
     },
     "components/hardware/device/od2_m0603_driver_adapter.c": {
-      "sha256": "b99647c740ec33057f3af9c714d61763ab92c99e5df2fee4d24e854abea29f38",
+      "sha256": "ffd7bc027f1247f1cbf1c3e9aa6f1ec802fd7a1396d398e6f827fc3d504fd800",
       "findings": {
-        "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。"
+        "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。 复核：目标换算、快照翻译和硬件操作表不变；状态类型与原整数 ABI 相同。"
       }
     },
     "components/hardware/device/od2_tof_service.c": {
@@ -80,34 +80,34 @@
       }
     },
     "components/application/domain_services/od2_desk_service.c": {
-      "sha256": "54a123385502891b4f4c636d3e82090ec8f0bf0b0578280e469a1872a4eb5ffe",
+      "sha256": "6abf2527d233e8af271f68e76eb880a46fbe7bf5fd275e727fe02005000cc7c9",
       "findings": {
         "function:od2_desk_service_handle": "桌控命令枚举分别映射到 JCB35N 原有命令及快速反馈窗口；反馈获取不等于动作完成，不在迁移中改 UART 命令序。",
-        "state": "串口反馈、手控刷新、启动查询和带锁快照属于桌轴状态；时间窗口逻辑不能由 transport 并行写。"
+        "state": "串口反馈、手控刷新、启动查询和带锁快照属于桌轴状态；时间窗口逻辑不能由 transport 并行写。 复核：快照仍由同一把锁保护；启动等待及手动续发仍以 RTOS tick 换算为毫秒。"
       }
     },
     "components/application/domain_services/od2_follow_service.c": {
-      "sha256": "0efd0ea93cf9d7e32be2b3f2fd49c918a224c2eaa159d900279ebb9d2c9a718e",
+      "sha256": "237de214a89b35b2fc6d9582a30ab3beb7de95d0204fb82057a5bb6ba6c46025",
       "findings": {
         "function:command_safe_follow_target": "同一随动周期用过滤距离、有效样本、机械边界与当前方向决定停机或新目标；改变该顺序需要台架回归。",
-        "state": "距离窗口、高度基线、循环、反向确认和终态序号各属随动域；跨任务状态复制经锁，不共享内部变量。",
+        "state": "距离窗口、高度基线、循环、反向确认和终态序号各属随动域；跨任务状态复制经锁，不共享内部变量。 复核：只替换时间、锁和错误类型，运动发起、停止及等待顺序未改。",
         "file": "跟随状态机、距离/高度输入滤波及结果上报共同保持 A 随动语义；拆算法前需覆盖失样、反转和到位边界。"
       }
     },
     "components/application/domain_services/od2_keyboard.c": {
-      "sha256": "fecb489981d4b559c13c7fc6f1699013ca7ca9987c0c5094b278228d10e4eb6a",
+      "sha256": "6025f900485b72f24f4db081a8938b015152683b6e927985ea181bd72c6d8ed6",
       "findings": {
         "function:refresh_snapshot": "读取设备单份遥测后在锁内更新键盘公共快照，故障/原点映射及日志不交给网络读者写。",
         "function:od2_keyboard_handle": "原有命令表在回零状态、位置上限与保护条件下调用注册设备；为兼容保留各 case 的错误及拒绝行为。",
-        "state": "设备表、启动保护、归零请求和带锁快照归键盘域；注册期与运行期不能混用。"
+        "state": "设备表、启动保护、归零请求和带锁快照归键盘域；注册期与运行期不能混用。 复核：快照锁和启动保护时基经 OSAL 访问，原点、目标、档位、速度范围不改。"
       }
     },
     "components/application/domain_services/od2_pressure_guard.c": {
-      "sha256": "02128b28d86f739b56fd04f76d631d3ce264b59441d4e4b1c02bdd8f2ade885e",
+      "sha256": "60e607f9b6f8567733352ac1753237a4fd0092edbdfe896a6c11c1cfdff1b0d4",
       "findings": {
         "function:prv_calibrate_stationary": "要求静止且桌轴反馈新鲜，并过滤压力触发后才累计自动/手动校准；顺序及取消语义属保护条件。",
         "function:od2_pressure_guard_tick": "采样、触发确认、当前事务撤退/停止/失败、静止校准推进在一次 tick 中有序执行；重构不能抢先清活动保护。",
-        "state": "保护状态、校准和日志节流归压力域，发布遥测使用独立锁；日志节流不是保护重试。",
+        "state": "保护状态、校准和日志节流归压力域，发布遥测使用独立锁；日志节流不是保护重试。 复核：遥测仍在临界区内拷贝；压力滤波阈值、校准与紧急释放的分支未变。",
         "file": "沿用 A 双路压力膜防护事务、静止校准和遥测，避免把联锁误移到共享慢路径；阈值与动作边界须台架核验。"
       }
     },

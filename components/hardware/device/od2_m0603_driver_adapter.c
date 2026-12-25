@@ -3,6 +3,7 @@
  * @brief 在组合根把 M0603 驱动操作转换为小桌板通用注册描述。
  */
 #include "od2_m0603_driver_adapter.h"
+#include "od2_status.h"
 
 #include <stddef.h>
 
@@ -11,7 +12,7 @@
 #include "od2_m0603_link.h"
 
 /* 启动 M0603 通信任务。 */
-static esp_err_t prv_start(void *context)
+static od2_status_t prv_start(void *context)
 {
     (void)context;
     return od2_m0603_link_start();
@@ -25,18 +26,18 @@ static void prv_stop(void *context)
 }
 
 /* 将通用微米目标转换为 M0603 毫米目标。 */
-static esp_err_t prv_set_target(void *context, int32_t target_um)
+static od2_status_t prv_set_target(void *context, int32_t target_um)
 {
     (void)context;
     return od2_m0603_link_set_target_mm((float)target_um / 1000.0F);
 }
 
 /* 将通用随动请求整体交给通信邮箱，避免速度和位置相互覆盖。 */
-static esp_err_t prv_set_motion(void *context, const od2_keyboard_motion_request_t *request)
+static od2_status_t prv_set_motion(void *context, const od2_keyboard_motion_request_t *request)
 {
     (void)context;
     if (request == NULL) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     const od2_m0603_motion_request_t motion = {
         .target_um          = request->target_um,
@@ -52,21 +53,21 @@ static esp_err_t prv_set_motion(void *context, const od2_keyboard_motion_request
 }
 
 /* 设置 M0603 速度限制。 */
-static esp_err_t prv_set_speed(void *context, uint16_t speed_rpm)
+static od2_status_t prv_set_speed(void *context, uint16_t speed_rpm)
 {
     (void)context;
     return od2_m0603_link_set_speed_rpm(speed_rpm);
 }
 
 /* 直接设置 M0603 速度环加速度，不进行单位换算。 */
-static esp_err_t prv_set_acceleration(void *context, uint8_t acceleration_ms_per_rpm)
+static od2_status_t prv_set_acceleration(void *context, uint8_t acceleration_ms_per_rpm)
 {
     (void)context;
     return od2_m0603_link_set_acceleration_ms_per_rpm(acceleration_ms_per_rpm);
 }
 
 /* 原样设置速度环母线电流遇阻阈值，不进行单位换算。 */
-static esp_err_t prv_set_speed_loop_stall_bus_current(void *context, uint16_t current_raw)
+static od2_status_t prv_set_speed_loop_stall_bus_current(void *context, uint16_t current_raw)
 {
     (void)context;
     /* 上层遇阻阈值直接写母线电流参数，不再修改已停用的 Iq 阈值。 */
@@ -74,28 +75,28 @@ static esp_err_t prv_set_speed_loop_stall_bus_current(void *context, uint16_t cu
 }
 
 /* 请求 M0603 物理限位回零。 */
-static esp_err_t prv_home(void *context)
+static od2_status_t prv_home(void *context)
 {
     (void)context;
     return od2_m0603_link_home();
 }
 
 /* 执行 M0603 受控停止。 */
-static esp_err_t prv_stop_motion(void *context)
+static od2_status_t prv_stop_motion(void *context)
 {
     (void)context;
     return od2_m0603_link_stop_motion();
 }
 
 /* 执行 M0603 急停。 */
-static esp_err_t prv_emergency_stop(void *context)
+static od2_status_t prv_emergency_stop(void *context)
 {
     (void)context;
     return od2_m0603_link_emergency_stop();
 }
 
 /* 清除 M0603 在反馈安全后可恢复的软件锁存。 */
-static esp_err_t prv_clear_fault(void *context)
+static od2_status_t prv_clear_fault(void *context)
 {
     (void)context;
     return od2_m0603_link_clear_fault();

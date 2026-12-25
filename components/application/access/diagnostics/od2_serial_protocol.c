@@ -6,6 +6,7 @@
  * 文本日志走 stdout，二进制帧走 od2_serial_port 原始字节接口，避免行尾转换改写帧内容。
  */
 #include "od2_serial_protocol.h"
+#include "osal_api.h"
 
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -14,8 +15,6 @@
 #include <string.h>
 
 #include "app_log.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
 #include "od2_console.h"
 #include "od2_contracts.h"
 #include "od2_desk_service.h"
@@ -118,9 +117,9 @@ static int32_t millimeters_to_micrometers(float millimeters)
 }
 
 /* 写入失败限频告警，避免主机不读串口时每个周期都打印日志。 */
-static void log_write_failure(esp_err_t error)
+static void log_write_failure(od2_status_t error)
 {
-    const int64_t now_us = esp_timer_get_time();
+    const int64_t now_us = osal_now_us();
     if (s_last_write_error_log_us != 0 && now_us - s_last_write_error_log_us < (int64_t)WRITE_ERROR_LOG_INTERVAL_US) {
         return;
     }
@@ -148,9 +147,9 @@ static void send_frame(uint8_t command, const uint8_t *payload, size_t payload_l
     const uint16_t crc                             = crc16_ccitt_false(&line[FRAME_PREFIX_BYTES + 2U], 1U + length);
     line[FRAME_PREFIX_BYTES + 4U + payload_length] = (uint8_t)(crc & 0xFFU);
     line[FRAME_PREFIX_BYTES + 5U + payload_length] = (uint8_t)(crc >> 8);
-    const esp_err_t result                         = od2_serial_port_write_binary(
-        line, FRAME_PREFIX_BYTES + 6U + payload_length, pdMS_TO_TICKS(FRAME_WRITE_TIMEOUT_MS));
-    if (result != ESP_OK) {
+    const od2_status_t result                      = od2_serial_port_write_binary(
+        line, FRAME_PREFIX_BYTES + 6U + payload_length, osal_ticks_from_ms(FRAME_WRITE_TIMEOUT_MS));
+    if (result != OD2_OK) {
         log_write_failure(result);
     }
 }
@@ -196,7 +195,7 @@ static void publish_state(void)
     const int32_t tof_mm = slot.distance_valid ? (int32_t)slot.distance_mm : -1;
 
     const uint32_t sequence = ++s_sequence;
-    const uint32_t now_ms   = (uint32_t)(esp_timer_get_time() / 1000);
+    const uint32_t now_ms   = (uint32_t)(osal_now_us() / 1000);
     /* 当前契约速度是浮点 rpm，按协议 0.1 rpm 换算并四舍五入。 */
     const float speed_tenths = keyboard.velocity_rpm * 10.0F;
 
@@ -534,12 +533,12 @@ static uint32_t protocol_service(void)
     if (!protocol_enabled()) {
         return UINT32_MAX;
     }
-    const int64_t remaining_us = s_due_us - esp_timer_get_time();
+    const int64_t remaining_us = s_due_us - osal_now_us();
     if (remaining_us > 0) {
         return (uint32_t)((remaining_us + 999) / 1000);
     }
     publish_state();
-    s_due_us = esp_timer_get_time() + (int64_t)PROTOCOL_PERIOD_MS * 1000;
+    s_due_us = osal_now_us() + (int64_t)PROTOCOL_PERIOD_MS * 1000;
     return PROTOCOL_PERIOD_MS;
 }
 
@@ -562,18 +561,18 @@ static bool protocol_control(bool enabled)
     return true;
 }
 
-esp_err_t od2_serial_protocol_register(void)
+od2_status_t od2_serial_protocol_register(void)
 {
     od2_console_set_protocol_control(protocol_control);
     od2_console_set_byte_handler(protocol_byte_handler);
     od2_console_set_protocol_service(protocol_service);
-    return ESP_OK;
+    return OD2_OK;
 }
 
-esp_err_t od2_serial_protocol_start(void)
+od2_status_t od2_serial_protocol_start(void)
 {
     (void)protocol_control(true);
-    return ESP_OK;
+    return OD2_OK;
 }
 
 void od2_serial_protocol_stop(void)

@@ -4,6 +4,6 @@
  */
 #ifndef OD2_MOTOR_CONSOLE_H
 #define OD2_MOTOR_CONSOLE_H
-#include "esp_err.h"
-esp_err_t od2_m0603_driver_adapter_register_console(void);
+#include "od2_status.h"
+od2_status_t od2_m0603_driver_adapter_register_console(void);
 #endif /* !OD2_MOTOR_CONSOLE_H */

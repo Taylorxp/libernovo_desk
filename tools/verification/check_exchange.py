@@ -10,28 +10,12 @@ if not CC:
     raise SystemExit("Install a C11 host gcc or clang on PATH")
 with tempfile.TemporaryDirectory(prefix="od2-routes-") as td:
     tmp = Path(td)
-    (tmp / "freertos").mkdir()
     (tmp / "esp_err.h").write_text("typedef int esp_err_t;\n", encoding="utf-8")
-    (tmp / "freertos" / "FreeRTOS.h").write_text(
-        "#pragma once\n#include <stdint.h>\n"
-        "typedef uint32_t TickType_t; typedef int portMUX_TYPE;\n"
-        "#define portMUX_INITIALIZER_UNLOCKED 0\n"
-        "#define portENTER_CRITICAL(p) ((void)(p))\n#define portEXIT_CRITICAL(p) ((void)(p))\n"
-        "#define pdMS_TO_TICKS(v) (v)\n#define pdTICKS_TO_MS(v) (v)\n", encoding="utf-8")
-    (tmp / "freertos" / "task.h").write_text(
-        "extern TickType_t clock_tick; static inline TickType_t xTaskGetTickCount(void) {return clock_tick;}\n",
-        encoding="utf-8")
-    (tmp / "freertos" / "semphr.h").write_text(
-        "typedef unsigned StaticSemaphore_t;typedef unsigned *SemaphoreHandle_t;\n"
-        "static inline unsigned *xSemaphoreCreateBinaryStatic(unsigned *s){*s=0;return s;}\n"
-        "static inline int xSemaphoreGive(unsigned *s){*s=1;return 1;}\n"
-        "static inline int xSemaphoreTake(unsigned *s,TickType_t t){(void)t;unsigned old=*s;*s=0;return old;}\n",
-        encoding="utf-8")
     test = r"""
 #include <assert.h>
 #include <string.h>
 #include "od2_exchange.h"
-uint32_t clock_tick;
+#include "osal_api.h"
 static bool normal_take(od2_command_t *c, uint32_t timeout) {
     od2_delivery_t d; if (!od2_exchange_take_command(&d,timeout)) return false;
     assert(!d.canceled);*c=d.command; return true;
@@ -46,7 +30,7 @@ int main(void) {
         assert(!od2_exchange_command(&x)); x.type=OD2_CMD_DESK_EMERGENCY_STOP;
         assert(od2_exchange_command(&x));assert(!od2_exchange_command(&x));
         x.type=OD2_CMD_KEYBOARD_EMERGENCY_STOP; assert(od2_exchange_command(&x));assert(!od2_exchange_command(&x));
-        ++clock_tick;
+        osal_delay_ticks(1);
         for(unsigned i=0; i<8; ++i){assert(normal_take(&y,0)&&y.request_id==i&&y.type==OD2_CMD_STATE_QUERY);}
         assert(normal_take(&y,0)&&y.type==OD2_CMD_DESK_EMERGENCY_STOP);
         assert(normal_take(&y,0)&&y.type==OD2_CMD_KEYBOARD_EMERGENCY_STOP);
@@ -108,6 +92,8 @@ int main(void) {
     ex = ROOT / "components"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-misleading-indentation",
                     "-I", str(tmp), "-I", str(ex / "common/contracts/include"), "-I", str(ex / "application/exchange/include"),
+                    "-I", str(ex / "middleware/ipc/include"), "-I", str(ex / "middleware/osal/include"),
+                    str(ex / "middleware/osal/src/osal_freertos.c"), str(ex / "middleware/osal/src/osal_od2.c"),
                     str(ex / "application/exchange/od2_exchange.c"), str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 print("OD2 production exchange host contract PASS: capacity, FIFO, isolation, ownership, stats and replay.")

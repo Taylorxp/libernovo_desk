@@ -3,11 +3,10 @@
  * @brief 实现桌面手动、目标高度、停止、故障和反馈状态机。
  */
 #include "od2_desk_service.h"
+#include "osal_api.h"
 
 #include "app_log.h"
 #include "drv_jcb35n_desk.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "od2_board.h"
 
 typedef enum desk_app_state {
@@ -38,24 +37,24 @@ static uint32_t            s_startup_query_after_ms;
 static bool                s_startup_query_sent;
 static bool                s_startup_query_failure_logged;
 static bool                s_started;
-static portMUX_TYPE        s_snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
+static osal_critical_t     s_snapshot_lock = OSAL_CRITICAL_INITIALIZER;
 
 /* 在锁内复制桌面快照，避免 BLE、手控器和诊断任务读到撕裂字段。 */
 static od2_desk_snapshot_t snapshot_copy(void)
 {
     od2_desk_snapshot_t snapshot;
-    portENTER_CRITICAL(&s_snapshot_lock);
+    osal_critical_enter(&s_snapshot_lock);
     snapshot = s_snapshot;
-    portEXIT_CRITICAL(&s_snapshot_lock);
+    osal_critical_exit(&s_snapshot_lock);
     return snapshot;
 }
 
 /* 在锁内整体替换桌面快照。 */
 static void snapshot_store(const od2_desk_snapshot_t *snapshot)
 {
-    portENTER_CRITICAL(&s_snapshot_lock);
+    osal_critical_enter(&s_snapshot_lock);
     s_snapshot = *snapshot;
-    portEXIT_CRITICAL(&s_snapshot_lock);
+    osal_critical_exit(&s_snapshot_lock);
 }
 
 /* 桌面停止后短暂提高高度回读频率，供随动快速确认停稳。 */
@@ -171,25 +170,25 @@ static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
     snapshot_store(&next);
 }
 
-esp_err_t od2_desk_service_start(void)
+od2_status_t od2_desk_service_start(void)
 {
     if (s_started) {
-        return ESP_OK;
+        return OD2_OK;
     }
     if (!drv_jcb35n_desk_init()) {
-        return ESP_FAIL;
+        return OD2_FAIL;
     }
     const od2_desk_snapshot_t initial = { .online = true };
     snapshot_store(&initial);
-    s_state                  = DESK_APP_IDLE;
-    s_last_query_ms          = 0U;
-    s_manual_refresh_ms      = 0U;
-    s_fast_feedback_until_ms = 0U;
-    s_startup_query_after_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS) + DESK_STARTUP_JCB35N_GUARD_MS;
-    s_startup_query_sent     = false;
+    s_state                        = DESK_APP_IDLE;
+    s_last_query_ms                = 0U;
+    s_manual_refresh_ms            = 0U;
+    s_fast_feedback_until_ms       = 0U;
+    s_startup_query_after_ms       = (uint32_t)(osal_ticks_to_ms(osal_tick_count())) + DESK_STARTUP_JCB35N_GUARD_MS;
+    s_startup_query_sent           = false;
     s_startup_query_failure_logged = false;
     s_started                      = true;
-    return ESP_OK;
+    return OD2_OK;
 }
 
 void od2_desk_service_stop(void)
@@ -216,20 +215,20 @@ void od2_desk_service_stop(void)
     s_startup_query_failure_logged = false;
 }
 
-esp_err_t od2_desk_service_handle(const od2_command_t *command)
+od2_status_t od2_desk_service_handle(const od2_command_t *command)
 {
     if (command == NULL || !s_started) {
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
-    const uint32_t      now_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    const uint32_t      now_ms = (uint32_t)(osal_ticks_to_ms(osal_tick_count()));
     od2_desk_snapshot_t next   = snapshot_copy();
     switch (command->type) {
     case OD2_CMD_DESK_UP:
         if (command->bool_value && !drv_jcb35n_desk_move_up()) {
-            return ESP_FAIL;
+            return OD2_FAIL;
         }
         if (!command->bool_value && !drv_jcb35n_desk_stop()) {
-            return ESP_FAIL;
+            return OD2_FAIL;
         }
         s_state             = command->bool_value ? DESK_APP_MANUAL_UP : DESK_APP_IDLE;
         s_manual_refresh_ms = command->bool_value ? now_ms : 0U;
@@ -242,13 +241,13 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         if (!command->bool_value) {
             begin_fast_feedback_window(now_ms);
         }
-        return ESP_OK;
+        return OD2_OK;
     case OD2_CMD_DESK_DOWN:
         if (command->bool_value && !drv_jcb35n_desk_move_down()) {
-            return ESP_FAIL;
+            return OD2_FAIL;
         }
         if (!command->bool_value && !drv_jcb35n_desk_stop()) {
-            return ESP_FAIL;
+            return OD2_FAIL;
         }
         s_state             = command->bool_value ? DESK_APP_MANUAL_DOWN : DESK_APP_IDLE;
         s_manual_refresh_ms = command->bool_value ? now_ms : 0U;
@@ -261,10 +260,10 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         if (!command->bool_value) {
             begin_fast_feedback_window(now_ms);
         }
-        return ESP_OK;
+        return OD2_OK;
     case OD2_CMD_DESK_STOP:
         if (!drv_jcb35n_desk_stop()) {
-            return ESP_FAIL;
+            return OD2_FAIL;
         }
         s_state             = DESK_APP_IDLE;
         s_manual_refresh_ms = 0U;
@@ -274,10 +273,10 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         next.moving_up   = false;
         snapshot_store(&next);
         begin_fast_feedback_window(now_ms);
-        return ESP_OK;
+        return OD2_OK;
     case OD2_CMD_DESK_EMERGENCY_STOP:
         if (!drv_jcb35n_desk_emergency_stop()) {
-            return ESP_FAIL;
+            return OD2_FAIL;
         }
         s_state             = DESK_APP_IDLE;
         s_manual_refresh_ms = 0U;
@@ -287,13 +286,13 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         next.moving_up   = false;
         snapshot_store(&next);
         begin_fast_feedback_window(now_ms);
-        return ESP_OK;
+        return OD2_OK;
     case OD2_CMD_DESK_HEIGHT:
         if (command->int_value < OD2_DESK_HEIGHT_MIN_MM || command->int_value > OD2_DESK_HEIGHT_MAX_MM) {
-            return ESP_ERR_INVALID_ARG;
+            return OD2_ERR_INVALID_ARG;
         }
         if (!drv_jcb35n_desk_move_to_height((uint16_t)command->int_value)) {
-            return ESP_FAIL;
+            return OD2_FAIL;
         }
         next.target_mm = command->int_value;
         /* 仅成功受理的绝对定高命令产生有效目标。 */
@@ -304,12 +303,12 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         next.moving_up   = false;
         snapshot_store(&next);
         s_state             = DESK_APP_MOVE_TO_HEIGHT;
-        s_motion_started_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-        return ESP_OK;
+        s_motion_started_ms = (uint32_t)(osal_ticks_to_ms(osal_tick_count()));
+        return OD2_OK;
     case OD2_CMD_DESK_MEMORY_RUN:
         if (command->int_value < 1 || command->int_value > 4 ||
             !drv_jcb35n_desk_run_memory((uint8_t)command->int_value)) {
-            return ESP_ERR_INVALID_ARG;
+            return OD2_ERR_INVALID_ARG;
         }
         s_state     = DESK_APP_MOVE_TO_HEIGHT;
         next.moving = true;
@@ -317,29 +316,29 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         next.moving_down = false;
         next.moving_up   = false;
         snapshot_store(&next);
-        return ESP_OK;
+        return OD2_OK;
     case OD2_CMD_DESK_MEMORY_SAVE:
         if (command->int_value < 1 || command->int_value > 4 ||
             !drv_jcb35n_desk_save_memory((uint8_t)command->int_value)) {
-            return ESP_ERR_INVALID_ARG;
+            return OD2_ERR_INVALID_ARG;
         }
-        return ESP_OK;
+        return OD2_OK;
     case OD2_CMD_DESK_SPEED_LIMIT:
         if (s_state != DESK_APP_IDLE) {
-            return ESP_ERR_INVALID_STATE;
+            return OD2_ERR_INVALID_STATE;
         }
         return command->int_value >= 0 && command->int_value <= 255 &&
                        drv_jcb35n_desk_set_spd_limit((uint8_t)command->int_value)
-                   ? ESP_OK
-                   : ESP_ERR_INVALID_ARG;
+                   ? OD2_OK
+                   : OD2_ERR_INVALID_ARG;
     case OD2_CMD_DESK_RUN_SPEED:
         return command->int_value >= 0 && command->int_value <= 255 &&
                        drv_jcb35n_desk_set_run_spd((uint8_t)command->int_value)
-                   ? ESP_OK
-                   : ESP_ERR_INVALID_ARG;
+                   ? OD2_OK
+                   : OD2_ERR_INVALID_ARG;
     case OD2_CMD_DESK_OBSTACLE_RETRACT:
         if (!drv_jcb35n_desk_obstacle_retract()) {
-            return ESP_FAIL;
+            return OD2_FAIL;
         }
         /* 退出手动续发状态，避免 200 ms 方向续发打断控制器自动回退。 */
         s_state             = DESK_APP_IDLE;
@@ -350,9 +349,9 @@ esp_err_t od2_desk_service_handle(const od2_command_t *command)
         snapshot_store(&next);
         begin_fast_feedback_window(now_ms);
         APP_LOGI(TAG, "Desk obstacle retract command accepted");
-        return ESP_OK;
+        return OD2_OK;
     default:
-        return ESP_ERR_NOT_SUPPORTED;
+        return OD2_ERR_NOT_SUPPORTED;
     }
 }
 

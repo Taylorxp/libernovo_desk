@@ -39,7 +39,8 @@ HOST = r"""
 #include "od2_persist_jobs.h"
 #include "od2_app_stored.h"
 #include "od2_exchange.h"
-#include "freertos/FreeRTOS.h"
+#include "od2_status.h"
+#define pdMS_TO_TICKS(t) (t)
 #include "types.inc"
 #define APP_LOGI(...) ((void)0)
 #define APP_LOGW(...) ((void)0)
@@ -136,24 +137,16 @@ cc=shutil.which("gcc") or shutil.which("clang")
 if cc is None:
     raise SystemExit("Host C11 compiler required")
 with tempfile.TemporaryDirectory(prefix="od2-control-prefs-") as td:
-    t=Path(td); (t/"freertos").mkdir()
+    t=Path(td)
     (t/"esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n"
                                "#define ESP_ERR_INVALID_STATE 1\n#define ESP_ERR_INVALID_ARG 2\n",encoding="utf-8")
-    (t/"freertos/FreeRTOS.h").write_text("#pragma once\n#include <stdint.h>\ntypedef uint32_t TickType_t;\n"
-        "typedef int portMUX_TYPE;\n#define portMUX_INITIALIZER_UNLOCKED 0\n#define portENTER_CRITICAL(p) ((void)p)\n"
-        "#define portEXIT_CRITICAL(p) ((void)p)\n#define pdMS_TO_TICKS(x) (x)\n#define pdTICKS_TO_MS(x) (x)\n",encoding="utf-8")
-    (t/"freertos/task.h").write_text("static inline TickType_t xTaskGetTickCount(void){return 8;}\n",encoding="utf-8")
-    (t/"freertos/semphr.h").write_text("typedef unsigned StaticSemaphore_t;typedef unsigned *SemaphoreHandle_t;\n"
-        "static inline unsigned*xSemaphoreCreateBinaryStatic(unsigned*p){*p=0;return p;}\n"
-        "static inline int xSemaphoreGive(unsigned*p){*p=1;return 1;}\n"
-        "static inline int xSemaphoreTake(unsigned*p,TickType_t t){(void)t;unsigned r=*p;*p=0;return r;}",encoding="utf-8")
     (t/"types.inc").write_text("\n".join(types),encoding="utf-8")
     (t/"control.inc").write_text("\n".join(parts),encoding="utf-8")
     (t/"test.c").write_text(HOST,encoding="utf-8")
-    incs=[locate(n).parent for n in ("od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h")]
+    incs=[locate(n).parent for n in ("od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
     exe=t/"control.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(t)]+
-        [a for p in incs for a in ("-I",str(p))]+[str(locate("od2_exchange.c")),str(t/"test.c"),"-lm","-o",str(exe)],
+        [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(t/"test.c"),"-lm","-o",str(exe)],
         check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: actual Control continuations, five early ACKs vs two durable effects, failure replay, stop/old/new motion order.")

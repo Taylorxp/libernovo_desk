@@ -5,5 +5,5 @@ idf_component_register(
         "od2_keyboard.c"
         "od2_pressure_guard.c"
     INCLUDE_DIRS "include"
-    REQUIRES contracts esp_common
-    PRIV_REQUIRES bsp esp_timer freertos jcb35n logging preferences)
+    REQUIRES contracts
+    PRIV_REQUIRES bsp jcb35n logging osal preferences)
