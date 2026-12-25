@@ -17,6 +17,7 @@ set(OD2_COMPONENT_PATHS
     components/middleware/ipc
     components/middleware/logging
     components/middleware/osal
+    components/middleware/platform
     components/middleware/storage
     components/services/network
     components/third_party/cjson
