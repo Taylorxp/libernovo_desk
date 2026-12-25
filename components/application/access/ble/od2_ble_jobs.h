@@ -5,15 +5,15 @@
 #ifndef OD2_BLE_JOBS_H
 #define OD2_BLE_JOBS_H
 #include "desk_ble_message.h"
-#include "esp_err.h"
+#include "od2_status.h"
 #include <stdbool.h>
 #include <stdint.h>
 
 typedef struct {
-    uint32_t  result, session;
-    esp_err_t error;
-    bool      restart;
-    char      request_id[65];
+    uint32_t     result, session;
+    od2_status_t error;
+    bool         restart;
+    char         request_id[65];
 } od2_ble_ota_reply_t;
 
 /** @brief 为 OTA 绑定慢池槽并开启提交；绑定失败返回 false。 */

@@ -3,13 +3,13 @@
   "review_scope": "按当前自有文件的归一化指纹和逐项职责复核；相同口径 A 基线存在 75 个候选，实际数量由 dev static 输出。",
   "files": {
     "components/application/access/ble/od2_ble_mesh.c": {
-      "sha256": "f30c5de63930d7b2013410745a4ab8099f8abe85f2de157ec5959e52a9e171c7",
+      "sha256": "7356990ab98128583b545214a05a8411ed2b891453fefccbcbc43df449359cfc",
       "findings": {
         "state": "应用独占 TID 去重和重发窗口；退网和直连时序保留原临界区。SDK 模型与配网结构均已迁入网络端口。"
       }
     },
     "components/application/access/ble/od2_ble_protocol.c": {
-      "sha256": "aeee71d7fa900e64b183a7416f28e38352097d0869c9a74887b85e8999656f3e",
+      "sha256": "bd7a967b5a78d4f8aadcbd2aa0068d3346e451af72581f98b4c11b0fba294c4e",
       "findings": {
         "function:tick_unpair": "仅为当前代次提交解绑或请求 Host 检查排空，超时报取消；不在快速执行域进入 SDK 锁。",
         "function:send_state": "以各域兼容投影构造候选树，仅最后分片成功才替换基线并允许镜像确认；失败释放候选。",
@@ -186,7 +186,7 @@
       }
     },
     "components/services/network/od2_ble_host.c": {
-      "sha256": "7b76da93cfeb5de065c9d6bde63532936ee5285692c0a12ab5af9eb9a407dfb7",
+      "sha256": "335a43c9bc67307572a5a156726a0a0a5f8fbf40244b831afacff4f508af4f72",
       "findings": {
         "function:gap_event": "NimBLE 平台回调按事件类型更新链路/订阅、MTU/重连和退网门控；平台执行上下文不是业务单写者。",
         "function:od2_ble_host_start": "SDK 生命周期统一串行，静态事件初始化后才开放 Direct；回滚等 SDK 停机确认才释放，失败保留并禁止复用。",

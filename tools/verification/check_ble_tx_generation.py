@@ -38,6 +38,8 @@ HOST = r'''
 #include "desk_ble_frame.h"
 #include "desk_ble_message.h"
 #include "esp_log.h"
+#include "esp_err.h"
+#include "app_log.h"
 enum { BLE_HS_ENOMEM=111, BLE_HS_CONN_HANDLE_NONE=65535 };
 #define portENTER_CRITICAL(p) do {assert(!*(p)); *(p)=1;} while(0)
 #define portEXIT_CRITICAL(p) do {assert(*(p)); *(p)=0;} while(0)
@@ -140,7 +142,7 @@ static struct {void (*sync_cb)(void),(*reset_cb)(void),(*store_status_cb)(void);
 static void host_sync(void){}
 static void host_reset(void){}
 static void ble_store_util_status_rr(void){}
-static int esp_read_mac(uint8_t *b,int type){assert(type==ESP_MAC_BT);memset(b,7,6);return ESP_OK;}
+static bool platform_bt_address(uint8_t *b){memset(b,7,6);return true;}
 static void set_unpair_phase(od2_ble_unpair_phase_t phase){assert(phase==OD2_BLE_UNPAIR_IDLE);}
 static void advance_session(uint16_t h){assert(!online && h==BLE_HS_CONN_HANDLE_NONE);s_connection=h;++generation;}
 static int *xSemaphoreCreateBinaryStatic(int *s){return s;}
@@ -329,9 +331,10 @@ int main(void){
 
 with tempfile.TemporaryDirectory(prefix="od2-async-tx-") as tmp:
     d = Path(tmp)
-    (d/"esp_err.h").write_text(
-        "#pragma once\ntypedef int esp_err_t;\nenum {ESP_OK,ESP_ERR_INVALID_STATE,ESP_ERR_INVALID_ARG,"
-        "ESP_ERR_INVALID_SIZE,ESP_ERR_NO_MEM,ESP_ERR_TIMEOUT,ESP_FAIL};\n", encoding="utf-8")
+    (d/"esp_err.h").write_text("#pragma once\n#include \"od2_status.h\"\ntypedef od2_status_t esp_err_t;\n" +
+                                "".join(f"#define ESP_{k} OD2_{k}\n" for k in
+                                        ("OK","FAIL","ERR_INVALID_STATE","ERR_INVALID_ARG","ERR_INVALID_SIZE","ERR_NO_MEM","ERR_TIMEOUT")),encoding="utf-8")
+    (d/"app_log.h").write_text("#pragma once\n#define APP_LOGI(...) ((void)0)\n#define APP_LOGD(...) ((void)0)\n#define APP_LOGE(...) ((void)0)\n#define APP_LOGW(...) ((void)0)\n",encoding="utf-8")
     (d/"esp_timer.h").write_text("#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n", encoding="utf-8")
     (d/"esp_log.h").write_text(
         "#pragma once\n#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGD(...) ((void)0)\n#define ESP_LOGE(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n", encoding="utf-8")
@@ -349,7 +352,7 @@ with tempfile.TemporaryDirectory(prefix="od2-async-tx-") as tmp:
     if not cc: raise SystemExit("Install a C11 host compiler")
     exe=d/"test.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-const-variable",
-                    "-Wno-misleading-indentation","-Wno-unused-variable","-I",str(d),"-I",str(tx.parent),"-I",str(locate("desk_ble_frame.h").parent),
+                    "-Wno-misleading-indentation","-Wno-unused-variable","-I",str(d),"-I",str(locate("od2_status.h").parent),"-I",str(tx.parent),"-I",str(locate("desk_ble_frame.h").parent),
                     "-I",str(locate("od2_ble_host.h").parent),str(tx),str(frame),str(msg),str(d/"probe.c"),
                     "-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)

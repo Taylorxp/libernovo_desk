@@ -9,7 +9,7 @@ import tempfile
 
 
 def actual(source, function):
-    pattern = r"^(?:static\s+)?(?:void|esp_err_t)\s+" + function + r"\s*\([^;{}]*\)\s*\{.*?^}"
+    pattern = r"^(?:static\s+)?(?:void|od2_status_t)\s+" + function + r"\s*\([^;{}]*\)\s*\{.*?^}"
     found = re.search(pattern, source, re.M | re.S)
     if not found:
         raise RuntimeError(f"Cannot locate {function} in production source")
@@ -22,8 +22,8 @@ PRE = r'''
 #include <stdint.h>
 #include <string.h>
 #include <stddef.h>
-typedef int esp_err_t, od2_tx_result_t, od2_ble_unpair_phase_t;
-enum { ESP_OK, ESP_ERR_INVALID_ARG, ESP_ERR_INVALID_STATE, ESP_ERR_NO_MEM,
+typedef int od2_status_t, od2_tx_result_t, od2_ble_unpair_phase_t;
+enum { OD2_OK, OD2_ERR_INVALID_ARG, OD2_ERR_INVALID_STATE, OD2_ERR_NO_MEM,
        OD2_BLE_UNPAIR_IDLE, OD2_BLE_UNPAIR_DRAINING, OD2_BLE_UNPAIR_OTHER };
 enum {pdPASS=1, BLE_FRAME_LIMIT=509};
 typedef struct {uint32_t session; size_t length; uint8_t bytes[BLE_FRAME_LIMIT];} direct_frame_item_t;
@@ -35,16 +35,16 @@ static struct {bool armed;} s_restart;
 static unsigned checks,rx_reads,rx_events,ota_reads,notice_reads,state_reads,force_full,mtu,logs,step,post,unpair,restart;
 static bool tx, create_rx_tx, create_ota_tx, create_notice_tx, create_state_tx, create_unpair_tx, close_on_entry;
 static void *s_rx_queue=q;
-#define portENTER_CRITICAL(p) do {assert((p)==&s_meta_lock && !lock);lock=1;if(close_on_entry){s_started=false;close_on_entry=false;}}while(0)
-#define portEXIT_CRITICAL(p) do {assert((p)==&s_meta_lock && lock);lock=0;}while(0)
+#define osal_critical_enter(p) do {assert((p)==&s_meta_lock && !lock);lock=1;if(close_on_entry){s_started=false;close_on_entry=false;}}while(0)
+#define osal_critical_exit(p) do {assert((p)==&s_meta_lock && lock);lock=0;}while(0)
 static uint32_t od2_ble_session_generation(void){assert(!lock);return generation;}
 static od2_ble_unpair_phase_t od2_ble_unpair_phase(void *p){assert(!p && !lock);return (int)phase_value;}
-static int xQueueSend(void *target,const direct_frame_item_t *f,unsigned wait){
+static int osal_queue_send(void *target,const direct_frame_item_t *f,unsigned wait){
     assert(!lock && s_submit_active==1 && target==q && !wait);
-    if(count>=2)return 0; q[count++]=*f;return pdPASS;
+    if(count>=2)return 0; q[count++]=*f;return 1;
 }
-static int xQueueReceive(void *target,direct_frame_item_t *f,unsigned wait){
-    assert(!lock && target==q && !wait);++rx_reads;if(!count)return 0;*f=q[0];if(--count)q[0]=q[1];return pdPASS;
+static int osal_queue_receive(void *target,direct_frame_item_t *f,unsigned wait){
+    assert(!lock && target==q && !wait);++rx_reads;if(!count)return 0;*f=q[0];if(--count)q[0]=q[1];return 1;
 }
 static void tick_restart(uint32_t n){assert(n==current);++restart;}
 static void od2_ble_mtu_poll(uint32_t n){assert(n==current);++mtu;}
@@ -58,7 +58,7 @@ static void take_ota_reply(void){++ota_reads;tx|=create_ota_tx;}
 static void process_frame(const direct_frame_item_t *f){assert(f->length>0);++rx_events;tx|=create_rx_tx;}
 static od2_tx_result_t od2_ble_tx_step(uint32_t n){assert(n==current);++step;return 19;}
 static void finish_tx(od2_tx_result_t r,uint32_t n){assert(r==19 && n==current);++post;}
-static int64_t esp_timer_get_time(void){return (int64_t)current*1000;}
+static int64_t osal_now_us(void){return (int64_t)current*1000;}
 static unsigned fast_kicks;
 static void od2_work_pool_fast_kick(void){++fast_kicks;}
 '''
@@ -69,16 +69,16 @@ static void clear(void){
     tx=create_rx_tx=create_ota_tx=create_notice_tx=create_state_tx=create_unpair_tx=false;
     s_restart.armed=s_followup_state=s_followup_full=s_state_send_pending=s_rx_leased=false;s_phase=0;
 }
-static void put(uint8_t b){assert(od2_ble_protocol_submit_frame(&b,1)==ESP_OK);}
+static void put(uint8_t b){assert(od2_ble_protocol_submit_frame(&b,1)==OD2_OK);}
 int main(void){
     const uint8_t b=1;phase_value=OD2_BLE_UNPAIR_IDLE;
-    run();assert(!restart && !step);assert(od2_ble_protocol_submit_frame(&b,1)!=ESP_OK);
-    s_started=true;close_on_entry=true;assert(od2_ble_protocol_submit_frame(&b,1)==ESP_ERR_INVALID_STATE && !s_submit_active);
-    s_started=true;phase_value=OD2_BLE_UNPAIR_OTHER;assert(od2_ble_protocol_submit_frame(&b,1)==ESP_ERR_INVALID_STATE);
+    run();assert(!restart && !step);assert(od2_ble_protocol_submit_frame(&b,1)!=OD2_OK);
+    s_started=true;close_on_entry=true;assert(od2_ble_protocol_submit_frame(&b,1)==OD2_ERR_INVALID_STATE && !s_submit_active);
+    s_started=true;phase_value=OD2_BLE_UNPAIR_OTHER;assert(od2_ble_protocol_submit_frame(&b,1)==OD2_ERR_INVALID_STATE);
     phase_value=OD2_BLE_UNPAIR_DRAINING;
-    assert(od2_ble_protocol_submit_frame(NULL,1)!=ESP_OK && od2_ble_protocol_submit_frame(&b,0)!=ESP_OK);
-    assert(od2_ble_protocol_submit_frame(&b,BLE_FRAME_LIMIT+1)!=ESP_OK);
-    put(3);generation=8;put(4);assert(od2_ble_protocol_submit_frame(&b,1)==ESP_ERR_NO_MEM);
+    assert(od2_ble_protocol_submit_frame(NULL,1)!=OD2_OK && od2_ble_protocol_submit_frame(&b,0)!=OD2_OK);
+    assert(od2_ble_protocol_submit_frame(&b,BLE_FRAME_LIMIT+1)!=OD2_OK);
+    put(3);generation=8;put(4);assert(od2_ble_protocol_submit_frame(&b,1)==OD2_ERR_NO_MEM);
     assert(!s_submit_active && count==2 && q[0].bytes[0]==3 && q[0].session==7 && q[1].session==8);
     phase_value=OD2_BLE_UNPAIR_IDLE;
     /* Continuous work in all three lanes: RR after each accepted transmission. */
