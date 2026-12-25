@@ -3,9 +3,8 @@
  * @brief 将原阻塞循环改为单写者的有界分片步骤，不跨调用保留借用的消息字段。
  */
 #include "od2_ble_tx.h"
+#include "app_log.h"
 #include "desk_ble_frame.h"
-#include "esp_log.h"
-#include "esp_timer.h"
 #include "od2_ble_host.h"
 
 enum {
@@ -37,16 +36,16 @@ void od2_ble_tx_reset(void)
 }
 
 /** @brief 先编码为独立字节串再占用游标，避免保存调用方栈或 cJSON 指针。 */
-esp_err_t od2_ble_tx_begin(const desk_ble_message_t *message, uint32_t generation, uint32_t now_ms)
+od2_status_t od2_ble_tx_begin(const desk_ble_message_t *message, uint32_t generation, uint32_t now_ms)
 {
     if (!message || tx_.busy || generation != od2_ble_session_generation())
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     desk_ble_message_output_t output = { .data = tx_.message, .capacity = sizeof(tx_.message) };
     if (!desk_ble_message_encode(message, &output) || !output.size)
-        return ESP_ERR_INVALID_SIZE;
+        return OD2_ERR_INVALID_SIZE;
     const size_t capacity = desk_ble_frame_fragment_limit(od2_ble_negotiated_mtu());
     if (!capacity)
-        return ESP_ERR_INVALID_SIZE;
+        return OD2_ERR_INVALID_SIZE;
     tx_.generation     = generation;
     tx_.capacity       = capacity;
     tx_.size           = output.size;
@@ -58,11 +57,11 @@ esp_err_t od2_ble_tx_begin(const desk_ble_message_t *message, uint32_t generatio
     tx_.retry_deadline = now_ms + TX_RETRY_WINDOW_MS;
     tx_.paced          = message->kind == DESK_BLE_MESSAGE_STATE && !message->is_delta;
     tx_.busy           = true;
-    return ESP_OK;
+    return OD2_OK;
 }
 
 /** @brief 构造游标当前一片；Host 只领取独立副本，不借用此暂存。 */
-static esp_err_t submit_fragment(void)
+static od2_status_t submit_fragment(void)
 {
     const size_t            offset    = tx_.index * tx_.capacity;
     const size_t            remaining = tx_.size - offset;
@@ -76,7 +75,7 @@ static esp_err_t submit_fragment(void)
     desk_ble_frame_output_t encoded   = { .bytes = tx_.frame, .capacity = sizeof(tx_.frame) };
     return desk_ble_frame_encode(&frame, &encoded)
                ? od2_ble_host_submit_notify(encoded.bytes, encoded.size, tx_.generation)
-               : ESP_FAIL;
+               : OD2_FAIL;
 }
 
 /** @brief 每次最多尝试一片。提交成功仍是 WAIT；只能消费 Host 的真实 SDK 回执走到 DONE。 */
@@ -84,8 +83,8 @@ od2_tx_result_t od2_ble_tx_step(uint32_t now_ms)
 {
     if (!tx_.busy)
         return OD2_TX_WAIT;
-    esp_err_t err;
-    uint32_t  completed = now_ms;
+    od2_status_t err;
+    uint32_t     completed = now_ms;
     if (tx_.submitted) {
         if (!od2_ble_host_take_notify(&err, &completed))
             return OD2_TX_WAIT;
@@ -98,18 +97,18 @@ od2_tx_result_t od2_ble_tx_step(uint32_t now_ms)
         if ((int32_t)(now_ms - tx_.due) < 0)
             return OD2_TX_WAIT;
         err = submit_fragment();
-        if (err == ESP_OK) {
+        if (err == OD2_OK) {
             tx_.submitted = true;
             return OD2_TX_WAIT;
         }
     }
-    if (err == ESP_ERR_NO_MEM && (int32_t)(completed - tx_.retry_deadline) < 0) {
+    if (err == OD2_ERR_NO_MEM && (int32_t)(completed - tx_.retry_deadline) < 0) {
         tx_.due = completed + TX_RETRY_MS;
         return OD2_TX_WAIT;
     }
-    if (err != ESP_OK || tx_.generation != od2_ble_session_generation()) {
-        if (err != ESP_ERR_INVALID_STATE)
-            ESP_LOGD("od2_ble_tx", "TX ended before completion err=%d", err);
+    if (err != OD2_OK || tx_.generation != od2_ble_session_generation()) {
+        if (err != OD2_ERR_INVALID_STATE)
+            APP_LOGD("od2_ble_tx", "TX ended before completion err=%d", err);
         od2_ble_tx_reset();
         return OD2_TX_FAILED;
     }

@@ -18,9 +18,16 @@ def locate(name):
 
 HEADERS={
 "esp_err.h": """#pragma once
-typedef int esp_err_t;
-enum {ESP_OK,ESP_ERR_INVALID_STATE,ESP_ERR_INVALID_ARG,ESP_ERR_INVALID_SIZE,ESP_ERR_NO_MEM,
-      ESP_ERR_TIMEOUT,ESP_ERR_NOT_SUPPORTED,ESP_FAIL};
+#include "od2_status.h"
+typedef od2_status_t esp_err_t;
+#define ESP_OK OD2_OK
+#define ESP_FAIL OD2_FAIL
+#define ESP_ERR_INVALID_STATE OD2_ERR_INVALID_STATE
+#define ESP_ERR_INVALID_ARG OD2_ERR_INVALID_ARG
+#define ESP_ERR_INVALID_SIZE OD2_ERR_INVALID_SIZE
+#define ESP_ERR_NO_MEM OD2_ERR_NO_MEM
+#define ESP_ERR_TIMEOUT OD2_ERR_TIMEOUT
+#define ESP_ERR_NOT_SUPPORTED OD2_ERR_NOT_SUPPORTED
 const char *esp_err_to_name(esp_err_t);
 """,
 "esp_log.h": """#pragma once

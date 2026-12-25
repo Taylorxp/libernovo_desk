@@ -9,8 +9,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "esp_err.h"
-#include "nvs.h"
+#include "od2_status.h"
+#include "storage_backend.h"
 
 #define OD2_BLE_MESH_ADDRESS_NAMESPACE "od2_ble"
 #define OD2_BLE_MESH_ADDRESS_KEY       "mesh_addr"
@@ -35,53 +35,54 @@ static bool prv_is_static_random(const uint8_t *address)
 }
 
 /* 从独立 NVS 命名空间读取地址，并拒绝长度或类型不符合要求的记录。 */
-esp_err_t od2_ble_mesh_address_load(uint8_t *address)
+od2_status_t od2_ble_mesh_address_load(uint8_t *address)
 {
     if (address == NULL) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
 
-    nvs_handle_t handle;
-    esp_err_t    error = nvs_open(OD2_BLE_MESH_ADDRESS_NAMESPACE, NVS_READONLY, &handle);
-    if (error != ESP_OK) {
+    storage_backend_session_t session = { 0 };
+    od2_status_t error = storage_backend_open(&session, OD2_BLE_MESH_ADDRESS_NAMESPACE, STORAGE_BACKEND_READ_ONLY);
+    if (error != OD2_OK) {
         return error;
     }
 
     uint8_t stored[OD2_BLE_MESH_ADDRESS_LENGTH] = { 0 };
     size_t  length                              = sizeof(stored);
-    error                                       = nvs_get_blob(handle, OD2_BLE_MESH_ADDRESS_KEY, stored, &length);
-    nvs_close(handle);
-    if (error != ESP_OK) {
+    error = storage_backend_get_blob_into(STORAGE_BACKEND_RECORD(&session, OD2_BLE_MESH_ADDRESS_KEY), stored, &length);
+    storage_backend_close(&session);
+    if (error != OD2_OK) {
         return error;
     }
     if (length != sizeof(stored)) {
-        return ESP_ERR_INVALID_SIZE;
+        return OD2_ERR_INVALID_SIZE;
     }
     if (!prv_is_static_random(stored)) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
 
     memcpy(address, stored, sizeof(stored));
-    return ESP_OK;
+    return OD2_OK;
 }
 
 /* 仅写入合法的随机静态地址，提交成功后才释放 NVS 句柄。 */
-esp_err_t od2_ble_mesh_address_save(const uint8_t *address)
+od2_status_t od2_ble_mesh_address_save(const uint8_t *address)
 {
     if (address == NULL || !prv_is_static_random(address)) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
 
-    nvs_handle_t handle;
-    esp_err_t    error = nvs_open(OD2_BLE_MESH_ADDRESS_NAMESPACE, NVS_READWRITE, &handle);
-    if (error != ESP_OK) {
+    storage_backend_session_t session = { 0 };
+    od2_status_t error = storage_backend_open(&session, OD2_BLE_MESH_ADDRESS_NAMESPACE, STORAGE_BACKEND_READ_WRITE);
+    if (error != OD2_OK) {
         return error;
     }
 
-    error = nvs_set_blob(handle, OD2_BLE_MESH_ADDRESS_KEY, address, OD2_BLE_MESH_ADDRESS_LENGTH);
-    if (error == ESP_OK) {
-        error = nvs_commit(handle);
+    error = storage_backend_set_blob(
+        STORAGE_BACKEND_RECORD(&session, OD2_BLE_MESH_ADDRESS_KEY), address, OD2_BLE_MESH_ADDRESS_LENGTH);
+    if (error == OD2_OK) {
+        error = storage_backend_commit(&session);
     }
-    nvs_close(handle);
+    storage_backend_close(&session);
     return error;
 }
