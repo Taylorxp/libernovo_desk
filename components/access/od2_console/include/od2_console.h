@@ -25,6 +25,12 @@ typedef bool (*od2_console_protocol_control_fn)(bool enabled);
 /** 注入协议开关回调，使 `proto on|off` 与 help/version 一样作为内置命令。 */
 void od2_console_set_protocol_control(od2_console_protocol_control_fn control);
 
+/** @brief 单次推进可选协议，返回距离下次调度的最大等待毫秒数；UINT32_MAX 表示无期限。 */
+typedef uint32_t (*od2_console_protocol_service_fn)(void);
+
+/** @brief 组合阶段注册通常为 10 ms 的协议服务；仅诊断任务调用，不从定时器/ISR 写 USB。 */
+void od2_console_set_protocol_service(od2_console_protocol_service_fn service);
+
 /** 调试命令名称、帮助文本和处理回调。 */
 typedef struct od2_console_command {
     const char                    *name;
@@ -37,6 +43,7 @@ esp_err_t od2_console_register_command(const od2_console_command_t *command);
 
 /** 启动 USB Serial/JTAG 调试终端。 */
 esp_err_t od2_console_start(void);
-void      od2_console_stop(void);
+/** @brief 串行生命周期调用：从诊断线程之外请求退出并等待当前 USB/命令调用完成，再回收驱动。 */
+void od2_console_stop(void);
 
 #endif /* !OD2_CONSOLE_H */

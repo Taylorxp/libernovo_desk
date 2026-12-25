@@ -7,6 +7,7 @@
  */
 #include "od2_serial_protocol.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -15,7 +16,6 @@
 #include "app_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "od2_console.h"
 #include "od2_contracts.h"
 #include "od2_desk_service.h"
@@ -27,10 +27,8 @@
 #include "od2_tof_service.h"
 
 enum {
-    PROTOCOL_TASK_STACK_BYTES = 4096U,
-    PROTOCOL_TASK_PRIORITY    = 3U,
-    PROTOCOL_PERIOD_MS        = 10U, /**< 状态帧周期与压力膜 10 ms 采样对齐。 */
-    FRAME_MAX_BYTES           = 65U,
+    PROTOCOL_PERIOD_MS = 10U, /**< 状态帧周期与压力膜 10 ms 采样对齐。 */
+    FRAME_MAX_BYTES    = 65U,
     /* 43 字节基础状态 + 15 字节压力膜遥测（43..57）+ 1 字节桌面故障码（58），总长 59。 */
     STATE_PAYLOAD_BYTES         = 59U,
     FRAME_HEADER_BYTES          = 2U,
@@ -58,15 +56,14 @@ enum {
 #define COMMAND_ID_PRESSURE_CALIBRATE_A 0x14U
 #define COMMAND_ID_PRESSURE_CALIBRATE_B 0x15U
 
-static const char           *TAG = "od2_protocol";
-static StaticTask_t          s_task_control;
-static StackType_t           s_task_stack[PROTOCOL_TASK_STACK_BYTES / sizeof(StackType_t)];
-static volatile TaskHandle_t s_task;
-static volatile bool         s_running;
-static uint32_t              s_sequence;
-static portMUX_TYPE          s_sequence_lock = portMUX_INITIALIZER_UNLOCKED;
-static int64_t               s_last_write_error_log_us;
-/* 记录是否已打印过母线电流字段上线日志，避免 50 Hz 周期重复打印。 */
+static const char *TAG = "od2_protocol";
+/* 奇数代启用、偶数代停用；跨任务开关只更新代次，解析器、定时器与序号均由 USB 任务持有。 */
+static atomic_uint s_session;
+static unsigned    s_observed_session;
+static int64_t     s_due_us;
+static uint32_t    s_sequence;
+static int64_t     s_last_write_error_log_us;
+/* 记录是否已打印过母线电流字段上线日志，避免每帧重复打印。 */
 static bool s_bus_current_logged;
 /* 记录上次上报给上位机的桌面故障码，用于变化时打印一次日志。 */
 static uint8_t s_last_reported_desk_error_code;
@@ -198,10 +195,8 @@ static void publish_state(void)
                   (slot.too_close ? 0x08U : 0U) | (slot.error_code != 0U ? 0x10U : 0U));
     const int32_t tof_mm = slot.distance_valid ? (int32_t)slot.distance_mm : -1;
 
-    portENTER_CRITICAL(&s_sequence_lock);
     const uint32_t sequence = ++s_sequence;
-    portEXIT_CRITICAL(&s_sequence_lock);
-    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    const uint32_t now_ms   = (uint32_t)(esp_timer_get_time() / 1000);
     /* 当前契约速度是浮点 rpm，按协议 0.1 rpm 换算并四舍五入。 */
     const float speed_tenths = keyboard.velocity_rpm * 10.0F;
 
@@ -510,79 +505,78 @@ static bool feed_byte(uint8_t byte)
     }
 }
 
-/* console 字节钩子：二进制帧字节不进入文本行。 */
+/**
+ * @brief 在唯一 USB 线程领取开关代次，换代后丢弃半帧并重新允许首帧立即发送。
+ * @return 当前是否启用。已经开始的收发不能因外部关闭而撤回。
+ */
+static bool protocol_enabled(void)
+{
+    const unsigned session = atomic_load(&s_session);
+    if (session != s_observed_session) {
+        s_receive_state      = RECEIVE_HEAD_0;
+        s_at_line_start      = true;
+        s_due_us             = 0;
+        s_bus_current_logged = false;
+        s_observed_session   = session;
+    }
+    return (session & 1U) != 0U;
+}
+
+/** @brief 原始字节在诊断线程内先交给 D2；未启用时原样交还文本终端。 */
 static bool protocol_byte_handler(uint8_t byte)
 {
-    return feed_byte(byte);
+    return protocol_enabled() && feed_byte(byte);
 }
 
-/* 供 console 内置 proto 命令调用：开启或关闭协议任务。 */
+/** @brief 每轮最多发布一帧，写完再等一个周期；到期积压不补发。返回可等待的毫秒数。 */
+static uint32_t protocol_service(void)
+{
+    if (!protocol_enabled()) {
+        return UINT32_MAX;
+    }
+    const int64_t remaining_us = s_due_us - esp_timer_get_time();
+    if (remaining_us > 0) {
+        return (uint32_t)((remaining_us + 999) / 1000);
+    }
+    publish_state();
+    s_due_us = esp_timer_get_time() + (int64_t)PROTOCOL_PERIOD_MS * 1000;
+    return PROTOCOL_PERIOD_MS;
+}
+
+/** @brief 只变更诊断运行意图，无需动态创建/销毁任务；重复同向请求不打断半帧。 */
 static bool protocol_control(bool enabled)
 {
-    if (enabled) {
-        return od2_serial_protocol_start() == ESP_OK;
+    unsigned session = atomic_load(&s_session);
+    while (((session & 1U) != 0U) != enabled) {
+        if (atomic_compare_exchange_weak(&s_session, &session, session + 1U)) {
+            if (enabled) {
+                APP_LOGI(
+                    TAG, "Binary protocol started: period_ms=%u payload=%u", (unsigned int)PROTOCOL_PERIOD_MS,
+                    (unsigned int)STATE_PAYLOAD_BYTES);
+            } else {
+                APP_LOGI(TAG, "Binary protocol stopping");
+            }
+            break;
+        }
     }
-    od2_serial_protocol_stop();
     return true;
-}
-
-/* 协议主任务：固定 10 ms 输出一帧状态，停止后自删。 */
-static void protocol_task(void *context)
-{
-    (void)context;
-    while (s_running) {
-        publish_state();
-        vTaskDelay(pdMS_TO_TICKS(PROTOCOL_PERIOD_MS));
-    }
-    s_task = NULL;
-    vTaskDelete(NULL);
 }
 
 esp_err_t od2_serial_protocol_register(void)
 {
-    /* 默认关闭；把开关回调注入 console 内置 proto 命令。 */
-    s_receive_state = RECEIVE_HEAD_0;
-    s_at_line_start = true;
     od2_console_set_protocol_control(protocol_control);
+    od2_console_set_byte_handler(protocol_byte_handler);
+    od2_console_set_protocol_service(protocol_service);
     return ESP_OK;
 }
 
 esp_err_t od2_serial_protocol_start(void)
 {
-    if (s_running) {
-        return ESP_OK;
-    }
-    if (s_task != NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    s_receive_state = RECEIVE_HEAD_0;
-    s_at_line_start = true;
-    /* 每次重新开启协议时重置母线字段上线日志标志，便于重新确认数据源。 */
-    s_bus_current_logged = false;
-    od2_console_set_byte_handler(protocol_byte_handler);
-    s_running = true;
-    s_task    = xTaskCreateStatic(
-        protocol_task, "od2_protocol", PROTOCOL_TASK_STACK_BYTES / sizeof(StackType_t), NULL, PROTOCOL_TASK_PRIORITY,
-        s_task_stack, &s_task_control);
-    if (s_task == NULL) {
-        s_running = false;
-        od2_console_set_byte_handler(NULL);
-        APP_LOGE(TAG, "Protocol task creation failed");
-        return ESP_ERR_NO_MEM;
-    }
-    APP_LOGI(
-        TAG, "Binary protocol started: period_ms=%u payload=%u", (unsigned int)PROTOCOL_PERIOD_MS,
-        (unsigned int)STATE_PAYLOAD_BYTES);
+    (void)protocol_control(true);
     return ESP_OK;
 }
 
 void od2_serial_protocol_stop(void)
 {
-    if (!s_running) {
-        return;
-    }
-    /* 先停接收，再让任务在下一个周期自行退出并删除。 */
-    s_running = false;
-    od2_console_set_byte_handler(NULL);
-    APP_LOGI(TAG, "Binary protocol stopping");
+    (void)protocol_control(false);
 }

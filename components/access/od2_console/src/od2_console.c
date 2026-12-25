@@ -5,6 +5,7 @@
 #include "od2_console.h"
 
 #include <ctype.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,10 +16,12 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "od2_serial_port.h"
 
 enum {
+    CONSOLE_IDLE_WAIT_MS     = 100U,
     CONSOLE_LINE_BYTES       = 128U,
     CONSOLE_MAX_COMMANDS     = 20U,
     CONSOLE_TASK_STACK_BYTES = 4096U,
@@ -30,10 +33,13 @@ static const od2_console_command_t    *s_commands[CONSOLE_MAX_COMMANDS];
 static size_t                          s_command_count;
 static od2_console_byte_handler_fn     s_byte_handler;
 static od2_console_protocol_control_fn s_protocol_control;
+static od2_console_protocol_service_fn s_protocol_service;
+static StaticSemaphore_t               s_exit_store;
+static SemaphoreHandle_t               s_exit;
 static StaticTask_t                    s_task_control;
 static StackType_t                     s_task_stack[CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t                    s_task;
-static bool                            s_started;
+static atomic_bool                     s_started;
 
 /* 输出提示符并立即刷新，便于串口工具稳定显示。 */
 static void print_prompt(void)
@@ -163,8 +169,13 @@ static void console_task(void *context)
     print_help();
     print_prompt();
     while (s_started) {
-        const int received = od2_serial_port_read_bytes(&value, 1U, pdMS_TO_TICKS(100U));
-        if (received <= 0) {
+        /* 每次只等到下一个服务期限。输入持续到达时也会回到这里检查，避免状态帧被饿死。 */
+        uint32_t wait_ms = s_protocol_service != NULL ? s_protocol_service() : UINT32_MAX;
+        if (wait_ms > CONSOLE_IDLE_WAIT_MS) {
+            wait_ms = CONSOLE_IDLE_WAIT_MS;
+        }
+        const int received = od2_serial_port_read_bytes(&value, 1U, pdMS_TO_TICKS(wait_ms));
+        if (!s_started || received <= 0) {
             continue;
         }
         /* 二进制协议优先消费字节；返回 true 时不回显、不进入文本行。 */
@@ -202,6 +213,11 @@ static void console_task(void *context)
             }
         }
     }
+    /* 退出请求不是强杀：完成当前写/解析，关闭 D2，再交还 USB 资源。 */
+    if (s_protocol_control != NULL) {
+        (void)s_protocol_control(false);
+    }
+    (void)xSemaphoreGive(s_exit);
     vTaskSuspend(NULL);
 }
 
@@ -215,6 +231,11 @@ void od2_console_set_byte_handler(od2_console_byte_handler_fn handler)
 void od2_console_set_protocol_control(od2_console_protocol_control_fn control)
 {
     s_protocol_control = control;
+}
+
+void od2_console_set_protocol_service(od2_console_protocol_service_fn service)
+{
+    s_protocol_service = service;
 }
 
 esp_err_t od2_console_register_command(const od2_console_command_t *command)
@@ -243,6 +264,13 @@ esp_err_t od2_console_start(void)
     if (od2_serial_port_start() != ESP_OK) {
         return ESP_FAIL;
     }
+    if (s_exit == NULL) {
+        s_exit = xSemaphoreCreateBinaryStatic(&s_exit_store);
+    }
+    if (s_exit == NULL) {
+        od2_serial_port_stop();
+        return ESP_ERR_NO_MEM;
+    }
     s_started = true;
     s_task    = xTaskCreateStatic(
         console_task, "usb_console", CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t), NULL, CONSOLE_TASK_PRIORITY,
@@ -260,7 +288,13 @@ void od2_console_stop(void)
     if (!s_started) {
         return;
     }
+    configASSERT(xTaskGetCurrentTaskHandle() != s_task);
     s_started = false;
+    (void)xSemaphoreTake(s_exit, portMAX_DELAY);
+    /* 双核上退出信号可能先于自挂起被观察到。等待挂起，避免重启复用尚在另一核运行的静态栈。 */
+    while (eTaskGetState(s_task) != eSuspended) {
+        vTaskDelay(1);
+    }
     vTaskDelete(s_task);
     s_task = NULL;
     od2_serial_port_stop();

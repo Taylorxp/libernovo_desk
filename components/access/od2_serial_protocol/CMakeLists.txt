@@ -1,4 +1,4 @@
-# USB 二进制调试协议：复用 console 的字节通道，输出 50 Hz 状态帧并处理命令。
+# USB 二进制调试协议：复用 console 的字节通道，按名义 10 ms 周期输出状态帧并处理命令。
 idf_component_register(
     SRCS "src/od2_serial_protocol.c"
     INCLUDE_DIRS "include"

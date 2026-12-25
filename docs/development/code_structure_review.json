@@ -19,9 +19,9 @@
       }
     },
     "components/access/od2_console/src/od2_console.c": {
-      "sha256": "d6faf3458e0f46561ed6cbb86c35febfb66eb3df0f1d1775f2a72a38c8cf9f40",
+      "sha256": "2a8cc3702742b073f3b324e2ea0bb26139e8e22a09a86a41186c9007b2c933fc",
       "findings": {
-        "state": "命令注册表、USB 字节接入、协议开关不同于业务状态；只在控制台管理注册和执行。任务生存期及停止顺序需单独验证。"
+        "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。"
       }
     },
     "components/access/od2_diagnostics/od2_control_console.c": {
@@ -40,11 +40,11 @@
       }
     },
     "components/access/od2_serial_protocol/src/od2_serial_protocol.c": {
-      "sha256": "5d0eeaceadb284181807e79e7513f93f0a0f842f357333d845e4115429e0be25",
+      "sha256": "02fa3dc468bda6f51a375f467db5c20f19a119398e7af78b4655b386385f0d80",
       "findings": {
         "function:publish_state": "串口兼容协议把多个域快照按既定字段顺序编码成一帧；保留协议入口，不借格式迁移更改数据单位或帧长度。",
         "function:handle_command_frame": "串口输入按历史 opcode 做长度/参数校验，路由至受理或错误回执；不能改命令号及 ACK 时机。",
-        "state": "RX 半帧、CRC 和序列计数与串口协议上下文同寿命；共享序号有锁，静态存储不属于控制业务。"
+        "state": "只有启停代次跨上下文原子切换。USB 独占半帧、序号和下次上报期限；换代清半帧，静默或连续输入都检查周期，超期不补帧。"
       }
     },
     "components/bsp/od2_platform/src/od2_platform.c": {
