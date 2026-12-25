@@ -8,10 +8,11 @@
 #include <string.h>
 #include <strings.h>
 
-#include "esp_log.h"
-#include "esp_timer.h"
+#include "ble_hs_priv.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -24,12 +25,11 @@
 #include "host/ble_sm.h"
 #include "host/ble_store.h"
 #include "host/util/util.h"
-#include "nvs.h"
 #include "nimble/ble.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
+#include "nvs.h"
 #include "os/os_mbuf.h"
-#include "ble_hs_priv.h"
 #include "sdkconfig.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -40,14 +40,14 @@
 void ble_store_config_init(void);
 #if CONFIG_APP_ENABLE_BLE_MESH && CONFIG_BLE_MESH_USE_BLE_50
 void bt_mesh_gatts_svcs_add(void);
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH && CONFIG_BLE_MESH_USE_BLE_50 */
 
 enum {
-    BLE_ADV_INSTANCE = 2U,
+    BLE_ADV_INSTANCE         = 2U,
     BLE_HOST_SYNC_TIMEOUT_MS = 5000U,
-    BLE_FRAME_LIMIT = 509U,
-    BLE_IDENTITY_LIMIT = 512U,
-    BLE_MTU_RETRY_MS = 500U,
+    BLE_FRAME_LIMIT          = 509U,
+    BLE_IDENTITY_LIMIT       = 512U,
+    BLE_MTU_RETRY_MS         = 500U,
     /* 直连广播请求功率，实际生效值由控制器能力决定，单位 dBm。 */
     BLE_DIRECT_ADV_TX_POWER_DBM = 12,
 #if CONFIG_APP_ENABLE_BLE_MESH
@@ -57,38 +57,35 @@ enum {
 #else
     BLE_DIRECT_ADV_INTERVAL_MIN = 0U,
     BLE_DIRECT_ADV_INTERVAL_MAX = 0U,
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH */
 };
 
-_Static_assert(BLE_ADV_INSTANCE < CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES,
-               "OD2 direct advertising instance exceeds NimBLE capacity");
-_Static_assert(BLE_ADV_INSTANCE != CONFIG_BLE_MESH_ADV_INST_ID &&
-                   BLE_ADV_INSTANCE != CONFIG_BLE_MESH_PROXY_ADV_INST_ID,
-               "OD2 direct advertising instance conflicts with BLE Mesh");
+_Static_assert(
+    BLE_ADV_INSTANCE < CONFIG_BT_NIMBLE_MAX_EXT_ADV_INSTANCES,
+    "OD2 direct advertising instance exceeds NimBLE capacity");
+_Static_assert(
+    BLE_ADV_INSTANCE != CONFIG_BLE_MESH_ADV_INST_ID && BLE_ADV_INSTANCE != CONFIG_BLE_MESH_PROXY_ADV_INST_ID,
+    "OD2 direct advertising instance conflicts with BLE Mesh");
 
 static const char *TAG = "od2_ble";
 /* 由组合根安装，整个固件生命周期内有效；SDK Host 不依赖业务状态实现。 */
 static const od2_ble_host_hooks_t *hooks_;
-static const ble_uuid128_t s_service_uuid =
-    BLE_UUID128_INIT(0x7c, 0x11, 0x4a, 0xea, 0x77, 0x00, 0x92, 0xa2,
-                     0x0e, 0x48, 0x90, 0xd7, 0xd2, 0x66, 0x9e, 0x92);
+static const ble_uuid128_t         s_service_uuid =
+    BLE_UUID128_INIT(0x7c, 0x11, 0x4a, 0xea, 0x77, 0x00, 0x92, 0xa2, 0x0e, 0x48, 0x90, 0xd7, 0xd2, 0x66, 0x9e, 0x92);
 static const ble_uuid128_t s_identity_uuid =
-    BLE_UUID128_INIT(0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
-                     0x6b, 0x73, 0x65, 0x64, 0x6f, 0x76, 0x6f, 0x6e);
+    BLE_UUID128_INIT(0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x6b, 0x73, 0x65, 0x64, 0x6f, 0x76, 0x6f, 0x6e);
 static const ble_uuid128_t s_request_uuid =
-    BLE_UUID128_INIT(0x7c, 0x67, 0x14, 0x3e, 0xfc, 0xaf, 0x0f, 0x9a,
-                     0x0c, 0x4c, 0x98, 0x14, 0xd4, 0x3e, 0x75, 0xbe);
+    BLE_UUID128_INIT(0x7c, 0x67, 0x14, 0x3e, 0xfc, 0xaf, 0x0f, 0x9a, 0x0c, 0x4c, 0x98, 0x14, 0xd4, 0x3e, 0x75, 0xbe);
 static const ble_uuid128_t s_response_uuid =
-    BLE_UUID128_INIT(0xbf, 0xdd, 0xa5, 0x84, 0xc0, 0xda, 0x8e, 0xb4,
-                     0xae, 0x4c, 0x07, 0x04, 0x99, 0xe6, 0xa6, 0xb0);
-static StaticSemaphore_t s_sync_storage;
-static SemaphoreHandle_t s_sync_signal;
-static uint16_t s_identity_handle;
-static uint16_t s_request_handle;
-static uint16_t s_response_handle;
+    BLE_UUID128_INIT(0xbf, 0xdd, 0xa5, 0x84, 0xc0, 0xda, 0x8e, 0xb4, 0xae, 0x4c, 0x07, 0x04, 0x99, 0xe6, 0xa6, 0xb0);
+static StaticSemaphore_t     s_sync_storage;
+static SemaphoreHandle_t     s_sync_signal;
+static uint16_t              s_identity_handle;
+static uint16_t              s_request_handle;
+static uint16_t              s_response_handle;
 static atomic_uint_least16_t s_connection = BLE_HS_CONN_HANDLE_NONE;
-static atomic_bool s_response_subscribed;
-static portMUX_TYPE session_lock_ = portMUX_INITIALIZER_UNLOCKED;
+static atomic_bool           s_response_subscribed;
+static portMUX_TYPE          session_lock_ = portMUX_INITIALIZER_UNLOCKED;
 static atomic_uint_least32_t session_generation_;
 /** GAP 所有者在连接边界推进代次；协议任务用它识别排队期间的旧连接。 */
 uint32_t od2_ble_session_generation(void)
@@ -99,29 +96,29 @@ uint32_t od2_ble_session_generation(void)
 static void advance_session(uint16_t handle)
 {
     portENTER_CRITICAL(&session_lock_);
-    s_connection = handle;
+    s_connection          = handle;
     s_response_subscribed = false;
-    const uint32_t next = atomic_fetch_add(&session_generation_, 1U) + 1U;
+    const uint32_t next   = atomic_fetch_add(&session_generation_, 1U) + 1U;
     portEXIT_CRITICAL(&session_lock_);
     hooks_->session_changed(next);
 }
-static bool s_notify_exhaustion_logged;
+static bool     s_notify_exhaustion_logged;
 static uint16_t s_mtu;
-static bool s_advertising_configured;
-static bool s_mtu_exchange_requested;
+static bool     s_advertising_configured;
+static bool     s_mtu_exchange_requested;
 /* MTU 延迟重试由现有维护事件推进，不新增任务或队列。 */
 static uint32_t s_mtu_retry_due_ms;
-static bool s_mtu_retry_pending;
-static bool s_started;
-static char s_device_name[16];
-static uint8_t s_identity_buffer[BLE_IDENTITY_LIMIT];
-static uint8_t s_request_buffer[BLE_FRAME_LIMIT];
+static bool     s_mtu_retry_pending;
+static bool     s_started;
+static char     s_device_name[16];
+static uint8_t  s_identity_buffer[BLE_IDENTITY_LIMIT];
+static uint8_t  s_request_buffer[BLE_FRAME_LIMIT];
 /* Host 事件串行执行断线和存储删除，临界区仅保护跨任务阶段。 */
-static struct ble_npl_event s_unpair_event;
-static portMUX_TYPE s_unpair_lock = portMUX_INITIALIZER_UNLOCKED;
+static struct ble_npl_event   s_unpair_event;
+static portMUX_TYPE           s_unpair_lock = portMUX_INITIALIZER_UNLOCKED;
 static od2_ble_unpair_phase_t s_unpair_phase;
-static uint32_t s_unpair_generation;
-static bool s_unpair_success_pending;
+static uint32_t               s_unpair_generation;
+static bool                   s_unpair_success_pending;
 
 /* 查询阶段时不持有 Host 锁，避免协议任务与 GAP 回调交叉阻塞。 */
 od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *generation)
@@ -161,15 +158,16 @@ static uint16_t prv_sync_negotiated_mtu(uint16_t connection)
     const uint16_t negotiated_mtu = s_mtu;
     portEXIT_CRITICAL(&s_unpair_lock);
     if (host_mtu > cached_mtu) {
-        ESP_LOGI(TAG, "BLE MTU synchronized conn=%u mtu=%u cached=%u", (unsigned)connection,
-                 (unsigned)negotiated_mtu, (unsigned)cached_mtu);
+        ESP_LOGI(
+            TAG, "BLE MTU synchronized conn=%u mtu=%u cached=%u", (unsigned)connection, (unsigned)negotiated_mtu,
+            (unsigned)cached_mtu);
     }
     return negotiated_mtu;
 }
 
 /* 读取身份特征，协议编码失败时返回 ATT 错误。 */
-static int identity_access(uint16_t connection, uint16_t attribute,
-                           struct ble_gatt_access_ctxt *context, void *argument)
+static int
+identity_access(uint16_t connection, uint16_t attribute, struct ble_gatt_access_ctxt *context, void *argument)
 {
     (void)attribute;
     (void)argument;
@@ -177,8 +175,7 @@ static int identity_access(uint16_t connection, uint16_t attribute,
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
     }
     size_t length = 0U;
-    if (hooks_->identity(s_identity_buffer, sizeof(s_identity_buffer), &length) != ESP_OK ||
-        context->offset > length ||
+    if (hooks_->identity(s_identity_buffer, sizeof(s_identity_buffer), &length) != ESP_OK || context->offset > length ||
         os_mbuf_append(context->om, s_identity_buffer + context->offset, length - context->offset) != 0) {
         return BLE_ATT_ERR_UNLIKELY;
     }
@@ -190,8 +187,7 @@ static int request_access(uint16_t connection, uint16_t attribute, struct ble_ga
 {
     (void)attribute;
     (void)argument;
-    if (connection != s_connection || !s_response_subscribed ||
-        context->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
+    if (connection != s_connection || !s_response_subscribed || context->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     }
     const uint16_t mtu = prv_sync_negotiated_mtu(connection);
@@ -203,36 +199,35 @@ static int request_access(uint16_t connection, uint16_t attribute, struct ble_ga
         os_mbuf_copydata(context->om, 0, length, s_request_buffer) != 0) {
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
-    return hooks_->receive(s_request_buffer, length) == ESP_OK ? 0
-                                                                            : BLE_ATT_ERR_INSUFFICIENT_RES;
+    return hooks_->receive(s_request_buffer, length) == ESP_OK ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
 static const struct ble_gatt_svc_def s_services[] = {
     {
-        .type = BLE_GATT_SVC_TYPE_PRIMARY,
-        .uuid = &s_service_uuid.u,
-        .characteristics = (struct ble_gatt_chr_def[]){
-            {
-                .uuid = &s_identity_uuid.u,
-                .access_cb = identity_access,
-                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
-                .val_handle = &s_identity_handle,
-            },
-            {
-                .uuid = &s_request_uuid.u,
-                .access_cb = request_access,
-                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
-                .val_handle = &s_request_handle,
-            },
-            {
-                .uuid = &s_response_uuid.u,
-                .access_cb = request_access,
-                .flags = BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC,
-                .val_handle = &s_response_handle,
-            },
-            { 0 },
-        },
-    },
+     .type = BLE_GATT_SVC_TYPE_PRIMARY,
+     .uuid = &s_service_uuid.u,
+     .characteristics =
+            (struct ble_gatt_chr_def[]){
+                {
+                    .uuid       = &s_identity_uuid.u,
+                    .access_cb  = identity_access,
+                    .flags      = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
+                    .val_handle = &s_identity_handle,
+                },
+                {
+                    .uuid       = &s_request_uuid.u,
+                    .access_cb  = request_access,
+                    .flags      = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
+                    .val_handle = &s_request_handle,
+                },
+                {
+                    .uuid       = &s_response_uuid.u,
+                    .access_cb  = request_access,
+                    .flags      = BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC,
+                    .val_handle = &s_response_handle,
+                },
+                { 0 },
+            }, },
     { 0 },
 };
 
@@ -241,13 +236,13 @@ static int set_advertising_data(bool scan_response)
 {
     struct ble_hs_adv_fields fields = { 0 };
     if (scan_response) {
-        fields.uuids128 = &s_service_uuid;
-        fields.num_uuids128 = 1U;
+        fields.uuids128             = &s_service_uuid;
+        fields.num_uuids128         = 1U;
         fields.uuids128_is_complete = 1U;
     } else {
-        fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-        fields.name = (const uint8_t *)s_device_name;
-        fields.name_len = (uint8_t)strlen(s_device_name);
+        fields.flags            = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+        fields.name             = (const uint8_t *)s_device_name;
+        fields.name_len         = (uint8_t)strlen(s_device_name);
         fields.name_is_complete = 1U;
     }
     struct os_mbuf *data = os_msys_get_pkthdr(0, 0);
@@ -270,31 +265,31 @@ static int gap_event(struct ble_gap_event *event, void *argument);
 /* 输出连接地址、断开原因和安全状态，便于定位重启后的自动回连差异。 */
 static void prv_log_connection_state(const char *stage, const struct ble_gap_conn_desc *connection, int detail)
 {
-    ESP_LOGI(TAG, "%s conn=%u peer_id=%02x%02x%02x%02x%02x%02x type=%u peer_ota=%02x%02x%02x%02x%02x%02x "
-                  "interval=%u latency=%u timeout=%u encrypted=%u authenticated=%u bonded=%u detail=%d",
-             stage, (unsigned)connection->conn_handle, connection->peer_id_addr.val[5],
-             connection->peer_id_addr.val[4], connection->peer_id_addr.val[3],
-             connection->peer_id_addr.val[2], connection->peer_id_addr.val[1],
-             connection->peer_id_addr.val[0], (unsigned)connection->peer_id_addr.type,
-             connection->peer_ota_addr.val[5], connection->peer_ota_addr.val[4],
-             connection->peer_ota_addr.val[3], connection->peer_ota_addr.val[2],
-             connection->peer_ota_addr.val[1], connection->peer_ota_addr.val[0],
-             (unsigned)connection->conn_itvl, (unsigned)connection->conn_latency,
-             (unsigned)connection->supervision_timeout,
-             (unsigned)connection->sec_state.encrypted, (unsigned)connection->sec_state.authenticated,
-             (unsigned)connection->sec_state.bonded, detail);
+    ESP_LOGI(
+        TAG,
+        "%s conn=%u peer_id=%02x%02x%02x%02x%02x%02x type=%u peer_ota=%02x%02x%02x%02x%02x%02x "
+        "interval=%u latency=%u timeout=%u encrypted=%u authenticated=%u bonded=%u detail=%d",
+        stage, (unsigned)connection->conn_handle, connection->peer_id_addr.val[5], connection->peer_id_addr.val[4],
+        connection->peer_id_addr.val[3], connection->peer_id_addr.val[2], connection->peer_id_addr.val[1],
+        connection->peer_id_addr.val[0], (unsigned)connection->peer_id_addr.type, connection->peer_ota_addr.val[5],
+        connection->peer_ota_addr.val[4], connection->peer_ota_addr.val[3], connection->peer_ota_addr.val[2],
+        connection->peer_ota_addr.val[1], connection->peer_ota_addr.val[0], (unsigned)connection->conn_itvl,
+        (unsigned)connection->conn_latency, (unsigned)connection->supervision_timeout,
+        (unsigned)connection->sec_state.encrypted, (unsigned)connection->sec_state.authenticated,
+        (unsigned)connection->sec_state.bonded, detail);
 }
 
 /* 建链后发起配对或加密恢复，复用适配器已保存的 bond。 */
 static void prv_start_security(uint16_t connection)
 {
     struct ble_gap_conn_desc description = { 0 };
-    int status = ble_gap_conn_find(connection, &description);
+    int                      status      = ble_gap_conn_find(connection, &description);
     if (status == 0 && !description.sec_state.encrypted) {
         status = ble_gap_security_initiate(connection);
     }
-    ESP_LOGI(TAG, "BLE security request conn=%u status=%d encrypted=%u", (unsigned)connection, status,
-             (unsigned)description.sec_state.encrypted);
+    ESP_LOGI(
+        TAG, "BLE security request conn=%u status=%d encrypted=%u", (unsigned)connection, status,
+        (unsigned)description.sec_state.encrypted);
 }
 
 /* MTU 结果同步 Host 实际值；EALREADY 表示请求已发送，不能再次发起。 */
@@ -304,20 +299,20 @@ static int prv_on_mtu_exchange(uint16_t connection, const struct ble_gatt_error 
     if (connection != s_connection) {
         return 0;
     }
-    const int status = error != NULL ? error->status : 0;
+    const int status         = error != NULL ? error->status : 0;
     s_mtu_exchange_requested = status == BLE_HS_EALREADY;
     if (status == 0 && mtu >= DESK_BLE_ATT_MTU_MIN_BYTES) {
         portENTER_CRITICAL(&s_unpair_lock);
-        s_mtu = mtu;
+        s_mtu               = mtu;
         s_mtu_retry_pending = false;
         portEXIT_CRITICAL(&s_unpair_lock);
     } else if (status != BLE_HS_EALREADY) {
         /* 交换失败只记录结果，交回订阅或后续维护路径重新尝试。 */
-        ESP_LOGW(TAG, "BLE MTU exchange failed without retry request conn=%u status=%d mtu=%u",
-                 (unsigned)connection, status, (unsigned)mtu);
+        ESP_LOGW(
+            TAG, "BLE MTU exchange failed without retry request conn=%u status=%d mtu=%u", (unsigned)connection, status,
+            (unsigned)mtu);
     }
-    ESP_LOGI(TAG, "BLE MTU exchange result conn=%u status=%d mtu=%u", (unsigned)connection, status,
-             (unsigned)mtu);
+    ESP_LOGI(TAG, "BLE MTU exchange result conn=%u status=%d mtu=%u", (unsigned)connection, status, (unsigned)mtu);
     return 0;
 }
 
@@ -329,13 +324,14 @@ static void prv_request_mtu_exchange(uint16_t connection)
         return;
     }
     struct ble_gap_conn_desc description = { 0 };
-    const int find_status = ble_gap_conn_find(connection, &description);
+    const int                find_status = ble_gap_conn_find(connection, &description);
     if (find_status != 0 || !description.sec_state.encrypted) {
-        ESP_LOGI(TAG, "BLE MTU exchange waiting encryption conn=%u status=%d encrypted=%u",
-                 (unsigned)connection, find_status, (unsigned)description.sec_state.encrypted);
+        ESP_LOGI(
+            TAG, "BLE MTU exchange waiting encryption conn=%u status=%d encrypted=%u", (unsigned)connection,
+            find_status, (unsigned)description.sec_state.encrypted);
         return;
     }
-    const int status = ble_gattc_exchange_mtu(connection, prv_on_mtu_exchange, NULL);
+    const int status         = ble_gattc_exchange_mtu(connection, prv_on_mtu_exchange, NULL);
     s_mtu_exchange_requested = status == 0 || status == BLE_HS_EALREADY;
     portENTER_CRITICAL(&s_unpair_lock);
     s_mtu_retry_pending = status != 0 && status != BLE_HS_EALREADY;
@@ -343,8 +339,9 @@ static void prv_request_mtu_exchange(uint16_t connection)
         s_mtu_retry_due_ms = (uint32_t)(esp_timer_get_time() / 1000) + BLE_MTU_RETRY_MS;
     }
     portEXIT_CRITICAL(&s_unpair_lock);
-    ESP_LOGI(TAG, "BLE MTU exchange requested conn=%u status=%d mtu=%u", (unsigned)connection,
-             status, (unsigned)prv_sync_negotiated_mtu(connection));
+    ESP_LOGI(
+        TAG, "BLE MTU exchange requested conn=%u status=%d mtu=%u", (unsigned)connection, status,
+        (unsigned)prv_sync_negotiated_mtu(connection));
 }
 
 /* 提高大状态帧的链路吞吐，避免按连接间隔逐小包积压。 */
@@ -353,33 +350,35 @@ static void prv_optimize_link(uint16_t connection)
     if (connection != s_connection) {
         return;
     }
-    const int data_len_status = ble_gap_set_data_len(connection, 251U, 0x0848U);
-    const uint8_t phys = BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK;
-    const int phy_status = ble_gap_set_prefered_le_phy(connection, phys, phys, 0U);
-    const struct ble_gap_upd_params params = {
-        .itvl_min = 12U,
-        .itvl_max = 24U,
-        .latency = 0U,
-        .supervision_timeout = 400U,
-        .min_ce_len = 6U,
-        .max_ce_len = 12U,
+    const int                       data_len_status = ble_gap_set_data_len(connection, 251U, 0x0848U);
+    const uint8_t                   phys            = BLE_GAP_LE_PHY_2M_MASK | BLE_GAP_LE_PHY_1M_MASK;
+    const int                       phy_status      = ble_gap_set_prefered_le_phy(connection, phys, phys, 0U);
+    const struct ble_gap_upd_params params          = {
+                 .itvl_min            = 12U,
+                 .itvl_max            = 24U,
+                 .latency             = 0U,
+                 .supervision_timeout = 400U,
+                 .min_ce_len          = 6U,
+                 .max_ce_len          = 12U,
     };
     const int interval_status = ble_gap_update_params(connection, &params);
-    ESP_LOGI(TAG, "BLE link optimization conn=%u data_len_status=%d phy_status=%d interval_status=%d",
-             (unsigned)connection, data_len_status, phy_status, interval_status);
+    ESP_LOGI(
+        TAG, "BLE link optimization conn=%u data_len_status=%d phy_status=%d interval_status=%d", (unsigned)connection,
+        data_len_status, phy_status, interval_status);
 }
 
 /* 加密失败时清理失配 bond 并断开，让适配器用下一次连接重新配对。 */
 static void prv_recover_security_failure(uint16_t connection)
 {
-    struct ble_gap_conn_desc description = { 0 };
-    int delete_status = ble_gap_conn_find(connection, &description);
+    struct ble_gap_conn_desc description   = { 0 };
+    int                      delete_status = ble_gap_conn_find(connection, &description);
     if (delete_status == 0) {
         delete_status = ble_store_util_delete_peer(&description.peer_id_addr);
     }
     const int terminate_status = ble_gap_terminate(connection, BLE_ERR_AUTH_FAIL);
-    ESP_LOGW(TAG, "BLE security recovery conn=%u delete_status=%d terminate_status=%d", (unsigned)connection,
-             delete_status, terminate_status);
+    ESP_LOGW(
+        TAG, "BLE security recovery conn=%u delete_status=%d terminate_status=%d", (unsigned)connection, delete_status,
+        terminate_status);
 }
 
 /* 配置单一可连接广播；Mesh 协议栈广播在同一 Host 内独立运行。 */
@@ -394,23 +393,24 @@ static int start_advertising(void)
     }
     int result = 0;
     if (!s_advertising_configured) {
-        int8_t selected_tx_power = 0;
-        const struct ble_gap_ext_adv_params params = {
-            .legacy_pdu = 1,
-            .connectable = 1,
-            .scannable = 1,
-            .own_addr_type = BLE_OWN_ADDR_PUBLIC,
-            .primary_phy = BLE_HCI_LE_PHY_1M,
-            .secondary_phy = BLE_HCI_LE_PHY_1M,
+        int8_t                              selected_tx_power = 0;
+        const struct ble_gap_ext_adv_params params            = {
+                       .legacy_pdu    = 1,
+                       .connectable   = 1,
+                       .scannable     = 1,
+                       .own_addr_type = BLE_OWN_ADDR_PUBLIC,
+                       .primary_phy   = BLE_HCI_LE_PHY_1M,
+                       .secondary_phy = BLE_HCI_LE_PHY_1M,
             /* 只提升直连广播发射功率，Mesh 仍使用控制器默认功率。 */
-            .tx_power = (int8_t)BLE_DIRECT_ADV_TX_POWER_DBM,
-            .itvl_min = BLE_DIRECT_ADV_INTERVAL_MIN,
-            .itvl_max = BLE_DIRECT_ADV_INTERVAL_MAX,
+                       .tx_power = (int8_t)BLE_DIRECT_ADV_TX_POWER_DBM,
+                       .itvl_min = BLE_DIRECT_ADV_INTERVAL_MIN,
+                       .itvl_max = BLE_DIRECT_ADV_INTERVAL_MAX,
         };
         result = ble_gap_ext_adv_configure(BLE_ADV_INSTANCE, &params, &selected_tx_power, gap_event, NULL);
         if (result == 0) {
-            ESP_LOGI(TAG, "BLE direct advertising power requested=%d selected=%d",
-                     BLE_DIRECT_ADV_TX_POWER_DBM, (int)selected_tx_power);
+            ESP_LOGI(
+                TAG, "BLE direct advertising power requested=%d selected=%d", BLE_DIRECT_ADV_TX_POWER_DBM,
+                (int)selected_tx_power);
             result = set_advertising_data(false);
         }
         if (result == 0) {
@@ -434,10 +434,10 @@ static int start_advertising(void)
 /* 逐条删除电脑记录，仅保留本机 IRK 和业务 NVS；Mesh 数据由退网流程独立清理。 */
 static int clear_computer_bonds(void)
 {
-    union ble_store_key key = { 0 };
+    union ble_store_key   key   = { 0 };
     union ble_store_value value = { 0 };
-    key.sec.peer_addr = *BLE_ADDR_ANY;
-    int status = ble_store_read(BLE_STORE_OBJ_TYPE_OUR_SEC, &key, &value);
+    key.sec.peer_addr           = *BLE_ADDR_ANY;
+    int status                  = ble_store_read(BLE_STORE_OBJ_TYPE_OUR_SEC, &key, &value);
     while (status == 0) {
         status = ble_store_util_delete_peer(&value.sec.peer_addr);
         if (status != 0) {
@@ -449,8 +449,8 @@ static int clear_computer_bonds(void)
         return status;
     }
     // 清除无对应本地安全记录的残留订阅、远端安全和地址缓存。
-    const int types[] = { BLE_STORE_OBJ_TYPE_PEER_SEC, BLE_STORE_OBJ_TYPE_CCCD,
-                          BLE_STORE_OBJ_TYPE_CSFC, BLE_STORE_OBJ_TYPE_PEER_ADDR };
+    const int types[] = { BLE_STORE_OBJ_TYPE_PEER_SEC, BLE_STORE_OBJ_TYPE_CCCD, BLE_STORE_OBJ_TYPE_CSFC,
+                          BLE_STORE_OBJ_TYPE_PEER_ADDR };
     for (size_t index = 0U; index < sizeof(types) / sizeof(types[0]); ++index) {
         status = ble_store_util_delete_all(types[index], &key);
         if (status != 0) {
@@ -470,10 +470,10 @@ static void unpair_host_event(struct ble_npl_event *event)
     if (!started) {
         return;
     }
-    ESP_LOGD(TAG, "Resources heap=%u min_heap=%u stack_hwm=%u buffers_free=%d buffers_total=%d",
-             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
-             (unsigned)uxTaskGetStackHighWaterMark(NULL), os_msys_num_free(), os_msys_count());
+    ESP_LOGD(
+        TAG, "Resources heap=%u min_heap=%u stack_hwm=%u buffers_free=%d buffers_total=%d",
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
+        (unsigned)uxTaskGetStackHighWaterMark(NULL), os_msys_num_free(), os_msys_count());
     const od2_ble_unpair_phase_t phase = od2_ble_unpair_phase(NULL);
     /* 只有空闲和准备阶段补发 MTU，排空及删除阶段不得再新增传输。 */
     if (phase == OD2_BLE_UNPAIR_IDLE || phase == OD2_BLE_UNPAIR_PREPARING) {
@@ -491,8 +491,7 @@ static void unpair_host_event(struct ble_npl_event *event)
         return;
     }
     if (phase == OD2_BLE_UNPAIR_PREPARING) {
-        const int status = ble_gap_ext_adv_active(BLE_ADV_INSTANCE) ?
-            ble_gap_ext_adv_stop(BLE_ADV_INSTANCE) : 0;
+        const int status = ble_gap_ext_adv_active(BLE_ADV_INSTANCE) ? ble_gap_ext_adv_stop(BLE_ADV_INSTANCE) : 0;
         ESP_LOGI(TAG, "BLE unpair prepared advertising_status=%d", status);
         if (status == 0) {
             set_unpair_phase(OD2_BLE_UNPAIR_READY);
@@ -551,7 +550,8 @@ void od2_ble_unpair_kick(uint32_t generation)
     portENTER_CRITICAL(&s_unpair_lock);
     pending = s_started && generation == s_unpair_generation && s_unpair_phase != OD2_BLE_UNPAIR_IDLE;
     portEXIT_CRITICAL(&s_unpair_lock);
-    if (pending) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
+    if (pending)
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
 }
 void od2_ble_unpair_notification_sent(uint32_t generation)
 {
@@ -566,13 +566,12 @@ void od2_ble_unpair_notification_sent(uint32_t generation)
 /* 在 Host 锁内核对 ATT、主机及控制器队列，确保断线前没有在途数据。 */
 bool od2_ble_unpair_tx_idle(void)
 {
-    bool is_idle = false;
+    bool           is_idle    = false;
     const uint16_t connection = s_connection;
     ble_hs_lock();
-    struct ble_hs_conn* host_connection = ble_hs_conn_find(connection);
+    struct ble_hs_conn *host_connection = ble_hs_conn_find(connection);
     if (host_connection != NULL) {
-        is_idle = host_connection->bhc_outstanding_pkts == 0U &&
-                  STAILQ_EMPTY(&host_connection->bhc_tx_q) &&
+        is_idle = host_connection->bhc_outstanding_pkts == 0U && STAILQ_EMPTY(&host_connection->bhc_tx_q) &&
                   STAILQ_EMPTY(&host_connection->att_tx_q) && !host_connection->client_att_busy &&
                   (host_connection->bhc_flags & BLE_HS_CONN_F_TX_FRAG) == 0U;
     }
@@ -589,8 +588,8 @@ void od2_ble_unpair_defer(uint32_t generation)
         pending = true;
     }
     portEXIT_CRITICAL(&s_unpair_lock);
-    ESP_LOGW(TAG, "BLE unpair deferred for MTU generation=%lu pending=%u", (unsigned long)generation,
-             (unsigned)pending);
+    ESP_LOGW(
+        TAG, "BLE unpair deferred for MTU generation=%lu pending=%u", (unsigned long)generation, (unsigned)pending);
 }
 
 /* 只有当前连接的全部发送队列清空后才允许断线删除本机密钥。 */
@@ -600,11 +599,10 @@ void od2_ble_unpair_tx_drained(uint32_t generation)
     portENTER_CRITICAL(&s_unpair_lock);
     if (generation == s_unpair_generation && s_unpair_phase == OD2_BLE_UNPAIR_DRAINING) {
         s_unpair_phase = OD2_BLE_UNPAIR_CLEARING;
-        pending = s_started;
+        pending        = s_started;
     }
     portEXIT_CRITICAL(&s_unpair_lock);
-    ESP_LOGI(TAG, "BLE unpair tx queue empty generation=%lu pending=%u", (unsigned long)generation,
-             (unsigned)pending);
+    ESP_LOGI(TAG, "BLE unpair tx queue empty generation=%lu pending=%u", (unsigned long)generation, (unsigned)pending);
     if (pending) {
         ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
     }
@@ -617,11 +615,11 @@ void od2_ble_unpair_advertising_resume(uint32_t generation)
     portENTER_CRITICAL(&s_unpair_lock);
     if (generation == s_unpair_generation && s_unpair_phase == OD2_BLE_UNPAIR_SETTLING) {
         s_unpair_phase = OD2_BLE_UNPAIR_IDLE;
-        resume = s_started;
+        resume         = s_started;
     }
     portEXIT_CRITICAL(&s_unpair_lock);
-    ESP_LOGI(TAG, "BLE advertising settle complete generation=%lu resume=%u",
-             (unsigned long)generation, (unsigned)resume);
+    ESP_LOGI(
+        TAG, "BLE advertising settle complete generation=%lu resume=%u", (unsigned long)generation, (unsigned)resume);
     if (resume) {
         ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_unpair_event);
     }
@@ -634,7 +632,7 @@ void od2_ble_unpair_cancel(uint32_t generation)
     portENTER_CRITICAL(&s_unpair_lock);
     if (generation == s_unpair_generation && s_unpair_phase != OD2_BLE_UNPAIR_IDLE) {
         s_unpair_phase = OD2_BLE_UNPAIR_IDLE;
-        restore = s_started;
+        restore        = s_started;
     }
     portEXIT_CRITICAL(&s_unpair_lock);
     ESP_LOGW(TAG, "BLE unpair cancelled generation=%lu restore=%u", (unsigned long)generation, (unsigned)restore);
@@ -648,7 +646,7 @@ uint32_t od2_ble_host_take_unpair_success(void)
 {
     bool pending = false;
     portENTER_CRITICAL(&s_unpair_lock);
-    pending = s_unpair_success_pending;
+    pending                  = s_unpair_success_pending;
     s_unpair_success_pending = false;
     portEXIT_CRITICAL(&s_unpair_lock);
     return pending ? 1U : 0U;
@@ -672,7 +670,7 @@ void od2_ble_mtu_poll(uint32_t now_ms)
     portENTER_CRITICAL(&s_unpair_lock);
     if (s_started && s_mtu_retry_pending && (int32_t)(now_ms - s_mtu_retry_due_ms) >= 0) {
         s_mtu_retry_pending = false;
-        post = true;
+        post                = true;
     }
     portEXIT_CRITICAL(&s_unpair_lock);
     if (post) {
@@ -684,14 +682,15 @@ void od2_ble_mtu_poll(uint32_t now_ms)
 static int handle_repeat_pairing(const struct ble_gap_repeat_pairing *pairing)
 {
     struct ble_gap_conn_desc connection;
-    const char *reason = "accepted";
-    int action = BLE_GAP_REPEAT_PAIRING_RETRY;
-    int status = 0;
+    const char              *reason = "accepted";
+    int                      action = BLE_GAP_REPEAT_PAIRING_RETRY;
+    int                      status = 0;
     if (pairing == NULL || !pairing->new_bonding) {
         action = BLE_GAP_REPEAT_PAIRING_IGNORE;
         reason = "new_bonding_disabled";
-    } else if (pairing->new_key_size < pairing->cur_key_size || (pairing->cur_sc && !pairing->new_sc) ||
-               (pairing->cur_authenticated && !pairing->new_authenticated)) {
+    } else if (
+        pairing->new_key_size < pairing->cur_key_size || (pairing->cur_sc && !pairing->new_sc) ||
+        (pairing->cur_authenticated && !pairing->new_authenticated)) {
         action = BLE_GAP_REPEAT_PAIRING_IGNORE;
         reason = "security_downgrade";
     } else {
@@ -704,8 +703,9 @@ static int handle_repeat_pairing(const struct ble_gap_repeat_pairing *pairing)
             reason = "bond_delete_failed";
         }
     }
-    ESP_LOGI(TAG, "BLE repeat pairing conn=%u action=%d status=%d reason=%s",
-             (unsigned)(pairing != NULL ? pairing->conn_handle : 0U), action, status, reason);
+    ESP_LOGI(
+        TAG, "BLE repeat pairing conn=%u action=%d status=%d reason=%s",
+        (unsigned)(pairing != NULL ? pairing->conn_handle : 0U), action, status, reason);
     return action;
 }
 
@@ -717,18 +717,19 @@ static int gap_event(struct ble_gap_event *event, void *argument)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             const uint16_t incoming_connection = event->connect.conn_handle;
-            const int advertising_stop_status = ble_gap_ext_adv_active(BLE_ADV_INSTANCE) ?
-                ble_gap_ext_adv_stop(BLE_ADV_INSTANCE) : 0;
+            const int      advertising_stop_status =
+                ble_gap_ext_adv_active(BLE_ADV_INSTANCE) ? ble_gap_ext_adv_stop(BLE_ADV_INSTANCE) : 0;
             /* 连接成功后立即关闭可连接广播，避免其它中心设备抢占连接。 */
             if (s_connection != BLE_HS_CONN_HANDLE_NONE) {
                 const int terminate_status = ble_gap_terminate(incoming_connection, BLE_ERR_REM_USER_CONN_TERM);
-                ESP_LOGW(TAG, "BLE concurrent connection rejected conn=%u active=%u adv_stop=%d terminate=%d",
-                         (unsigned)incoming_connection, (unsigned)s_connection, advertising_stop_status,
-                         terminate_status);
+                ESP_LOGW(
+                    TAG, "BLE concurrent connection rejected conn=%u active=%u adv_stop=%d terminate=%d",
+                    (unsigned)incoming_connection, (unsigned)s_connection, advertising_stop_status, terminate_status);
                 break;
             }
-            ESP_LOGI(TAG, "BLE direct advertising stopped conn=%u status=%d", (unsigned)incoming_connection,
-                     advertising_stop_status);
+            ESP_LOGI(
+                TAG, "BLE direct advertising stopped conn=%u status=%d", (unsigned)incoming_connection,
+                advertising_stop_status);
             advance_session(incoming_connection);
             s_notify_exhaustion_logged = false;
             // 停广播前已经在途的新连接不进入配对，等待本轮解绑完成。
@@ -737,8 +738,8 @@ static int gap_event(struct ble_gap_event *event, void *argument)
                 ESP_LOGI(TAG, "BLE unpair rejected incoming connection status=%d", status);
                 break;
             }
-            s_mtu = BLE_ATT_MTU_DFLT;
-            s_response_subscribed = false;
+            s_mtu                    = BLE_ATT_MTU_DFLT;
+            s_response_subscribed    = false;
             s_mtu_exchange_requested = false;
             portENTER_CRITICAL(&s_unpair_lock);
             s_mtu_retry_pending = false;
@@ -749,7 +750,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
             }
 #if CONFIG_APP_ENABLE_BLE_MESH
             hooks_->mesh_link(true);
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH */
             prv_start_security(s_connection);
             prv_request_mtu_exchange(s_connection);
         } else if (ble_hs_synced()) {
@@ -762,23 +763,23 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         prv_log_connection_state("BLE disconnected", &event->disconnect.conn, event->disconnect.reason);
         if (is_active_connection) {
             advance_session(BLE_HS_CONN_HANDLE_NONE);
-            s_mtu = BLE_ATT_MTU_DFLT;
-            s_response_subscribed = false;
+            s_mtu                    = BLE_ATT_MTU_DFLT;
+            s_response_subscribed    = false;
             s_mtu_exchange_requested = false;
             portENTER_CRITICAL(&s_unpair_lock);
             s_mtu_retry_pending = false;
             portEXIT_CRITICAL(&s_unpair_lock);
 #if CONFIG_APP_ENABLE_BLE_MESH
             hooks_->mesh_link(false);
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH */
         }
         const od2_ble_unpair_phase_t unpair_phase = od2_ble_unpair_phase(NULL);
         // 排空前主动断线或对端提前断链都会取消本轮，避免在途数据尚未完成时删除密钥。
-        if (is_active_connection &&
-            (unpair_phase == OD2_BLE_UNPAIR_PREPARING || unpair_phase == OD2_BLE_UNPAIR_READY ||
-             unpair_phase == OD2_BLE_UNPAIR_DRAINING)) {
-            ESP_LOGW(TAG, "BLE unpair connection lost before drain phase=%u reason=%d", (unsigned)unpair_phase,
-                     event->disconnect.reason);
+        if (is_active_connection && (unpair_phase == OD2_BLE_UNPAIR_PREPARING || unpair_phase == OD2_BLE_UNPAIR_READY ||
+                                     unpair_phase == OD2_BLE_UNPAIR_DRAINING)) {
+            ESP_LOGW(
+                TAG, "BLE unpair connection lost before drain phase=%u reason=%d", (unsigned)unpair_phase,
+                event->disconnect.reason);
             od2_ble_unpair_cancel(od2_ble_unpair_phase(NULL));
         }
         if (is_active_connection && ble_hs_synced() && unpair_phase != OD2_BLE_UNPAIR_CLEARING) {
@@ -801,8 +802,8 @@ static int gap_event(struct ble_gap_event *event, void *argument)
                 s_mtu = event->mtu.value;
             }
             s_mtu_exchange_requested = false;
-            s_mtu_retry_pending = false;
-            const uint16_t mtu = s_mtu;
+            s_mtu_retry_pending      = false;
+            const uint16_t mtu       = s_mtu;
             portEXIT_CRITICAL(&s_unpair_lock);
             ESP_LOGI(TAG, "BLE MTU updated conn=%u mtu=%u", (unsigned)s_connection, (unsigned)mtu);
         }
@@ -821,35 +822,36 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         break;
     case BLE_GAP_EVENT_DATA_LEN_CHG:
         if (event->data_len_chg.conn_handle == s_connection) {
-            ESP_LOGI(TAG, "BLE data length updated tx=%u/%u rx=%u/%u",
-                     (unsigned)event->data_len_chg.max_tx_octets,
-                     (unsigned)event->data_len_chg.max_tx_time,
-                     (unsigned)event->data_len_chg.max_rx_octets,
-                     (unsigned)event->data_len_chg.max_rx_time);
+            ESP_LOGI(
+                TAG, "BLE data length updated tx=%u/%u rx=%u/%u", (unsigned)event->data_len_chg.max_tx_octets,
+                (unsigned)event->data_len_chg.max_tx_time, (unsigned)event->data_len_chg.max_rx_octets,
+                (unsigned)event->data_len_chg.max_rx_time);
         }
         break;
     case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
         if (event->phy_updated.conn_handle == s_connection) {
-            ESP_LOGI(TAG, "BLE PHY updated status=%d tx=%u rx=%u", event->phy_updated.status,
-                     (unsigned)event->phy_updated.tx_phy, (unsigned)event->phy_updated.rx_phy);
+            ESP_LOGI(
+                TAG, "BLE PHY updated status=%d tx=%u rx=%u", event->phy_updated.status,
+                (unsigned)event->phy_updated.tx_phy, (unsigned)event->phy_updated.rx_phy);
         }
         break;
     case BLE_GAP_EVENT_CONN_UPDATE:
         if (event->conn_update.conn_handle == s_connection) {
             struct ble_gap_conn_desc description = { 0 };
-            const int find_status = ble_gap_conn_find(s_connection, &description);
-            ESP_LOGI(TAG, "BLE connection update status=%d find_status=%d interval=%u latency=%u timeout=%u",
-                     event->conn_update.status, find_status, (unsigned)description.conn_itvl,
-                     (unsigned)description.conn_latency, (unsigned)description.supervision_timeout);
+            const int                find_status = ble_gap_conn_find(s_connection, &description);
+            ESP_LOGI(
+                TAG, "BLE connection update status=%d find_status=%d interval=%u latency=%u timeout=%u",
+                event->conn_update.status, find_status, (unsigned)description.conn_itvl,
+                (unsigned)description.conn_latency, (unsigned)description.supervision_timeout);
         }
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
-        if (event->subscribe.conn_handle == s_connection &&
-            event->subscribe.attr_handle == s_response_handle) {
+        if (event->subscribe.conn_handle == s_connection && event->subscribe.attr_handle == s_response_handle) {
             s_response_subscribed = event->subscribe.cur_notify;
-            const uint16_t mtu = prv_sync_negotiated_mtu(s_connection);
-            ESP_LOGI(TAG, "BLE response subscription conn=%u enabled=%u mtu=%u",
-                     (unsigned)s_connection, (unsigned)s_response_subscribed, (unsigned)mtu);
+            const uint16_t mtu    = prv_sync_negotiated_mtu(s_connection);
+            ESP_LOGI(
+                TAG, "BLE response subscription conn=%u enabled=%u mtu=%u", (unsigned)s_connection,
+                (unsigned)s_response_subscribed, (unsigned)mtu);
             if (s_response_subscribed) {
                 hooks_->request_state();
                 prv_request_mtu_exchange(s_connection);
@@ -874,8 +876,8 @@ static void host_sync(void)
 static void host_reset(int reason)
 {
     advance_session(BLE_HS_CONN_HANDLE_NONE);
-    s_mtu = BLE_ATT_MTU_DFLT;
-    s_response_subscribed = false;
+    s_mtu                    = BLE_ATT_MTU_DFLT;
+    s_response_subscribed    = false;
     s_mtu_exchange_requested = false;
     portENTER_CRITICAL(&s_unpair_lock);
     s_mtu_retry_pending = false;
@@ -899,8 +901,8 @@ esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length, uint32_t generatio
         return ESP_ERR_INVALID_STATE;
     }
     const uint16_t mtu = prv_sync_negotiated_mtu(connection);
-    if (bytes == NULL || length == 0U || s_connection == BLE_HS_CONN_HANDLE_NONE ||
-        !s_response_subscribed || mtu < DESK_BLE_ATT_MTU_MIN_BYTES || length > (size_t)(mtu - 3U)) {
+    if (bytes == NULL || length == 0U || s_connection == BLE_HS_CONN_HANDLE_NONE || !s_response_subscribed ||
+        mtu < DESK_BLE_ATT_MTU_MIN_BYTES || length > (size_t)(mtu - 3U)) {
         return ESP_ERR_INVALID_STATE;
     }
     struct os_mbuf *packet = ble_hs_mbuf_from_flat(bytes, (uint16_t)length);
@@ -915,15 +917,17 @@ esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length, uint32_t generatio
     if (status == BLE_HS_ENOMEM) {
         if (!s_notify_exhaustion_logged) {
             s_notify_exhaustion_logged = true;
-            ESP_LOGW(TAG, "BLE notify buffers exhausted length=%u mtu=%u buffers_free=%d buffers_total=%d",
-                     (unsigned)length, (unsigned)mtu, os_msys_num_free(), os_msys_count());
+            ESP_LOGW(
+                TAG, "BLE notify buffers exhausted length=%u mtu=%u buffers_free=%d buffers_total=%d", (unsigned)length,
+                (unsigned)mtu, os_msys_num_free(), os_msys_count());
         }
         return ESP_ERR_NO_MEM;
     }
     s_notify_exhaustion_logged = false;
     if (status != 0) {
-        ESP_LOGW(TAG, "BLE notify failed status=%d length=%u mtu=%u buffers_free=%d buffers_total=%d", status,
-                 (unsigned)length, (unsigned)mtu, os_msys_num_free(), os_msys_count());
+        ESP_LOGW(
+            TAG, "BLE notify failed status=%d length=%u mtu=%u buffers_free=%d buffers_total=%d", status,
+            (unsigned)length, (unsigned)mtu, os_msys_num_free(), os_msys_count());
         return ESP_FAIL;
     }
     return ESP_OK;
@@ -941,14 +945,12 @@ bool od2_ble_can_notify(void)
         return false;
     }
     const uint16_t mtu = prv_sync_negotiated_mtu(s_connection);
-    return s_connection != BLE_HS_CONN_HANDLE_NONE && s_response_subscribed &&
-           mtu >= DESK_BLE_ATT_MTU_MIN_BYTES;
+    return s_connection != BLE_HS_CONN_HANDLE_NONE && s_response_subscribed && mtu >= DESK_BLE_ATT_MTU_MIN_BYTES;
 }
 
 bool od2_ble_can_queue_state(void)
 {
-    return od2_ble_can_notify() &&
-           os_msys_num_free() > (int)(CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT + 16U);
+    return od2_ble_can_notify() && os_msys_num_free() > (int)(CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT + 16U);
 }
 
 const char *od2_ble_device_name(void)
@@ -960,8 +962,8 @@ const char *od2_ble_device_name(void)
 /* 加载工厂 Mesh 地址并设为随机身份，再启动 Mesh；直连公共地址不受影响。 */
 static esp_err_t prv_start_mesh(void)
 {
-    uint8_t address[OD2_BLE_MESH_ADDRESS_LENGTH] = { 0 };
-    const esp_err_t load_error = od2_ble_mesh_address_load(address);
+    uint8_t         address[OD2_BLE_MESH_ADDRESS_LENGTH] = { 0 };
+    const esp_err_t load_error                           = od2_ble_mesh_address_load(address);
     if (load_error != ESP_OK) {
         ESP_LOGW(TAG, "BLE Mesh disabled: factory address unavailable error=%s", esp_err_to_name(load_error));
         return load_error;
@@ -972,18 +974,18 @@ static esp_err_t prv_start_mesh(void)
         ESP_LOGW(TAG, "BLE Mesh disabled: static random address set failed status=%d", address_status);
         return ESP_FAIL;
     }
-    ESP_LOGI(TAG, "BLE Mesh static random address=%02X:%02X:%02X:%02X:%02X:%02X", (unsigned)address[5],
-             (unsigned)address[4], (unsigned)address[3], (unsigned)address[2], (unsigned)address[1],
-             (unsigned)address[0]);
+    ESP_LOGI(
+        TAG, "BLE Mesh static random address=%02X:%02X:%02X:%02X:%02X:%02X", (unsigned)address[5], (unsigned)address[4],
+        (unsigned)address[3], (unsigned)address[2], (unsigned)address[1], (unsigned)address[0]);
     return hooks_->mesh_start();
 }
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH */
 
 esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks)
 {
     if (!hooks || !hooks->session_changed || !hooks->identity || !hooks->receive || !hooks->request_state ||
-        !hooks->direct_start || !hooks->direct_stop || !hooks->mesh_start || !hooks->mesh_stop ||
-        !hooks->mesh_status || !hooks->mesh_link) {
+        !hooks->direct_start || !hooks->direct_stop || !hooks->mesh_start || !hooks->mesh_stop || !hooks->mesh_status ||
+        !hooks->mesh_link) {
         return ESP_ERR_INVALID_ARG;
     }
     if (hooks_ && hooks_ != hooks) {
@@ -1002,13 +1004,12 @@ esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks)
     if (esp_read_mac(mac, ESP_MAC_BT) != ESP_OK) {
         return ESP_FAIL;
     }
-    const int name_length = snprintf(s_device_name, sizeof(s_device_name),
-                                     "OD_%02X%02X%02X%02X%02X%02X", (unsigned)mac[0],
-                                     (unsigned)mac[1], (unsigned)mac[2], (unsigned)mac[3],
-                                     (unsigned)mac[4], (unsigned)mac[5]);
+    const int name_length = snprintf(
+        s_device_name, sizeof(s_device_name), "OD_%02X%02X%02X%02X%02X%02X", (unsigned)mac[0], (unsigned)mac[1],
+        (unsigned)mac[2], (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
     if (name_length < 0 || (size_t)name_length >= sizeof(s_device_name)) {
-        ESP_LOGE(TAG, "Device name formatting failed length=%d capacity=%u", name_length,
-                 (unsigned)sizeof(s_device_name));
+        ESP_LOGE(
+            TAG, "Device name formatting failed length=%d capacity=%u", name_length, (unsigned)sizeof(s_device_name));
         return ESP_FAIL;
     }
     s_sync_signal = xSemaphoreCreateBinaryStatic(&s_sync_storage);
@@ -1021,18 +1022,18 @@ esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks)
 #else
     ble_svc_gap_init();
     ble_svc_gatt_init();
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH && CONFIG_BLE_MESH_USE_BLE_50 */
     if (ble_svc_gap_device_name_set(s_device_name) != 0) {
         nimble_port_deinit();
         return ESP_FAIL;
     }
     ble_att_set_preferred_mtu(512U);
-    ble_hs_cfg.sync_cb = host_sync;
-    ble_hs_cfg.reset_cb = host_reset;
-    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
-    ble_hs_cfg.sm_bonding = 1;
-    ble_hs_cfg.sm_sc = 1;
-    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sync_cb           = host_sync;
+    ble_hs_cfg.reset_cb          = host_reset;
+    ble_hs_cfg.store_status_cb   = ble_store_util_status_rr;
+    ble_hs_cfg.sm_bonding        = 1;
+    ble_hs_cfg.sm_sc             = 1;
+    ble_hs_cfg.sm_our_key_dist   = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     if (ble_gatts_count_cfg(s_services) != 0 || ble_gatts_add_svcs(s_services) != 0) {
         nimble_port_deinit();
@@ -1054,13 +1055,12 @@ esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks)
         return ESP_ERR_TIMEOUT;
     }
 #if CONFIG_APP_ENABLE_BLE_MESH
-    const uint16_t direct_preferred_mtu = ble_att_preferred_mtu();
-    const esp_err_t mesh_error = prv_start_mesh();
+    const uint16_t  direct_preferred_mtu = ble_att_preferred_mtu();
+    const esp_err_t mesh_error           = prv_start_mesh();
     hooks_->mesh_status(mesh_error);
     const int mtu_result = ble_att_set_preferred_mtu(direct_preferred_mtu);
     if (mtu_result != 0) {
-        ESP_LOGW(TAG, "BLE preferred MTU restore failed result=%d mtu=%u", mtu_result,
-                 (unsigned)direct_preferred_mtu);
+        ESP_LOGW(TAG, "BLE preferred MTU restore failed result=%d mtu=%u", mtu_result, (unsigned)direct_preferred_mtu);
     }
     is_mesh_ready = mesh_error == ESP_OK;
     if (!is_mesh_ready) {
@@ -1068,11 +1068,11 @@ esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks)
     }
 #else
     ESP_LOGI(TAG, "BLE Mesh disabled by build configuration");
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH */
     if (start_advertising() != 0) {
 #if CONFIG_APP_ENABLE_BLE_MESH
         hooks_->mesh_stop();
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH */
         hooks_->direct_stop();
         // 先等 Host 退出，再释放新增的 NPL 事件；失败回滚与正常停止保持对称。
         (void)nimble_port_stop();
@@ -1085,11 +1085,10 @@ esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks)
     s_started = true;
     portEXIT_CRITICAL(&s_unpair_lock);
 #if CONFIG_APP_ENABLE_BLE_MESH
-    ESP_LOGI(TAG, "BLE started name=%s mode=%s", s_device_name,
-             is_mesh_ready ? "direct+mesh" : "direct");
+    ESP_LOGI(TAG, "BLE started name=%s mode=%s", s_device_name, is_mesh_ready ? "direct+mesh" : "direct");
 #else
     ESP_LOGI(TAG, "BLE started name=%s direct", s_device_name);
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH */
     return ESP_OK;
 }
 
@@ -1104,12 +1103,12 @@ void od2_ble_host_stop(void)
     portEXIT_CRITICAL(&s_unpair_lock);
 #if CONFIG_APP_ENABLE_BLE_MESH
     hooks_->mesh_stop();
-#endif
+#endif /* CONFIG_APP_ENABLE_BLE_MESH */
     hooks_->direct_stop();
     (void)nimble_port_stop();
     advance_session(BLE_HS_CONN_HANDLE_NONE);
-    s_mtu = BLE_ATT_MTU_DFLT;
-    s_response_subscribed = false;
+    s_mtu                    = BLE_ATT_MTU_DFLT;
+    s_response_subscribed    = false;
     s_advertising_configured = false;
     s_mtu_exchange_requested = false;
     portENTER_CRITICAL(&s_unpair_lock);

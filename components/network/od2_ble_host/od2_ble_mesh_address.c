@@ -13,7 +13,7 @@
 #include "nvs.h"
 
 #define OD2_BLE_MESH_ADDRESS_NAMESPACE "od2_ble"
-#define OD2_BLE_MESH_ADDRESS_KEY "mesh_addr"
+#define OD2_BLE_MESH_ADDRESS_KEY       "mesh_addr"
 
 /* 校验地址满足 48 位随机静态类型，且 46 位随机部分不全为 0 或全为 1。 */
 static bool prv_is_static_random(const uint8_t *address)
@@ -22,7 +22,7 @@ static bool prv_is_static_random(const uint8_t *address)
         return false;
     }
 
-    uint8_t any_one = 0U;
+    uint8_t any_one  = 0U;
     uint8_t any_zero = 0U;
     for (size_t index = 0U; index < OD2_BLE_MESH_ADDRESS_LENGTH - 1U; ++index) {
         any_one |= address[index];
@@ -42,14 +42,14 @@ esp_err_t od2_ble_mesh_address_load(uint8_t *address)
     }
 
     nvs_handle_t handle;
-    esp_err_t error = nvs_open(OD2_BLE_MESH_ADDRESS_NAMESPACE, NVS_READONLY, &handle);
+    esp_err_t    error = nvs_open(OD2_BLE_MESH_ADDRESS_NAMESPACE, NVS_READONLY, &handle);
     if (error != ESP_OK) {
         return error;
     }
 
     uint8_t stored[OD2_BLE_MESH_ADDRESS_LENGTH] = { 0 };
-    size_t length = sizeof(stored);
-    error = nvs_get_blob(handle, OD2_BLE_MESH_ADDRESS_KEY, stored, &length);
+    size_t  length                              = sizeof(stored);
+    error                                       = nvs_get_blob(handle, OD2_BLE_MESH_ADDRESS_KEY, stored, &length);
     nvs_close(handle);
     if (error != ESP_OK) {
         return error;
@@ -73,7 +73,7 @@ esp_err_t od2_ble_mesh_address_save(const uint8_t *address)
     }
 
     nvs_handle_t handle;
-    esp_err_t error = nvs_open(OD2_BLE_MESH_ADDRESS_NAMESPACE, NVS_READWRITE, &handle);
+    esp_err_t    error = nvs_open(OD2_BLE_MESH_ADDRESS_NAMESPACE, NVS_READWRITE, &handle);
     if (error != ESP_OK) {
         return error;
     }

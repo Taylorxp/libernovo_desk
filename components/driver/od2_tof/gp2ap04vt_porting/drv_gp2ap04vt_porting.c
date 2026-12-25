@@ -136,11 +136,11 @@ void gp2ap_i2c_read(struct gp2ap04vt_sensor *sensor, uint8_t reg, uint8_t *dat, 
 
     for (uint8_t attempt = 1U; attempt <= GP2AP04VT_I2C_RETRIES; ++attempt) {
         const bsp_tof_transaction_t transaction = {
-            .address = sensor->target_addr,
+            .address    = sensor->target_addr,
             .write_data = &reg,
             .write_size = 1U,
-            .read_data = dat,
-            .read_size = len,
+            .read_data  = dat,
+            .read_size  = len,
         };
         if (bsp_tof_transaction(&transaction)) {
             ++ok_transactions_;

@@ -13,13 +13,13 @@
 
 typedef enum m0603b223_proto_command {
     M0603B223_PROTO_CMD_SET_ID_RESPONSE = 0x55,
-    M0603B223_PROTO_CMD_CONTROL       = 0x64,
-    M0603B223_PROTO_CMD_FEEDBACK      = 0x74,
-    M0603B223_PROTO_CMD_SET_MODE      = 0xA0,
-    M0603B223_PROTO_CMD_WRITE_SPEED_PI = 0xBD,
-    M0603B223_PROTO_CMD_QUERY_MODE    = 0x75,
-    M0603B223_PROTO_CMD_QUERY_SPEED_PI = 0xBE,
-    M0603B223_PROTO_CMD_QUERY_VERSION = 0xFD,
+    M0603B223_PROTO_CMD_CONTROL         = 0x64,
+    M0603B223_PROTO_CMD_FEEDBACK        = 0x74,
+    M0603B223_PROTO_CMD_SET_MODE        = 0xA0,
+    M0603B223_PROTO_CMD_WRITE_SPEED_PI  = 0xBD,
+    M0603B223_PROTO_CMD_QUERY_MODE      = 0x75,
+    M0603B223_PROTO_CMD_QUERY_SPEED_PI  = 0xBE,
+    M0603B223_PROTO_CMD_QUERY_VERSION   = 0xFD,
 } m0603b223_proto_command_t;
 
 typedef enum m0603b223_proto_mode {
@@ -131,4 +131,4 @@ bool m0603b223_proto_build_speed_pi_config(const m0603b223_speed_pi_config_t *re
 m0603b223_proto_parse_result_t
 m0603b223_proto_parse(const uint8_t *frame, uint8_t motor_id, m0603b223_proto_telemetry_t *telemetry);
 
-#endif /* M0603B223_PROTO_H */
+#endif /* !M0603B223_PROTO_H */

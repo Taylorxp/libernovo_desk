@@ -89,4 +89,4 @@ bool bsp_i2c_write_read(
     bsp_i2c_port_t port, uint8_t addr, const uint8_t *write_dat, size_t write_sz, uint8_t *read_dat, size_t read_sz,
     uint32_t tout_ms);
 
-#endif /* OD2_PLATFORM_BSP_I2C_H */
+#endif /* !OD2_PLATFORM_BSP_I2C_H */

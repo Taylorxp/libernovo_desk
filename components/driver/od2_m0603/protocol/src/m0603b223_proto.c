@@ -7,10 +7,10 @@
 
 #include <stddef.h>
 
-#define M0603B223_PROTO_CRC_POLYNOMIAL 0x8CU
-#define M0603B223_PROTO_SPEED_PI_SEGMENTS       8U
-#define M0603B223_PROTO_SPEED_P_SELECTOR_BASE   0x50U
-#define M0603B223_PROTO_SPEED_I_SELECTOR_BASE   0x51U
+#define M0603B223_PROTO_CRC_POLYNOMIAL        0x8CU
+#define M0603B223_PROTO_SPEED_PI_SEGMENTS     8U
+#define M0603B223_PROTO_SPEED_P_SELECTOR_BASE 0x50U
+#define M0603B223_PROTO_SPEED_I_SELECTOR_BASE 0x51U
 
 /** @brief 清空待构造的固定长度帧。 */
 static void clear_frame(uint8_t *frame)
@@ -155,9 +155,9 @@ bool m0603b223_proto_build_speed_pi_query(const m0603b223_speed_pi_query_t *requ
     clear_frame(frame);
     frame[0] = request->motor_id;
     frame[1] = (uint8_t)M0603B223_PROTO_CMD_QUERY_SPEED_PI;
-    frame[2] = (uint8_t)((request->integral ? M0603B223_PROTO_SPEED_I_SELECTOR_BASE
-                                            : M0603B223_PROTO_SPEED_P_SELECTOR_BASE) +
-                         2U * request->segment);
+    frame[2] =
+        (uint8_t)((request->integral ? M0603B223_PROTO_SPEED_I_SELECTOR_BASE : M0603B223_PROTO_SPEED_P_SELECTOR_BASE) +
+                  2U * request->segment);
     frame[9] = m0603b223_proto_crc8_maxim(frame, 9U);
     return true;
 }
@@ -174,8 +174,9 @@ bool m0603b223_proto_build_speed_pi_config(const m0603b223_speed_pi_config_t *re
         frame[2] = 0xFEU;
     } else if (request->action == M0603B223_SPEED_PI_RESET) {
         frame[2] = 0xFFU;
-    } else if (request->action == M0603B223_SPEED_PI_WRITE && request->segment < M0603B223_PROTO_SPEED_PI_SEGMENTS &&
-               (!request->integral || request->value <= UINT16_MAX)) {
+    } else if (
+        request->action == M0603B223_SPEED_PI_WRITE && request->segment < M0603B223_PROTO_SPEED_PI_SEGMENTS &&
+        (!request->integral || request->value <= UINT16_MAX)) {
         frame[2] = (uint8_t)((request->integral ? M0603B223_PROTO_SPEED_I_SELECTOR_BASE
                                                 : M0603B223_PROTO_SPEED_P_SELECTOR_BASE) +
                              2U * request->segment);
@@ -196,7 +197,7 @@ m0603b223_proto_parse(const uint8_t *frame, uint8_t motor_id, m0603b223_proto_te
     if (frame == NULL || telemetry == NULL || m0603b223_proto_crc8_maxim(frame, 9U) != frame[9]) {
         return M0603B223_PROTO_PARSE_INVALID;
     }
-    *telemetry         = (m0603b223_proto_telemetry_t){ 0 };
+    *telemetry = (m0603b223_proto_telemetry_t){ 0 };
     if (frame[0] == 0xAAU && frame[1] == (uint8_t)M0603B223_PROTO_CMD_SET_ID_RESPONSE) {
         if (frame[2] != 0x53U || frame[3] != motor_id) {
             return M0603B223_PROTO_PARSE_INVALID;
@@ -211,8 +212,8 @@ m0603b223_proto_parse(const uint8_t *frame, uint8_t motor_id, m0603b223_proto_te
     telemetry->command = frame[1];
     switch (frame[1]) {
     case M0603B223_PROTO_CMD_CONTROL: {
-        telemetry->feedback_1_raw = read_i16_be(&frame[2]);
-        telemetry->feedback_2_raw = read_i16_be(&frame[4]);
+        telemetry->feedback_1_raw               = read_i16_be(&frame[2]);
+        telemetry->feedback_2_raw               = read_i16_be(&frame[4]);
         telemetry->acceleration_time_ms_per_rpm = frame[6];
         telemetry->temperature_c = frame[7] <= INT8_MAX ? (int8_t)frame[7] : (int8_t)(-1 - (UINT8_MAX - frame[7]));
         telemetry->fault_code    = frame[8];
@@ -245,8 +246,7 @@ m0603b223_proto_parse(const uint8_t *frame, uint8_t motor_id, m0603b223_proto_te
     case M0603B223_PROTO_CMD_WRITE_SPEED_PI:
         if (frame[2] != 0xFEU && frame[2] != 0xFFU &&
             (frame[2] < M0603B223_PROTO_SPEED_P_SELECTOR_BASE ||
-             frame[2] > M0603B223_PROTO_SPEED_I_SELECTOR_BASE +
-                          2U * (M0603B223_PROTO_SPEED_PI_SEGMENTS - 1U))) {
+             frame[2] > M0603B223_PROTO_SPEED_I_SELECTOR_BASE + 2U * (M0603B223_PROTO_SPEED_PI_SEGMENTS - 1U))) {
             return M0603B223_PROTO_PARSE_INVALID;
         }
         telemetry->speed_pi_selector = frame[2];

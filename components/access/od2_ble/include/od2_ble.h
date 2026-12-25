@@ -10,7 +10,7 @@
 #include "esp_err.h"
 
 esp_err_t od2_ble_start(void);
-void od2_ble_stop(void);
+void      od2_ble_stop(void);
 /**
  * @brief 向 USB 文本终端注册只在当前节点执行的 Mesh 退网命令。
  * @return 注册成功返回 `ESP_OK`，命令表无容量返回对应错误。
@@ -28,4 +28,4 @@ uint32_t od2_ble_take_unpair_success(void);
 /** 确认当前 OTA 镜像已完成基础启动检查。 */
 void od2_ble_confirm_running_image(void);
 
-#endif /* OD2_BLE_H */
+#endif /* !OD2_BLE_H */

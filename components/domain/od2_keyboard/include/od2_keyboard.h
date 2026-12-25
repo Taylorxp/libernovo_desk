@@ -13,12 +13,12 @@
 
 /** 初始化小桌板应用并注册唯一驱动。 */
 esp_err_t od2_keyboard_start(const od2_keyboard_driver_t *driver);
-void od2_keyboard_stop(void);
+void      od2_keyboard_stop(void);
 esp_err_t od2_keyboard_handle(const od2_command_t *command);
-void od2_keyboard_tick(uint32_t now_ms);
-bool od2_keyboard_snapshot(od2_keyboard_snapshot_t *snapshot);
-bool od2_keyboard_is_ready(void);
-bool od2_keyboard_is_homing(void);
+void      od2_keyboard_tick(uint32_t now_ms);
+bool      od2_keyboard_snapshot(od2_keyboard_snapshot_t *snapshot);
+bool      od2_keyboard_is_ready(void);
+bool      od2_keyboard_is_homing(void);
 
 /** 返回当前注册驱动的稳定标识。 */
 const char *od2_keyboard_driver_identifier(void);
@@ -48,4 +48,4 @@ esp_err_t od2_keyboard_emergency_stop(void);
 /** 清除当前驱动可恢复的软件故障锁存。 */
 esp_err_t od2_keyboard_clear_fault(void);
 
-#endif /* OD2_KEYBOARD_H */
+#endif /* !OD2_KEYBOARD_H */

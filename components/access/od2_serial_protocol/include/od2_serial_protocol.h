@@ -16,4 +16,4 @@ esp_err_t od2_serial_protocol_start(void);
 /** @brief 停止协议任务并释放字节处理器。 */
 void od2_serial_protocol_stop(void);
 
-#endif /* OD2_SERIAL_PROTOCOL_H */
+#endif /* !OD2_SERIAL_PROTOCOL_H */

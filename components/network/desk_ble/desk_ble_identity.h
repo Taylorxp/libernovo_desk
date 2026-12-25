@@ -69,4 +69,4 @@ bool desk_ble_identity_has_capability(const desk_ble_identity_t *identity, uint3
 }
 #endif
 
-#endif /* DESK_BLE_IDENTITY_H */
+#endif /* !DESK_BLE_IDENTITY_H */

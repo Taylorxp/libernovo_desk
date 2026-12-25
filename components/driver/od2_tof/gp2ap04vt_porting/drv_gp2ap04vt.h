@@ -125,4 +125,4 @@ bool drv_gp2ap04vt_is_rdy(void);
  */
 bool drv_gp2ap04vt_measure_distance_mm(float *distance_mm);
 
-#endif /* OD2_DRV_GP2AP04VT_H */
+#endif /* !OD2_DRV_GP2AP04VT_H */

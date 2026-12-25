@@ -15,4 +15,4 @@ bool bsp_desk_write(const uint8_t *data, size_t size);
 bool bsp_desk_read(uint8_t *data, size_t capacity, size_t *size);
 bool bsp_desk_discard_rx(void);
 
-#endif /* OD2_PLATFORM_BSP_DESK_H */
+#endif /* !OD2_PLATFORM_BSP_DESK_H */

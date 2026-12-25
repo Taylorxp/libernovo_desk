@@ -1,0 +1,4 @@
+# 脚本换行约定：sh 必须 LF（shebang 不容 \r），cmd/ps1 固定 CRLF（cmd 解析器）。
+*.sh  text eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

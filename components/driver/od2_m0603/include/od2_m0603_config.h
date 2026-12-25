@@ -10,10 +10,10 @@
 
 #include "esp_err.h"
 
-#define OD2_M0603_SPEED_PI_SEGMENTS 8U
+#define OD2_M0603_SPEED_PI_SEGMENTS          8U
 #define OD2_M0603_USER_MODIFIED_SPEED_P_BASE 16U
 #define OD2_M0603_USER_MODIFIED_SPEED_I_BASE 24U
-#define OD2_M0603_USER_MODIFIED_PARAM_MASK ((UINT32_C(1) << OD2_M0603_PARAM_COUNT) - 1U)
+#define OD2_M0603_USER_MODIFIED_PARAM_MASK   ((UINT32_C(1) << OD2_M0603_PARAM_COUNT) - 1U)
 
 /** 可运行时修改的电机参数标识。 */
 typedef enum od2_m0603_config_param {
@@ -35,33 +35,34 @@ typedef enum od2_m0603_config_param {
     OD2_M0603_PARAM_COUNT,
 } od2_m0603_config_param_t;
 
-_Static_assert(OD2_M0603_PARAM_COUNT <= OD2_M0603_USER_MODIFIED_SPEED_P_BASE,
-               "config modified bits overlap speed P bits");
-_Static_assert(OD2_M0603_USER_MODIFIED_SPEED_I_BASE + OD2_M0603_SPEED_PI_SEGMENTS <= 32U,
-               "config modified bits exceed mask width");
+_Static_assert(
+    OD2_M0603_PARAM_COUNT <= OD2_M0603_USER_MODIFIED_SPEED_P_BASE, "config modified bits overlap speed P bits");
+_Static_assert(
+    OD2_M0603_USER_MODIFIED_SPEED_I_BASE + OD2_M0603_SPEED_PI_SEGMENTS <= 32U,
+    "config modified bits exceed mask width");
 
 /** ESP32 内部维护的完整 M0603 参数表。 */
 typedef struct od2_m0603_config {
-    uint16_t assist_current_raw; /**< 手推助力配置幅值，实际输出硬上限为 1500 raw。 */
-    int32_t  assist_min_um; /**< 允许手推助力的最小逻辑位置，单位 um。 */
-    int32_t  assist_max_um; /**< 允许手推助力的最大逻辑位置，单位 um。 */
-    uint16_t assist_max_speed_rpm; /**< 手推助力最大速度，单位 rpm。 */
+    uint16_t assist_current_raw;        /**< 手推助力配置幅值，实际输出硬上限为 1500 raw。 */
+    int32_t  assist_min_um;             /**< 允许手推助力的最小逻辑位置，单位 um。 */
+    int32_t  assist_max_um;             /**< 允许手推助力的最大逻辑位置，单位 um。 */
+    uint16_t assist_max_speed_rpm;      /**< 手推助力最大速度，单位 rpm。 */
     int16_t  limit_release_current_raw; /**< 单次限位释放最终负向电流，范围 -2000～-1 raw。 */
-    uint16_t limit_release_max_ms; /**< 单次限位释放斜坡最长时间，单位 ms。 */
-    uint16_t limit_release_retry_ms; /**< 旧版兼容字段，当前释放流程不再周期重试。 */
-    uint16_t stall_clear_current_ma; /**< 堵转软件锁存清除电流，单位 mA。 */
-    uint16_t stall_clear_hold_ms; /**< 堵转锁存清除确认时间，单位 ms。 */
+    uint16_t limit_release_max_ms;      /**< 单次限位释放斜坡最长时间，单位 ms。 */
+    uint16_t limit_release_retry_ms;    /**< 旧版兼容字段，当前释放流程不再周期重试。 */
+    uint16_t stall_clear_current_ma;    /**< 堵转软件锁存清除电流，单位 mA。 */
+    uint16_t stall_clear_hold_ms;       /**< 堵转锁存清除确认时间，单位 ms。 */
     /** 速度环 Iq 遇阻阈值，协议原始值；绝对幅值和相邻窗口突变量共用。 */
     uint16_t speed_loop_stall_current_raw;
     /** 速度环母线电流遇阻阈值，协议原始值，外伸和收回方向共用。 */
     uint16_t speed_loop_stall_bus_current_raw;
-    uint16_t outward_stall_confirm_ms; /**< 外伸结构堵转确认时间，单位 ms。 */
-    uint16_t outward_stall_position_um; /**< 外伸堵转位置稳定容差，单位 um。 */
-    uint8_t  limit_release_max_attempts; /**< 旧版兼容字段，当前每次触发只释放一次。 */
-    uint8_t  acceleration_ms_per_rpm; /**< 速度环每 rpm 加速时间，单位 ms。 */
+    uint16_t outward_stall_confirm_ms;                 /**< 外伸结构堵转确认时间，单位 ms。 */
+    uint16_t outward_stall_position_um;                /**< 外伸堵转位置稳定容差，单位 um。 */
+    uint8_t  limit_release_max_attempts;               /**< 旧版兼容字段，当前每次触发只释放一次。 */
+    uint8_t  acceleration_ms_per_rpm;                  /**< 速度环每 rpm 加速时间，单位 ms。 */
     uint32_t speed_p_num[OD2_M0603_SPEED_PI_SEGMENTS]; /**< 八段速度环 P 被除数。 */
     uint16_t speed_i_num[OD2_M0603_SPEED_PI_SEGMENTS]; /**< 八段速度环 I 被除数。 */
-    uint32_t user_modified_mask; /**< 用户显式修改过的参数位，全 0 表示均可应用新默认值。 */
+    uint32_t user_modified_mask;                       /**< 用户显式修改过的参数位，全 0 表示均可应用新默认值。 */
 } od2_m0603_config_t;
 
 /** @brief 把参数表恢复为代码默认值。 */
@@ -79,4 +80,4 @@ esp_err_t od2_m0603_config_save(const od2_m0603_config_t *config);
 /** @brief 修改单个参数并检查结果是否合法。 */
 bool od2_m0603_config_set_param(od2_m0603_config_t *config, od2_m0603_config_param_t param, int32_t value);
 
-#endif /* OD2_M0603_CONFIG_H */
+#endif /* !OD2_M0603_CONFIG_H */

@@ -8,10 +8,10 @@
 #include "esp_log.h"
 
 /* 以下宏只用于项目日志，格式参数按 ESP-IDF 规则检查。 */
-#define APP_LOGE(tag, format, ...) ESP_LOGE(tag, format, ##__VA_ARGS__)
-#define APP_LOGW(tag, format, ...) ESP_LOGW(tag, format, ##__VA_ARGS__)
-#define APP_LOGI(tag, format, ...) ESP_LOGI(tag, format, ##__VA_ARGS__)
-#define APP_LOGD(tag, format, ...) ESP_LOGD(tag, format, ##__VA_ARGS__)
+#define APP_LOGE(tag, format, ...)               ESP_LOGE(tag, format, ##__VA_ARGS__)
+#define APP_LOGW(tag, format, ...)               ESP_LOGW(tag, format, ##__VA_ARGS__)
+#define APP_LOGI(tag, format, ...)               ESP_LOGI(tag, format, ##__VA_ARGS__)
+#define APP_LOGD(tag, format, ...)               ESP_LOGD(tag, format, ##__VA_ARGS__)
 #define APP_LOG_BUFFER_HEX_INFO(tag, data, size) ESP_LOG_BUFFER_HEX_INFO(tag, data, size)
 
-#endif /* OD2_PLATFORM_APP_LOG_H */
+#endif /* !OD2_PLATFORM_APP_LOG_H */

@@ -59,4 +59,4 @@ bool ble_mesh_gear_encode(
 }
 #endif
 
-#endif /* BLE_MESH_PROTOCOL_H */
+#endif /* !BLE_MESH_PROTOCOL_H */

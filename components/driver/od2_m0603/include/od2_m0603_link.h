@@ -21,53 +21,53 @@ typedef enum od2_m0603_motion_failure {
 
 /** 邮箱整体复制的随动请求，不能引用调用方栈内存。 */
 typedef struct od2_m0603_motion_request {
-    int32_t target_um; /**< 绝对目标，单位 um。 */
-    uint32_t deceleration_um; /**< 距离减速窗口，单位 um。 */
-    uint32_t cycle_id; /**< 非零随动周期；遇阻后的同周期请求全部拒绝。 */
-    uint16_t settle_ms; /**< 到位连续确认时间，单位 ms。 */
-    bool seek_retract_limit; /**< 0 mm 是否实际寻找 GPIO41。 */
+    int32_t  target_um;          /**< 绝对目标，单位 um。 */
+    uint32_t deceleration_um;    /**< 距离减速窗口，单位 um。 */
+    uint32_t cycle_id;           /**< 非零随动周期；遇阻后的同周期请求全部拒绝。 */
+    uint16_t settle_ms;          /**< 到位连续确认时间，单位 ms。 */
+    bool     seek_retract_limit; /**< 0 mm 是否实际寻找 GPIO41。 */
 } od2_m0603_motion_request_t;
 
 /** M0603B223 驱动层遥测，不包含任何产品状态枚举。 */
 typedef struct od2_m0603_snapshot {
-    bool online;
-    bool origin_valid;
-    bool limit_active;
-    bool moving;
-    bool fault;
-    bool fault_latched;
-    bool mode_failed; /**< 目标模式握手是否失败并等待周期重试或新请求恢复。 */
-    bool homing_failed;
-    bool outer_limit_reached;
-    bool iq_current_valid; /**< Iq 反馈是否新鲜有效。 */
-    bool bus_current_valid; /**< 母线电流反馈是否新鲜有效。 */
-    bool speed_loop_active; /**< 当前是否已确认处于速度环模式。 */
-    bool current_loop_active; /**< 是否已稳定处于电流环。 */
-    bool homing_active; /**< 是否处于回零流程。 */
-    float position_mm;
-    int64_t raw_position_ticks; /**< 未建立原点时仍可使用的连续编码器位置。 */
-    bool raw_position_valid; /**< raw_position_ticks 是否有效。 */
-    float target_mm;
-    float velocity_rpm;
-    uint16_t current_ma;
-    int16_t iq_current_raw; /**< 电机反馈 Iq 电流原始值。 */
-    int16_t bus_current_raw; /**< 电机反馈母线总电流原始值。 */
-    uint16_t speed_loop_stall_bus_current_raw; /**< 当前速度环母线电流遇阻阈值。 */
-    uint32_t iq_current_sampled_ms; /**< Iq 反馈采样时刻，单位 ms。 */
-    uint32_t iq_current_sequence; /**< Iq 反馈序号，用于识别新样本。 */
-    uint32_t bus_current_sequence; /**< 母线电流反馈序号，用于识别新样本。 */
-    uint8_t acceleration_ms_per_rpm;
-    uint8_t fault_code;
-    uint8_t homing_phase;
-    uint32_t sampled_ms;
-    uint32_t velocity_sampled_ms; /**< 实际速度帧时刻，停车确认不能使用过期速度。 */
-    uint32_t position_sampled_ms; /**< 最近实际位置帧的时刻，单位 ms。 */
-    uint32_t motion_cycle_id; /**< 当前或最近随动周期标识。 */
-    od2_m0603_motion_failure_t motion_failure; /**< 对应周期的持久失败结果。 */
+    bool                       online;
+    bool                       origin_valid;
+    bool                       limit_active;
+    bool                       moving;
+    bool                       fault;
+    bool                       fault_latched;
+    bool                       mode_failed; /**< 目标模式握手是否失败并等待周期重试或新请求恢复。 */
+    bool                       homing_failed;
+    bool                       outer_limit_reached;
+    bool                       iq_current_valid;    /**< Iq 反馈是否新鲜有效。 */
+    bool                       bus_current_valid;   /**< 母线电流反馈是否新鲜有效。 */
+    bool                       speed_loop_active;   /**< 当前是否已确认处于速度环模式。 */
+    bool                       current_loop_active; /**< 是否已稳定处于电流环。 */
+    bool                       homing_active;       /**< 是否处于回零流程。 */
+    float                      position_mm;
+    int64_t                    raw_position_ticks; /**< 未建立原点时仍可使用的连续编码器位置。 */
+    bool                       raw_position_valid; /**< raw_position_ticks 是否有效。 */
+    float                      target_mm;
+    float                      velocity_rpm;
+    uint16_t                   current_ma;
+    int16_t                    iq_current_raw;                   /**< 电机反馈 Iq 电流原始值。 */
+    int16_t                    bus_current_raw;                  /**< 电机反馈母线总电流原始值。 */
+    uint16_t                   speed_loop_stall_bus_current_raw; /**< 当前速度环母线电流遇阻阈值。 */
+    uint32_t                   iq_current_sampled_ms;            /**< Iq 反馈采样时刻，单位 ms。 */
+    uint32_t                   iq_current_sequence;              /**< Iq 反馈序号，用于识别新样本。 */
+    uint32_t                   bus_current_sequence;             /**< 母线电流反馈序号，用于识别新样本。 */
+    uint8_t                    acceleration_ms_per_rpm;
+    uint8_t                    fault_code;
+    uint8_t                    homing_phase;
+    uint32_t                   sampled_ms;
+    uint32_t                   velocity_sampled_ms; /**< 实际速度帧时刻，停车确认不能使用过期速度。 */
+    uint32_t                   position_sampled_ms; /**< 最近实际位置帧的时刻，单位 ms。 */
+    uint32_t                   motion_cycle_id;     /**< 当前或最近随动周期标识。 */
+    od2_m0603_motion_failure_t motion_failure;      /**< 对应周期的持久失败结果。 */
 } od2_m0603_snapshot_t;
 
 esp_err_t od2_m0603_link_start(void);
-void od2_m0603_link_stop(void);
+void      od2_m0603_link_stop(void);
 esp_err_t od2_m0603_link_set_target_mm(float target_mm);
 /**
  * @brief 把随动目标与减速参数作为同一笔请求放入邮箱。
@@ -88,14 +88,14 @@ esp_err_t od2_m0603_link_clear_fault(void);
  * @note 不等待发送或回帧；驱动受理结果由通信任务日志报告。
  */
 esp_err_t od2_m0603_link_query_status(void);
-bool od2_m0603_link_get_snapshot(od2_m0603_snapshot_t *snapshot);
-bool od2_m0603_link_set_uart_log_enabled(bool enabled);
-bool od2_m0603_link_get_uart_log_enabled(void);
+bool      od2_m0603_link_get_snapshot(od2_m0603_snapshot_t *snapshot);
+bool      od2_m0603_link_set_uart_log_enabled(bool enabled);
+bool      od2_m0603_link_get_uart_log_enabled(void);
 esp_err_t od2_m0603_link_set_speed_pi(uint8_t segment, bool integral, uint32_t value);
 esp_err_t od2_m0603_link_reset_speed_pi(void);
 esp_err_t od2_m0603_link_set_config_param(od2_m0603_config_param_t param, int32_t value);
 esp_err_t od2_m0603_link_reset_config(void);
 esp_err_t od2_m0603_link_save_config(void);
-bool od2_m0603_link_get_config(od2_m0603_config_t *config);
+bool      od2_m0603_link_get_config(od2_m0603_config_t *config);
 
-#endif /* OD2_M0603_LINK_H */
+#endif /* !OD2_M0603_LINK_H */

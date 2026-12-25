@@ -9,9 +9,9 @@
 #include "od2_board.h"
 
 enum {
-    TOF_I2C_ADDRESS = 0x29,
+    TOF_I2C_ADDRESS            = 0x29,
     TOF_TRANSACTION_TIMEOUT_MS = 100U,
-    TOF_READ_CAPACITY = 16U,
+    TOF_READ_CAPACITY          = 16U,
 };
 
 static bool s_chain_configured;
@@ -19,9 +19,9 @@ static bool s_chain_configured;
 bool bsp_tof_init(void)
 {
     const i2c_resource_cfg_t config = {
-        .sda_gpio = OD2_TOF_I2C_SDA_GPIO,
-        .scl_gpio = OD2_TOF_I2C_SCL_GPIO,
-        .clk_frequency_hz = 100000U,
+        .sda_gpio                 = OD2_TOF_I2C_SDA_GPIO,
+        .scl_gpio                 = OD2_TOF_I2C_SCL_GPIO,
+        .clk_frequency_hz         = 100000U,
         .internal_pullups_enabled = true,
     };
     return bsp_i2c_init(BSP_I2C_PORT_I2C1, &config);
@@ -51,9 +51,9 @@ bool bsp_tof_write_addr(uint8_t address, const uint8_t *data, size_t size)
 bool bsp_tof_transaction(const bsp_tof_transaction_t *transaction)
 {
     return transaction != NULL && transaction->read_size <= TOF_READ_CAPACITY &&
-           bsp_i2c_write_read(BSP_I2C_PORT_I2C1, transaction->address, transaction->write_data,
-                              transaction->write_size, transaction->read_data, transaction->read_size,
-                              TOF_TRANSACTION_TIMEOUT_MS);
+           bsp_i2c_write_read(
+               BSP_I2C_PORT_I2C1, transaction->address, transaction->write_data, transaction->write_size,
+               transaction->read_data, transaction->read_size, TOF_TRANSACTION_TIMEOUT_MS);
 }
 
 bool bsp_tof_chain_set(bool high)
@@ -61,10 +61,10 @@ bool bsp_tof_chain_set(bool high)
     if (!s_chain_configured) {
         const gpio_config_t config = {
             .pin_bit_mask = 1ULL << OD2_TOF_CHAIN_GPIO,
-            .mode = GPIO_MODE_OUTPUT,
-            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .mode         = GPIO_MODE_OUTPUT,
+            .pull_up_en   = GPIO_PULLUP_DISABLE,
             .pull_down_en = GPIO_PULLDOWN_DISABLE,
-            .intr_type = GPIO_INTR_DISABLE,
+            .intr_type    = GPIO_INTR_DISABLE,
         };
         if (gpio_config(&config) != ESP_OK) {
             return false;

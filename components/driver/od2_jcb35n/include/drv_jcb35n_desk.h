@@ -13,7 +13,6 @@
 
 /* UART 与设备帧编解码同属本驱动，protocol/ 的公开状态类型仅用于设备读回。 */
 
-
 /**
  * @brief 初始化升降桌 UART 传输。
  *
@@ -139,4 +138,4 @@ bool drv_jcb35n_desk_query_sts(void);
  */
 bool drv_jcb35n_desk_poll_sts(drv_jcb35n_sts_t *sts);
 
-#endif /* OD2_JCB35N_DESK_H */
+#endif /* !OD2_JCB35N_DESK_H */

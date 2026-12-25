@@ -39,14 +39,15 @@ static esp_err_t prv_set_motion(void *context, const od2_keyboard_motion_request
         return ESP_ERR_INVALID_ARG;
     }
     const od2_m0603_motion_request_t motion = {
-        .target_um = request->target_um,
-        .deceleration_um = request->deceleration_um,
-        .cycle_id = request->cycle_id,
-        .settle_ms = request->settle_ms,
+        .target_um          = request->target_um,
+        .deceleration_um    = request->deceleration_um,
+        .cycle_id           = request->cycle_id,
+        .settle_ms          = request->settle_ms,
         .seek_retract_limit = request->seek_retract_limit,
     };
-    APP_LOGD("keyboard_driver", "Follow motion submitted cycle=%lu target_um=%ld",
-             (unsigned long)motion.cycle_id, (long)motion.target_um);
+    APP_LOGD(
+        "keyboard_driver", "Follow motion submitted cycle=%lu target_um=%ld", (unsigned long)motion.cycle_id,
+        (long)motion.target_um);
     return od2_m0603_link_set_motion(&motion);
 }
 
@@ -121,78 +122,76 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
         state = OD2_KEYBOARD_MOVING;
     }
     *snapshot = (od2_keyboard_snapshot_t){
-        .online = driver_snapshot.online,
-        .origin_valid = driver_snapshot.origin_valid,
-        .limit_active = driver_snapshot.limit_active,
-        .moving = driver_snapshot.moving,
-        .fault = driver_snapshot.fault,
-        .fault_latched = driver_snapshot.fault_latched,
-        .mode_failed = driver_snapshot.mode_failed,
-        .homing_failed = driver_snapshot.homing_failed,
+        .online              = driver_snapshot.online,
+        .origin_valid        = driver_snapshot.origin_valid,
+        .limit_active        = driver_snapshot.limit_active,
+        .moving              = driver_snapshot.moving,
+        .fault               = driver_snapshot.fault,
+        .fault_latched       = driver_snapshot.fault_latched,
+        .mode_failed         = driver_snapshot.mode_failed,
+        .homing_failed       = driver_snapshot.homing_failed,
         .outer_limit_reached = driver_snapshot.outer_limit_reached,
-        .speed_loop_active = driver_snapshot.speed_loop_active,
+        .speed_loop_active   = driver_snapshot.speed_loop_active,
         .current_loop_active = driver_snapshot.current_loop_active,
-        .state = state,
-        .position_mm = driver_snapshot.position_mm,
-        .target_mm = driver_snapshot.target_mm,
-        .velocity_rpm = driver_snapshot.velocity_rpm,
-        .current_ma = driver_snapshot.current_ma,
-        .iq_current_raw = driver_snapshot.iq_current_raw,
+        .state               = state,
+        .position_mm         = driver_snapshot.position_mm,
+        .target_mm           = driver_snapshot.target_mm,
+        .velocity_rpm        = driver_snapshot.velocity_rpm,
+        .current_ma          = driver_snapshot.current_ma,
+        .iq_current_raw      = driver_snapshot.iq_current_raw,
         /* 母线电流原始值透传给通用快照，由 D2 协议偏移 25 上报。 */
-        .bus_current_raw = driver_snapshot.bus_current_raw,
-        .iq_current_valid = driver_snapshot.iq_current_valid,
+        .bus_current_raw                  = driver_snapshot.bus_current_raw,
+        .iq_current_valid                 = driver_snapshot.iq_current_valid,
         .speed_loop_stall_bus_current_raw = driver_snapshot.speed_loop_stall_bus_current_raw,
         /* 档位由当前母线阈值反查，现场自定义阈值上报为 0。 */
-        .speed_loop_stall_level = od2_keyboard_stall_level_from_raw(driver_snapshot.speed_loop_stall_bus_current_raw),
-        .iq_current_sampled_ms = driver_snapshot.iq_current_sampled_ms,
-        .iq_current_sequence = driver_snapshot.iq_current_sequence,
+        .speed_loop_stall_level  = od2_keyboard_stall_level_from_raw(driver_snapshot.speed_loop_stall_bus_current_raw),
+        .iq_current_sampled_ms   = driver_snapshot.iq_current_sampled_ms,
+        .iq_current_sequence     = driver_snapshot.iq_current_sequence,
         .acceleration_ms_per_rpm = driver_snapshot.acceleration_ms_per_rpm,
-        .fault_code = driver_snapshot.outer_limit_reached
-                          ? 0U
-                          : (driver_snapshot.fault_code != 0U
-                                 ? driver_snapshot.fault_code
-                                 : ((driver_snapshot.fault_latched || driver_snapshot.homing_failed) ? UINT8_MAX : 0U)),
-        .homing_phase = driver_snapshot.homing_phase,
-        .sampled_ms = driver_snapshot.sampled_ms,
+        .fault_code              = driver_snapshot.outer_limit_reached
+                                       ? 0U
+                                       : (driver_snapshot.fault_code != 0U
+                                              ? driver_snapshot.fault_code
+                                              : ((driver_snapshot.fault_latched || driver_snapshot.homing_failed) ? UINT8_MAX : 0U)),
+        .homing_phase            = driver_snapshot.homing_phase,
+        .sampled_ms              = driver_snapshot.sampled_ms,
         /* 按语义转换持久终态，不能把驱动外端覆盖位置当作正常到位。 */
         .position_sampled_ms = driver_snapshot.position_sampled_ms,
         .velocity_sampled_ms = driver_snapshot.velocity_sampled_ms,
-        .motion_cycle_id = driver_snapshot.motion_cycle_id,
-        .motion_failure = driver_snapshot.motion_failure == OD2_M0603_MOTION_OUTER_BLOCKED
-                              ? OD2_KEYBOARD_MOTION_OUTER_BLOCKED
-                          : driver_snapshot.motion_failure == OD2_M0603_MOTION_BLOCKED
-                              ? OD2_KEYBOARD_MOTION_BLOCKED
-                          : driver_snapshot.motion_failure == OD2_M0603_MOTION_REJECTED
-                              ? OD2_KEYBOARD_MOTION_REJECTED : OD2_KEYBOARD_MOTION_OK,
+        .motion_cycle_id     = driver_snapshot.motion_cycle_id,
+        .motion_failure      = driver_snapshot.motion_failure == OD2_M0603_MOTION_OUTER_BLOCKED
+                                   ? OD2_KEYBOARD_MOTION_OUTER_BLOCKED
+                               : driver_snapshot.motion_failure == OD2_M0603_MOTION_BLOCKED ? OD2_KEYBOARD_MOTION_BLOCKED
+                               : driver_snapshot.motion_failure == OD2_M0603_MOTION_REJECTED ? OD2_KEYBOARD_MOTION_REJECTED
+                                                                                             : OD2_KEYBOARD_MOTION_OK,
     };
     return true;
 }
 
 static const od2_keyboard_driver_ops_t s_ops = {
-    .start = prv_start,
-    .stop = prv_stop,
-    .set_target_um = prv_set_target,
-    .set_motion = prv_set_motion,
-    .set_speed_rpm = prv_set_speed,
-    .set_acceleration_ms_per_rpm = prv_set_acceleration,
+    .start                                = prv_start,
+    .stop                                 = prv_stop,
+    .set_target_um                        = prv_set_target,
+    .set_motion                           = prv_set_motion,
+    .set_speed_rpm                        = prv_set_speed,
+    .set_acceleration_ms_per_rpm          = prv_set_acceleration,
     .set_speed_loop_stall_bus_current_raw = prv_set_speed_loop_stall_bus_current,
-    .home = prv_home,
-    .stop_motion = prv_stop_motion,
-    .emergency_stop = prv_emergency_stop,
-    .clear_fault = prv_clear_fault,
-    .get_snapshot = prv_get_snapshot,
+    .home                                 = prv_home,
+    .stop_motion                          = prv_stop_motion,
+    .emergency_stop                       = prv_emergency_stop,
+    .clear_fault                          = prv_clear_fault,
+    .get_snapshot                         = prv_get_snapshot,
 };
 
 static const od2_keyboard_driver_t s_driver = {
-    .identifier = "m0603b223",
+    .identifier   = "m0603b223",
     .capabilities = OD2_KEYBOARD_CAP_POSITION | OD2_KEYBOARD_CAP_HOMING | OD2_KEYBOARD_CAP_CURRENT |
-                    OD2_KEYBOARD_CAP_SPEED_LIMIT | OD2_KEYBOARD_CAP_EMERGENCY_STOP |
-                    OD2_KEYBOARD_CAP_ACCELERATION | OD2_KEYBOARD_CAP_CLEAR_FAULT |
-                    OD2_KEYBOARD_CAP_SPEED_LOOP_STALL_CURRENT,
-    .command_max_mm = OD2_TRAY_COMMAND_MAX_MM,
+                    OD2_KEYBOARD_CAP_SPEED_LIMIT | OD2_KEYBOARD_CAP_EMERGENCY_STOP | OD2_KEYBOARD_CAP_ACCELERATION |
+                    OD2_KEYBOARD_CAP_CLEAR_FAULT | OD2_KEYBOARD_CAP_SPEED_LOOP_STALL_CURRENT,
+    .command_max_mm    = OD2_TRAY_COMMAND_MAX_MM,
     .structural_max_mm = OD2_TRAY_STRUCTURAL_MAX_MM,
-    .context = NULL,
-    .ops = &s_ops,
+    .context           = NULL,
+    .ops               = &s_ops,
 };
 
 const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(void)

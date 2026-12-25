@@ -123,4 +123,4 @@ void drv_gp2ap04vt_porting_unlock(void);
  */
 void drv_gp2ap04vt_rst_latest_samples(void);
 
-#endif /* OD2_DRV_GP2AP04VT_INTERNAL_H */
+#endif /* !OD2_DRV_GP2AP04VT_INTERNAL_H */

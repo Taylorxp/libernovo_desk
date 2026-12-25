@@ -9,10 +9,10 @@
 
 /** 一次定位使用的距离减速参数，由通信任务复制。 */
 typedef struct drv_m0603b223_motion_request {
-    int32_t target_um; /**< 机械原点坐标中的绝对目标，单位 um。 */
-    uint32_t deceleration_um; /**< 减速窗口，单位 um；0 保留普通定位曲线。 */
-    uint16_t settle_ms; /**< 到位连续确认时间，单位 ms，必须非零。 */
-    bool seek_retract_limit; /**< 0 mm 目标是否必须触发 GPIO41。 */
+    int32_t  target_um;          /**< 机械原点坐标中的绝对目标，单位 um。 */
+    uint32_t deceleration_um;    /**< 减速窗口，单位 um；0 保留普通定位曲线。 */
+    uint16_t settle_ms;          /**< 到位连续确认时间，单位 ms，必须非零。 */
+    bool     seek_retract_limit; /**< 0 mm 目标是否必须触发 GPIO41。 */
 } drv_m0603b223_motion_request_t;
 
 typedef struct drv_m0603b223_telemetry {
@@ -20,17 +20,17 @@ typedef struct drv_m0603b223_telemetry {
     bool     origin_valid;  /**< 机械限位确认后的逻辑位置是否已建立。 */
     bool     limit_active;  /**< 收回方向机械限位是否已触发或读取失败。 */
     bool     homing_failed; /**< 回零失败后失能等待限位恢复；重新初始化并确认原点后清除。 */
-    bool     mode_ready; /**< 当前请求模式已确认且电机已使能。 */
+    bool     mode_ready;    /**< 当前请求模式已确认且电机已使能。 */
     bool     motor_enabled; /**< 电机反馈 DATA[3] 表示已使能。 */
     bool     assist_active; /**< 双向手推电流助力是否正在输出。 */
     bool     moving;
     bool     control_valid;
     bool     fault_latched;
-    bool     mode_failed; /**< 本次目标模式握手失败，可由新的控制请求重新恢复。 */
-    bool     iq_current_valid; /**< Iq 反馈是否仍在有效期内。 */
-    bool     speed_loop_active; /**< 当前是否已确认处于速度环模式。 */
+    bool     mode_failed;         /**< 本次目标模式握手失败，可由新的控制请求重新恢复。 */
+    bool     iq_current_valid;    /**< Iq 反馈是否仍在有效期内。 */
+    bool     speed_loop_active;   /**< 当前是否已确认处于速度环模式。 */
     bool     current_loop_active; /**< 是否已稳定处于电流环。 */
-    bool     homing_active; /**< 是否处于回零流程。 */
+    bool     homing_active;       /**< 是否处于回零流程。 */
     int32_t  position_um;
     int64_t  raw_position_ticks; /**< 未建立原点时仍可使用的连续编码器位置。 */
     bool     raw_position_valid; /**< raw_position_ticks 是否有效。 */
@@ -38,18 +38,18 @@ typedef struct drv_m0603b223_telemetry {
     int16_t  iq_current_raw; /**< 电机反馈 Iq 电流原始值，不转换为 mA。 */
     int16_t  bus_current_raw;
     int16_t  control_position_raw; /**< 0x64 控制帧返回的位置反馈原始值。 */
-    uint16_t bus_current_ma; /**< 串口反馈母线总电流绝对值换算结果，单位 mA。 */
+    uint16_t bus_current_ma;       /**< 串口反馈母线总电流绝对值换算结果，单位 mA。 */
     uint16_t target_speed_rpm;
     int8_t   temperature_c;
     uint8_t  fault_code;
     uint8_t  mode;
     int16_t  assist_current_raw;
-    bool     bus_current_valid; /**< 串口母线电流反馈是否新鲜有效。 */
+    bool     bus_current_valid;     /**< 串口母线电流反馈是否新鲜有效。 */
     uint32_t iq_current_sampled_ms; /**< 最近一次 Iq 反馈采样时刻，单位 ms。 */
-    uint32_t iq_current_sequence; /**< Iq 采样序号，用于识别新的反馈帧。 */
-    uint32_t bus_current_sequence; /**< 母线电流采样序号，用于识别新的母线反馈帧。 */
-    uint32_t velocity_sampled_ms; /**< 最近一次实际速度反馈的时刻，单位 ms。 */
-    uint32_t position_sampled_ms; /**< 最近一次实际位置反馈的时刻，单位 ms。 */
+    uint32_t iq_current_sequence;   /**< Iq 采样序号，用于识别新的反馈帧。 */
+    uint32_t bus_current_sequence;  /**< 母线电流采样序号，用于识别新的母线反馈帧。 */
+    uint32_t velocity_sampled_ms;   /**< 最近一次实际速度反馈的时刻，单位 ms。 */
+    uint32_t position_sampled_ms;   /**< 最近一次实际位置反馈的时刻，单位 ms。 */
 } drv_m0603b223_telemetry_t;
 
 /** 速度环安全停车原因。 */
@@ -115,4 +115,4 @@ bool drv_m0603b223_motor_reset_config(void);
 /** @brief 将当前参数表保存到 ESP32 NVS。 */
 bool drv_m0603b223_motor_save_config(void);
 
-#endif /* OD2_M0603B223_MOTOR_H */
+#endif /* !OD2_M0603B223_MOTOR_H */

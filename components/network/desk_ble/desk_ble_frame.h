@@ -88,4 +88,4 @@ desk_ble_reassembly_accept(desk_ble_reassembly_t *reassembly, const desk_ble_rea
 }
 #endif
 
-#endif /* DESK_BLE_FRAME_H */
+#endif /* !DESK_BLE_FRAME_H */

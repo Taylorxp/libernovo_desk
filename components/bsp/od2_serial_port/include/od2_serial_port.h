@@ -32,7 +32,7 @@ void od2_serial_port_stop(void);
  * @param[in] ticks_to_wait 等待字节的超时时间，单位 FreeRTOS tick。
  * @return 实际读取字节数；参数无效或通道未启动返回 0。
  */
-int od2_serial_port_read_bytes(void* buffer, uint32_t length, uint32_t ticks_to_wait);
+int od2_serial_port_read_bytes(void *buffer, uint32_t length, uint32_t ticks_to_wait);
 
 /**
  * @brief 原样发送一段二进制数据，不做换行转换或字符转义。
@@ -43,10 +43,10 @@ int od2_serial_port_read_bytes(void* buffer, uint32_t length, uint32_t ticks_to_
  * @return 全部入队返回 `ESP_OK`；参数无效返回 `ESP_ERR_INVALID_ARG`；未启动返回 `ESP_ERR_INVALID_STATE`；
  *         超时未写入返回 `ESP_ERR_TIMEOUT`。
  */
-esp_err_t od2_serial_port_write_binary(const uint8_t* data, size_t length, uint32_t ticks_to_wait);
+esp_err_t od2_serial_port_write_binary(const uint8_t *data, size_t length, uint32_t ticks_to_wait);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* OD2_SERIAL_PORT_H */
+#endif /* !OD2_SERIAL_PORT_H */

@@ -15,7 +15,7 @@ extern "C" {
 #endif
 
 #define OD2_CONFIG_STORE_MASK_WORDS 4U
-#define OD2_CONFIG_STORE_MASK_BITS (OD2_CONFIG_STORE_MASK_WORDS * 32U)
+#define OD2_CONFIG_STORE_MASK_BITS  (OD2_CONFIG_STORE_MASK_WORDS * 32U)
 
 /** 单个配置域共用的元数据。 */
 typedef struct od2_config_store_metadata {
@@ -28,15 +28,13 @@ typedef struct od2_config_store_metadata {
 esp_err_t od2_config_store_load(const char *namespace_name, od2_config_store_metadata_t *metadata);
 
 /** @brief 将配置域元数据保存到指定 NVS 命名空间。 */
-esp_err_t od2_config_store_save(const char *namespace_name,
-                                const od2_config_store_metadata_t *metadata);
+esp_err_t od2_config_store_save(const char *namespace_name, const od2_config_store_metadata_t *metadata);
 
 /** @brief 判断指定参数位是否被用户修改。 */
 bool od2_config_store_is_modified(const od2_config_store_metadata_t *metadata, uint16_t bit_index);
 
 /** @brief 修改指定参数位的用户修改状态。 */
-void od2_config_store_set_modified(od2_config_store_metadata_t *metadata, uint16_t bit_index,
-                                   bool modified);
+void od2_config_store_set_modified(od2_config_store_metadata_t *metadata, uint16_t bit_index, bool modified);
 
 /** @brief 清除全部修改位并设置当前默认值版本。 */
 void od2_config_store_reset(od2_config_store_metadata_t *metadata, uint16_t settings_version);
@@ -45,4 +43,4 @@ void od2_config_store_reset(od2_config_store_metadata_t *metadata, uint16_t sett
 }
 #endif
 
-#endif /* OD2_CONFIG_STORE_H */
+#endif /* !OD2_CONFIG_STORE_H */

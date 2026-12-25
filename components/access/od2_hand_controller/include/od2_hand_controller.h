@@ -8,6 +8,6 @@
 #include "esp_err.h"
 
 esp_err_t od2_hand_controller_start(void);
-void od2_hand_controller_stop(void);
+void      od2_hand_controller_stop(void);
 
-#endif /* OD2_HAND_CONTROLLER_H */
+#endif /* !OD2_HAND_CONTROLLER_H */

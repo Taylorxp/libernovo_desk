@@ -4,10 +4,10 @@
  */
 #ifndef OD2_BLE_HOST_H
 #define OD2_BLE_HOST_H
-#include <stdint.h>
+#include "esp_err.h"
 #include <stdbool.h>
 #include <stddef.h>
-#include "esp_err.h"
+#include <stdint.h>
 typedef struct {
     void (*session_changed)(uint32_t session);
     esp_err_t (*identity)(uint8_t *bytes, size_t capacity, size_t *length);
@@ -21,7 +21,7 @@ typedef struct {
     void (*mesh_status)(esp_err_t result);
 } od2_ble_host_hooks_t;
 esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks);
-void od2_ble_host_stop(void);
+void      od2_ble_host_stop(void);
 esp_err_t od2_ble_host_request_unpair(void);
 /** Mesh 工厂随机静态地址固定为 6 字节，按蓝牙空中传输顺序保存。 */
 enum {
@@ -29,8 +29,8 @@ enum {
 };
 
 esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length, uint32_t generation);
-uint16_t od2_ble_negotiated_mtu(void);
-bool od2_ble_can_notify(void);
+uint16_t  od2_ble_negotiated_mtu(void);
+bool      od2_ble_can_notify(void);
 /** 周期状态仅在通知缓冲余量充足时入队，避免占满关键回执所需内存。 */
 bool od2_ble_can_queue_state(void);
 /** 临界区保护阶段与代次，协议任务推进通知，Host 执行断线和删除。 */
@@ -63,7 +63,7 @@ uint32_t od2_ble_host_take_unpair_success(void);
 /** Host 维护事件同时处理准备、超时恢复和资源统计。 */
 void od2_ble_log_host_resources(void);
 /** 协议任务按截止时间触发已加密连接的 MTU 重试。 */
-void od2_ble_mtu_poll(uint32_t now_ms);
+void        od2_ble_mtu_poll(uint32_t now_ms);
 const char *od2_ble_device_name(void);
 
 /**
@@ -81,4 +81,4 @@ esp_err_t od2_ble_mesh_address_save(const uint8_t *address);
 
 uint32_t od2_ble_session_generation(void);
 
-#endif /* OD2_BLE_HOST_H */
+#endif /* !OD2_BLE_HOST_H */

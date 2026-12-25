@@ -17,16 +17,16 @@
 #include "psa/crypto.h"
 
 typedef struct ota_state {
-    bool active;
-    bool hash_active;
-    esp_ota_handle_t handle;
+    bool                   active;
+    bool                   hash_active;
+    esp_ota_handle_t       handle;
     const esp_partition_t *partition;
-    uint32_t image_size;
-    uint32_t received;
-    uint8_t expected_sha256[32];
-    psa_hash_operation_t hash;
-    char update_id[65];
-    char image_version[65];
+    uint32_t               image_size;
+    uint32_t               received;
+    uint8_t                expected_sha256[32];
+    psa_hash_operation_t   hash;
+    char                   update_id[65];
+    char                   image_version[65];
 } ota_state_t;
 
 static ota_state_t s_ota;
@@ -34,10 +34,9 @@ static ota_state_t s_ota;
 /* 检查桌面与小桌板均静止后才允许 OTA。 */
 static bool motion_allows_ota(void)
 {
-    od2_desk_snapshot_t desk = { 0 };
+    od2_desk_snapshot_t     desk     = { 0 };
     od2_keyboard_snapshot_t keyboard = { 0 };
-    return od2_desk_service_snapshot(&desk) && !desk.moving &&
-           od2_keyboard_snapshot(&keyboard) && !keyboard.moving;
+    return od2_desk_service_snapshot(&desk) && !desk.moving && od2_keyboard_snapshot(&keyboard) && !keyboard.moving;
 }
 
 /* 保存 OTA 事务元数据，供重启后诊断和镜像确认。 */
@@ -68,35 +67,32 @@ esp_err_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
         return ESP_ERR_INVALID_SIZE;
     }
     memset(&s_ota, 0, sizeof(s_ota));
-    s_ota.hash = psa_hash_operation_init();
-    s_ota.partition = partition;
+    s_ota.hash       = psa_hash_operation_init();
+    s_ota.partition  = partition;
     s_ota.image_size = message->image_size_bytes;
     memcpy(s_ota.expected_sha256, message->image_sha256.data, sizeof(s_ota.expected_sha256));
-    const size_t update_size = message->update_id.size < sizeof(s_ota.update_id) - 1U
-                                   ? message->update_id.size
-                                   : sizeof(s_ota.update_id) - 1U;
+    const size_t update_size =
+        message->update_id.size < sizeof(s_ota.update_id) - 1U ? message->update_id.size : sizeof(s_ota.update_id) - 1U;
     memcpy(s_ota.update_id, message->update_id.data, update_size);
     const size_t version_size = message->image_version.size < sizeof(s_ota.image_version) - 1U
                                     ? message->image_version.size
                                     : sizeof(s_ota.image_version) - 1U;
     memcpy(s_ota.image_version, message->image_version.data, version_size);
-    if (esp_ota_begin(partition, s_ota.image_size, &s_ota.handle) != ESP_OK ||
-        psa_crypto_init() != PSA_SUCCESS ||
+    if (esp_ota_begin(partition, s_ota.image_size, &s_ota.handle) != ESP_OK || psa_crypto_init() != PSA_SUCCESS ||
         psa_hash_setup(&s_ota.hash, PSA_ALG_SHA_256) != PSA_SUCCESS) {
         od2_ble_ota_reset();
         return ESP_FAIL;
     }
     s_ota.hash_active = true;
-    s_ota.active = true;
-    *result = 1U;
+    s_ota.active      = true;
+    *result           = 1U;
     return ESP_OK;
 }
 
 esp_err_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *result)
 {
     if (message == NULL || result == NULL || !s_ota.active || message->chunk_offset != s_ota.received ||
-        message->chunk_data.size == 0U ||
-        message->chunk_data.size > s_ota.image_size - s_ota.received) {
+        message->chunk_data.size == 0U || message->chunk_data.size > s_ota.image_size - s_ota.received) {
         return ESP_ERR_INVALID_ARG;
     }
     const size_t size = message->chunk_data.size;
@@ -114,7 +110,7 @@ esp_err_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result
 {
     (void)message;
     uint8_t actual_sha256[32];
-    size_t actual_size = 0U;
+    size_t  actual_size = 0U;
     if (result == NULL || !s_ota.active || s_ota.received != s_ota.image_size ||
         psa_hash_finish(&s_ota.hash, actual_sha256, sizeof(actual_sha256), &actual_size) != PSA_SUCCESS ||
         actual_size != sizeof(actual_sha256) ||
@@ -134,7 +130,7 @@ esp_err_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result
         return ESP_FAIL;
     }
     s_ota.active = false;
-    *result = 1U;
+    *result      = 1U;
     return ESP_OK;
 }
 
@@ -157,7 +153,7 @@ bool od2_ble_ota_active(void)
 void od2_ble_ota_confirm_running(void)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+    esp_ota_img_states_t   state   = ESP_OTA_IMG_UNDEFINED;
     if (running != NULL && esp_ota_get_state_partition(running, &state) == ESP_OK &&
         state == ESP_OTA_IMG_PENDING_VERIFY) {
         if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {

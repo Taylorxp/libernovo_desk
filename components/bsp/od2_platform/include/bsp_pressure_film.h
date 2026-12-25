@@ -40,4 +40,4 @@ bool bsp_pressure_film_read(bsp_pressure_film_sample_t *sample);
 }
 #endif
 
-#endif /* OD2_PLATFORM_BSP_PRESSURE_FILM_H */
+#endif /* !OD2_PLATFORM_BSP_PRESSURE_FILM_H */

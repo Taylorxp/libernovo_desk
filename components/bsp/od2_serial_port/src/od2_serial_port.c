@@ -18,9 +18,9 @@ enum {
     SERIAL_PORT_RX_BUFFER_BYTES = 256U,
 };
 
-static const char* TAG = "od2_serial_port";
-static bool s_started;
-static bool s_installed;
+static const char *TAG = "od2_serial_port";
+static bool        s_started;
+static bool        s_installed;
 
 /* 安装驱动并启用驱动发送模式；重复调用保持幂等，供 console 启动时调用。 */
 esp_err_t od2_serial_port_start(void)
@@ -44,9 +44,9 @@ esp_err_t od2_serial_port_start(void)
     /* 文本日志也改走驱动 TX 环形缓冲，与二进制接口共用 tx_mux，避免两条发送路径交错。 */
     usb_serial_jtag_vfs_use_driver();
     s_started = true;
-    APP_LOGI(TAG, "USB serial port started: tx_buffer=%u rx_buffer=%u",
-             (unsigned int)SERIAL_PORT_TX_BUFFER_BYTES,
-             (unsigned int)SERIAL_PORT_RX_BUFFER_BYTES);
+    APP_LOGI(
+        TAG, "USB serial port started: tx_buffer=%u rx_buffer=%u", (unsigned int)SERIAL_PORT_TX_BUFFER_BYTES,
+        (unsigned int)SERIAL_PORT_RX_BUFFER_BYTES);
     return ESP_OK;
 }
 
@@ -62,12 +62,12 @@ void od2_serial_port_stop(void)
         (void)usb_serial_jtag_driver_uninstall();
     }
     s_installed = false;
-    s_started = false;
+    s_started   = false;
     APP_LOGI(TAG, "USB serial port stopped");
 }
 
 /* 转发原始接收字节；未启动时返回 0，避免访问未安装的驱动。 */
-int od2_serial_port_read_bytes(void* buffer, uint32_t length, uint32_t ticks_to_wait)
+int od2_serial_port_read_bytes(void *buffer, uint32_t length, uint32_t ticks_to_wait)
 {
     if (buffer == NULL || length == 0U || !s_started || !usb_serial_jtag_is_driver_installed()) {
         return 0;
@@ -77,7 +77,7 @@ int od2_serial_port_read_bytes(void* buffer, uint32_t length, uint32_t ticks_to_
 }
 
 /* 通过驱动环形缓冲整块发送；写入长度不足表示超时未写入，不拆出半帧。 */
-esp_err_t od2_serial_port_write_binary(const uint8_t* data, size_t length, uint32_t ticks_to_wait)
+esp_err_t od2_serial_port_write_binary(const uint8_t *data, size_t length, uint32_t ticks_to_wait)
 {
     if (data == NULL || length == 0U || length > (size_t)SERIAL_PORT_TX_BUFFER_BYTES) {
         return ESP_ERR_INVALID_ARG;

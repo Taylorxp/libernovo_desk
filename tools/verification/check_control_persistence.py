@@ -28,7 +28,7 @@ for name in functions:
         raise RuntimeError(f"Cannot locate real production function {name}")
     parts.append(found.group())
 types = []
-for tag in ("control_operation", "control_command_history_entry"):
+for tag in ("control_operation", "control_command_history_entry", "control_step"):
     types.append(re.search(r"^typedef struct " + tag + r"\s*\{.*?^}\s*" + tag + r"_t;",control,re.M|re.S).group())
 
 HOST = r"""

@@ -9,4 +9,4 @@
 
 const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(void);
 
-#endif /* OD2_M0603_DRIVER_ADAPTER_H */
+#endif /* !OD2_M0603_DRIVER_ADAPTER_H */

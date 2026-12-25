@@ -11,35 +11,35 @@
 
 #include "esp_err.h"
 
-#define OD2_GEAR_COUNT 4U
-#define OD2_REQUEST_ID_BYTES 65U
-#define OD2_KEYBOARD_DEFAULT_SPEED_RPM 40U
-#define OD2_KEYBOARD_MAX_SPEED_RPM 210U
-#define OD2_KEYBOARD_MAX_ACCELERATION_MS_PER_RPM 255U
-#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_DEFAULT_RAW 1400U /**< 速度环母线电流遇阻默认阈值，对应二档。 */
-#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW 1U /**< 速度环母线电流遇阻最小阈值。 */
-#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW 32767U /**< 速度环母线电流遇阻最大阈值。 */
-#define OD2_KEYBOARD_STALL_LEVEL_MIN 1U /**< 遇阻档位下限，一档最灵敏。 */
-#define OD2_KEYBOARD_STALL_LEVEL_MAX 4U /**< 遇阻档位上限，四档最钝。 */
-#define OD2_KEYBOARD_STALL_LEVEL_1_RAW 1000U /**< 一档母线电流遇阻阈值原始值，最灵敏。 */
-#define OD2_KEYBOARD_STALL_LEVEL_2_RAW 1400U /**< 二档母线电流遇阻阈值原始值，与驱动默认值一致。 */
-#define OD2_KEYBOARD_STALL_LEVEL_3_RAW 1800U /**< 三档母线电流遇阻阈值原始值。 */
-#define OD2_KEYBOARD_STALL_LEVEL_4_RAW 2200U /**< 四档母线电流遇阻阈值原始值，最钝。 */
+#define OD2_GEAR_COUNT                                    4U
+#define OD2_REQUEST_ID_BYTES                              65U
+#define OD2_KEYBOARD_DEFAULT_SPEED_RPM                    40U
+#define OD2_KEYBOARD_MAX_SPEED_RPM                        210U
+#define OD2_KEYBOARD_MAX_ACCELERATION_MS_PER_RPM          255U
+#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_DEFAULT_RAW 1400U  /**< 速度环母线电流遇阻默认阈值，对应二档。 */
+#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW     1U     /**< 速度环母线电流遇阻最小阈值。 */
+#define OD2_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW     32767U /**< 速度环母线电流遇阻最大阈值。 */
+#define OD2_KEYBOARD_STALL_LEVEL_MIN                      1U     /**< 遇阻档位下限，一档最灵敏。 */
+#define OD2_KEYBOARD_STALL_LEVEL_MAX                      4U     /**< 遇阻档位上限，四档最钝。 */
+#define OD2_KEYBOARD_STALL_LEVEL_1_RAW                    1000U  /**< 一档母线电流遇阻阈值原始值，最灵敏。 */
+#define OD2_KEYBOARD_STALL_LEVEL_2_RAW                    1400U  /**< 二档母线电流遇阻阈值原始值，与驱动默认值一致。 */
+#define OD2_KEYBOARD_STALL_LEVEL_3_RAW                    1800U  /**< 三档母线电流遇阻阈值原始值。 */
+#define OD2_KEYBOARD_STALL_LEVEL_4_RAW                    2200U  /**< 四档母线电流遇阻阈值原始值，最钝。 */
 
-#define OD2_PRESSURE_LEVEL_MIN 1U /**< 压力膜防撞档位下限，一档最灵敏。 */
-#define OD2_PRESSURE_LEVEL_MAX 3U /**< 压力膜防撞档位上限，三档最钝。 */
-#define OD2_PRESSURE_DELTA_MIN_RAW 1U    /**< 压力膜触发偏差下限，单位 ADC 计数。 */
-#define OD2_PRESSURE_DELTA_MAX_RAW 2000U /**< 压力膜触发偏差上限，单位 ADC 计数，沿用参考工程设计范围。 */
-#define OD2_PRESSURE_LEVEL_1_DELTA_RAW 200U /**< 一档触发偏差，最灵敏；暂定值需实机标定。 */
-#define OD2_PRESSURE_LEVEL_2_DELTA_RAW 400U /**< 二档触发偏差，出厂默认，与参考工程一致。 */
-#define OD2_PRESSURE_LEVEL_3_DELTA_RAW 800U /**< 三档触发偏差，最钝；暂定值需实机标定。 */
+#define OD2_PRESSURE_LEVEL_MIN         1U    /**< 压力膜防撞档位下限，一档最灵敏。 */
+#define OD2_PRESSURE_LEVEL_MAX         3U    /**< 压力膜防撞档位上限，三档最钝。 */
+#define OD2_PRESSURE_DELTA_MIN_RAW     1U    /**< 压力膜触发偏差下限，单位 ADC 计数。 */
+#define OD2_PRESSURE_DELTA_MAX_RAW     2000U /**< 压力膜触发偏差上限，单位 ADC 计数，沿用参考工程设计范围。 */
+#define OD2_PRESSURE_LEVEL_1_DELTA_RAW 200U  /**< 一档触发偏差，最灵敏；暂定值需实机标定。 */
+#define OD2_PRESSURE_LEVEL_2_DELTA_RAW 400U  /**< 二档触发偏差，出厂默认，与参考工程一致。 */
+#define OD2_PRESSURE_LEVEL_3_DELTA_RAW 800U  /**< 三档触发偏差，最钝；暂定值需实机标定。 */
 
-#define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM 15U
-#define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM 50U
+#define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM     15U
+#define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM     50U
 #define OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM 30U
-#define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM 10U
-#define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM 800U
-#define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_DEFAULT_MM 20U
+#define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM      10U
+#define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM      800U
+#define OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_DEFAULT_MM  20U
 
 /**
  * @brief 把遇阻档位换算为母线电流遇阻阈值原始值。
@@ -140,48 +140,48 @@ typedef enum od2_command_type {
 
 /** 统一命令对象，尺寸固定以便跨队列和系统通知传递。 */
 typedef struct od2_command {
-    od2_command_type_t type;
+    od2_command_type_t   type;
     od2_command_source_t source;
-    int32_t int_value;
-    float float_value;
-    bool bool_value; /**< 设备命令布尔参数；位置目标不再用它切换物理回零。 */
-    uint32_t request_id;
-    char request_text[OD2_REQUEST_ID_BYTES];
+    int32_t              int_value;
+    float                float_value;
+    bool                 bool_value; /**< 设备命令布尔参数；位置目标不再用它切换物理回零。 */
+    uint32_t             request_id;
+    char                 request_text[OD2_REQUEST_ID_BYTES];
 } od2_command_t;
 
 /** JCB35N 桌面控制器错误码，数值与控制器错误码表一致；0 表示无故障。 */
 typedef enum od2_desk_error_code {
-    OD2_DESK_ERROR_NONE = 0x00,                     /**< 无错误。 */
-    OD2_DESK_ERROR_E01_M1_OVERCURRENT = 0x01,       /**< M1 过流。 */
-    OD2_DESK_ERROR_E02_M2_OVERCURRENT = 0x02,       /**< M2 过流。 */
-    OD2_DESK_ERROR_E03_M3_OVERCURRENT = 0x03,       /**< M3 过流。 */
-    OD2_DESK_ERROR_E04_M4_OVERCURRENT = 0x04,       /**< M4 过流。 */
-    OD2_DESK_ERROR_E05_M5_OVERCURRENT = 0x05,       /**< M5 过流。 */
-    OD2_DESK_ERROR_E06_M6_OVERCURRENT = 0x06,       /**< M6 过流。 */
+    OD2_DESK_ERROR_NONE                     = 0x00, /**< 无错误。 */
+    OD2_DESK_ERROR_E01_M1_OVERCURRENT       = 0x01, /**< M1 过流。 */
+    OD2_DESK_ERROR_E02_M2_OVERCURRENT       = 0x02, /**< M2 过流。 */
+    OD2_DESK_ERROR_E03_M3_OVERCURRENT       = 0x03, /**< M3 过流。 */
+    OD2_DESK_ERROR_E04_M4_OVERCURRENT       = 0x04, /**< M4 过流。 */
+    OD2_DESK_ERROR_E05_M5_OVERCURRENT       = 0x05, /**< M5 过流。 */
+    OD2_DESK_ERROR_E06_M6_OVERCURRENT       = 0x06, /**< M6 过流。 */
     OD2_DESK_ERROR_E07_M1_HALL_DISCONNECTED = 0x07, /**< M1 霍尔信号断。 */
     OD2_DESK_ERROR_E08_M2_HALL_DISCONNECTED = 0x08, /**< M2 霍尔信号断。 */
     OD2_DESK_ERROR_E09_M3_HALL_DISCONNECTED = 0x09, /**< M3 霍尔信号断。 */
     OD2_DESK_ERROR_E10_M4_HALL_DISCONNECTED = 0x0A, /**< M4 霍尔信号断。 */
     OD2_DESK_ERROR_E11_M5_HALL_DISCONNECTED = 0x0B, /**< M5 霍尔信号断。 */
     OD2_DESK_ERROR_E12_M6_HALL_DISCONNECTED = 0x0C, /**< M6 霍尔信号断。 */
-    OD2_DESK_ERROR_E13_CTL_LINK = 0x0D,             /**< AB 控制器通讯中断。 */
-    OD2_DESK_ERROR_H01_WORK_PROTECTION = 0x0E,      /**< 工作制保护。 */
-    OD2_DESK_ERROR_H01_OVERHEAT = 0x0F,             /**< 过热保护。 */
-    OD2_DESK_ERROR_LOC_KEY_LOCK = 0x10,             /**< 手控器按键锁定。 */
+    OD2_DESK_ERROR_E13_CTL_LINK             = 0x0D, /**< AB 控制器通讯中断。 */
+    OD2_DESK_ERROR_H01_WORK_PROTECTION      = 0x0E, /**< 工作制保护。 */
+    OD2_DESK_ERROR_H01_OVERHEAT             = 0x0F, /**< 过热保护。 */
+    OD2_DESK_ERROR_LOC_KEY_LOCK             = 0x10, /**< 手控器按键锁定。 */
 } od2_desk_error_code_t;
 
 /** 桌面状态。 */
 typedef struct od2_desk_snapshot {
-    bool online;
-    bool moving;
-    bool moving_down; /**< 最近受理的桌面运动方向为下降；用于压力膜防撞判定。 */
-    bool moving_up;   /**< 最近受理的桌面运动方向为上升；用于压力膜上顶防撞判定。 */
-    bool height_valid;
-    bool target_valid; /**< target_mm 是否已由显式定高命令建立。 */
-    bool error_valid;
-    int32_t height_mm;
-    int32_t target_mm;         /**< 最近一次显式定高目标，仅 target_valid 为真时有效。 */
-    uint8_t error_code;        /**< 当前锁存的桌面错误码，0 表示无故障。 */
+    bool     online;
+    bool     moving;
+    bool     moving_down; /**< 最近受理的桌面运动方向为下降；用于压力膜防撞判定。 */
+    bool     moving_up;   /**< 最近受理的桌面运动方向为上升；用于压力膜上顶防撞判定。 */
+    bool     height_valid;
+    bool     target_valid; /**< target_mm 是否已由显式定高命令建立。 */
+    bool     error_valid;
+    int32_t  height_mm;
+    int32_t  target_mm;        /**< 最近一次显式定高目标，仅 target_valid 为真时有效。 */
+    uint8_t  error_code;       /**< 当前锁存的桌面错误码，0 表示无故障。 */
     uint32_t sampled_ms;       /**< 最近一次高度帧采集时刻，单位 ms。 */
     uint32_t error_sampled_ms; /**< 最近一次错误帧采集时刻，单位 ms，仅供数码管短提示使用。 */
 } od2_desk_snapshot_t;
@@ -208,42 +208,42 @@ typedef enum od2_command_outcome {
 /** BLE 可读取的档位动作状态。 */
 typedef struct od2_gear_action_snapshot {
     od2_gear_action_status_t status;
-    uint8_t gear;
-    uint32_t os_error;
-    int32_t target_height_mm;
-    float target_keyboard_mm;
-    char request_id[OD2_REQUEST_ID_BYTES];
+    uint8_t                  gear;
+    uint32_t                 os_error;
+    int32_t                  target_height_mm;
+    float                    target_keyboard_mm;
+    char                     request_id[OD2_REQUEST_ID_BYTES];
 } od2_gear_action_snapshot_t;
 
 /** 统一控制服务对外发布的档位状态。 */
 typedef struct od2_control_snapshot {
-    bool gear_sequence_active;
-    uint8_t gear_phase;
-    uint16_t keyboard_speed_rpm; /**< 当前小桌板跟随、行程和回零共用速度，单位 rpm。 */
-    uint8_t desk_speed_limit; /**< 当前桌面速度上限协议值。 */
-    uint8_t desk_run_speed; /**< 当前桌面运行速度协议值。 */
-    bool desk_speed_limit_valid; /**< 是否存在可上报的桌面速度上限。 */
-    bool desk_run_speed_valid; /**< 是否存在可上报的桌面运行速度。 */
-    bool hand_child_lock; /**< 手控器本地童锁已启用；只屏蔽本地按键，不影响远程命令。 */
+    bool                       gear_sequence_active;
+    uint8_t                    gear_phase;
+    uint16_t                   keyboard_speed_rpm;     /**< 当前小桌板跟随、行程和回零共用速度，单位 rpm。 */
+    uint8_t                    desk_speed_limit;       /**< 当前桌面速度上限协议值。 */
+    uint8_t                    desk_run_speed;         /**< 当前桌面运行速度协议值。 */
+    bool                       desk_speed_limit_valid; /**< 是否存在可上报的桌面速度上限。 */
+    bool                       desk_run_speed_valid;   /**< 是否存在可上报的桌面运行速度。 */
+    bool                       hand_child_lock;        /**< 手控器本地童锁已启用；只屏蔽本地按键，不影响远程命令。 */
     od2_gear_action_snapshot_t gear_action;
-    uint16_t gear_heights_mm[OD2_GEAR_COUNT];
-    float gear_keyboard_mm[OD2_GEAR_COUNT];
-    bool command_active;
-    od2_command_type_t active_command_type;
-    char active_command_id[OD2_REQUEST_ID_BYTES];
-    od2_command_outcome_t last_command_outcome;
-    uint32_t last_command_os_error;
+    uint16_t                   gear_heights_mm[OD2_GEAR_COUNT];
+    float                      gear_keyboard_mm[OD2_GEAR_COUNT];
+    bool                       command_active;
+    od2_command_type_t         active_command_type;
+    char                       active_command_id[OD2_REQUEST_ID_BYTES];
+    od2_command_outcome_t      last_command_outcome;
+    uint32_t                   last_command_os_error;
 } od2_control_snapshot_t;
 
 /** 小桌板驱动通用能力。 */
 typedef enum od2_keyboard_driver_capability {
-    OD2_KEYBOARD_CAP_POSITION = 1U << 0,
-    OD2_KEYBOARD_CAP_HOMING = 1U << 1,
-    OD2_KEYBOARD_CAP_CURRENT = 1U << 2,
-    OD2_KEYBOARD_CAP_SPEED_LIMIT = 1U << 3,
-    OD2_KEYBOARD_CAP_EMERGENCY_STOP = 1U << 4,
-    OD2_KEYBOARD_CAP_ACCELERATION = 1U << 5,
-    OD2_KEYBOARD_CAP_CLEAR_FAULT = 1U << 6,
+    OD2_KEYBOARD_CAP_POSITION                 = 1U << 0,
+    OD2_KEYBOARD_CAP_HOMING                   = 1U << 1,
+    OD2_KEYBOARD_CAP_CURRENT                  = 1U << 2,
+    OD2_KEYBOARD_CAP_SPEED_LIMIT              = 1U << 3,
+    OD2_KEYBOARD_CAP_EMERGENCY_STOP           = 1U << 4,
+    OD2_KEYBOARD_CAP_ACCELERATION             = 1U << 5,
+    OD2_KEYBOARD_CAP_CLEAR_FAULT              = 1U << 6,
     OD2_KEYBOARD_CAP_SPEED_LOOP_STALL_CURRENT = 1U << 7,
 } od2_keyboard_driver_capability_t;
 
@@ -281,49 +281,49 @@ typedef enum od2_keyboard_motion_failure {
 
 /** 同一笔随动请求的目标与速度曲线；由控制任务提交，驱动复制后异步执行。 */
 typedef struct od2_keyboard_motion_request {
-    int32_t target_um; /**< 机械原点坐标中的绝对目标，单位 um，限制在普通行程内。 */
-    uint32_t deceleration_um; /**< 按距离比例减速的窗口，单位 um；0 保留普通定位曲线。 */
-    uint32_t cycle_id; /**< 非零随动周期标识，同一轮覆盖目标必须保持一致。 */
-    uint16_t settle_ms; /**< 到位后连续零速确认时间，单位 ms。 */
-    bool seek_retract_limit; /**< 0 mm 内收是否必须触发 GPIO41；TOF 调整不主动寻找开关。 */
+    int32_t  target_um;          /**< 机械原点坐标中的绝对目标，单位 um，限制在普通行程内。 */
+    uint32_t deceleration_um;    /**< 按距离比例减速的窗口，单位 um；0 保留普通定位曲线。 */
+    uint32_t cycle_id;           /**< 非零随动周期标识，同一轮覆盖目标必须保持一致。 */
+    uint16_t settle_ms;          /**< 到位后连续零速确认时间，单位 ms。 */
+    bool     seek_retract_limit; /**< 0 mm 内收是否必须触发 GPIO41；TOF 调整不主动寻找开关。 */
 } od2_keyboard_motion_request_t;
 
 /** 与具体驱动无关的小桌板状态快照。 */
 typedef struct od2_keyboard_snapshot {
-    bool online;
-    bool origin_valid;
-    bool limit_active;
-    bool moving;
-    bool fault;
-    bool fault_latched; /**< 硬件已恢复后仍由软件保持的故障锁存。 */
-    bool mode_failed; /**< 当前目标模式握手失败，可由新的控制请求恢复。 */
-    bool homing_failed;
-    bool outer_limit_reached;
-    bool speed_loop_active; /**< 小桌板是否处于速度环模式。 */
-    bool current_loop_active; /**< 速度运动结束后是否已确认进入电流环。 */
+    bool                 online;
+    bool                 origin_valid;
+    bool                 limit_active;
+    bool                 moving;
+    bool                 fault;
+    bool                 fault_latched; /**< 硬件已恢复后仍由软件保持的故障锁存。 */
+    bool                 mode_failed;   /**< 当前目标模式握手失败，可由新的控制请求恢复。 */
+    bool                 homing_failed;
+    bool                 outer_limit_reached;
+    bool                 speed_loop_active;   /**< 小桌板是否处于速度环模式。 */
+    bool                 current_loop_active; /**< 速度运动结束后是否已确认进入电流环。 */
     od2_keyboard_state_t state;
-    float position_mm;
-    float target_mm;
-    float velocity_rpm;
-    uint16_t current_ma;
-    int16_t iq_current_raw; /**< 电机反馈 Iq 电流原始值，不转换为 mA。 */
-    int16_t bus_current_raw; /**< 电机反馈母线电流原始值，供 D2 状态帧偏移 25 复用上报，不转换为 mA。 */
-    bool iq_current_valid; /**< Iq 反馈是否新鲜有效。 */
-    uint16_t speed_loop_stall_bus_current_raw; /**< 当前速度环母线电流遇阻阈值。 */
-    uint8_t speed_loop_stall_level; /**< 由母线阈值反查的遇阻档位 1..4，0 表示现场自定义阈值。 */
-    uint32_t iq_current_sampled_ms; /**< Iq 反馈采样时刻，单位 ms。 */
-    uint32_t iq_current_sequence; /**< Iq 反馈序号，用于识别新样本。 */
-    uint8_t acceleration_ms_per_rpm;
-    uint8_t fault_code;
-    uint8_t homing_phase;
-    uint32_t sampled_ms;
-    uint32_t velocity_sampled_ms; /**< 实际速度反馈时刻，单位 ms。 */
-    uint32_t position_sampled_ms; /**< 原始位置反馈时刻，单位 ms，不使用快照复制时间代替。 */
-    uint32_t motion_cycle_id; /**< 当前或最近一次随动运动周期，0 表示普通运动。 */
+    float                position_mm;
+    float                target_mm;
+    float                velocity_rpm;
+    uint16_t             current_ma;
+    int16_t              iq_current_raw;   /**< 电机反馈 Iq 电流原始值，不转换为 mA。 */
+    int16_t              bus_current_raw;  /**< 电机反馈母线电流原始值，供 D2 状态帧偏移 25 复用上报，不转换为 mA。 */
+    bool                 iq_current_valid; /**< Iq 反馈是否新鲜有效。 */
+    uint16_t             speed_loop_stall_bus_current_raw; /**< 当前速度环母线电流遇阻阈值。 */
+    uint8_t              speed_loop_stall_level;           /**< 由母线阈值反查的遇阻档位 1..4，0 表示现场自定义阈值。 */
+    uint32_t             iq_current_sampled_ms;            /**< Iq 反馈采样时刻，单位 ms。 */
+    uint32_t             iq_current_sequence;              /**< Iq 反馈序号，用于识别新样本。 */
+    uint8_t              acceleration_ms_per_rpm;
+    uint8_t              fault_code;
+    uint8_t              homing_phase;
+    uint32_t             sampled_ms;
+    uint32_t             velocity_sampled_ms;     /**< 实际速度反馈时刻，单位 ms。 */
+    uint32_t             position_sampled_ms;     /**< 原始位置反馈时刻，单位 ms，不使用快照复制时间代替。 */
+    uint32_t             motion_cycle_id;         /**< 当前或最近一次随动运动周期，0 表示普通运动。 */
     od2_keyboard_motion_failure_t motion_failure; /**< 对应周期的持久失败结果。 */
-    bool position_valid; /**< 逻辑位置是否可用于定位判断。 */
-    od2_keyboard_motion_phase_t motion_phase; /**< 当前执行阶段。 */
-    od2_keyboard_health_t health; /**< 当前健康分类。 */
+    bool                          position_valid; /**< 逻辑位置是否可用于定位判断。 */
+    od2_keyboard_motion_phase_t   motion_phase;   /**< 当前执行阶段。 */
+    od2_keyboard_health_t         health;         /**< 当前健康分类。 */
 } od2_keyboard_snapshot_t;
 
 /** 小桌板驱动回调表，所有函数在应用控制任务上下文串行调用。 */
@@ -345,21 +345,21 @@ typedef struct od2_keyboard_driver_ops {
 
 /** 小桌板驱动注册描述。 */
 typedef struct od2_keyboard_driver {
-    const char *identifier;
-    uint32_t capabilities;
-    float command_max_mm;
-    float structural_max_mm;
-    void *context;
+    const char                      *identifier;
+    uint32_t                         capabilities;
+    float                            command_max_mm;
+    float                            structural_max_mm;
+    void                            *context;
     const od2_keyboard_driver_ops_t *ops;
 } od2_keyboard_driver_t;
 
 /** TOF 单槽状态。 */
 typedef struct od2_tof_slot {
-    bool ready;
-    bool sample_present;
-    bool distance_valid;
-    bool too_close;
-    float distance_mm;
+    bool     ready;
+    bool     sample_present;
+    bool     distance_valid;
+    bool     too_close;
+    float    distance_mm;
     uint16_t error_code;
     uint32_t sampled_ms;
     uint32_t sample_sequence; /**< 新测距帧累计序号，重复轮询同一帧时不变。 */
@@ -381,37 +381,37 @@ typedef enum od2_follow_state {
 
 /** 全量只读系统快照。 */
 typedef struct od2_system_snapshot {
-    od2_desk_snapshot_t desk;
+    od2_desk_snapshot_t     desk;
     od2_keyboard_snapshot_t keyboard;
-    od2_tof_slot_t tof[3];
-    od2_follow_state_t follow_state;
-    bool follow_enabled;
-    bool mesh_provisioned;
-    bool ble_connected;
-    uint16_t initialized_mask;
-    uint16_t failed_mask;
-    esp_err_t component_error[OD2_COMPONENT_COUNT];
-    uint32_t sequence;
+    od2_tof_slot_t          tof[3];
+    od2_follow_state_t      follow_state;
+    bool                    follow_enabled;
+    bool                    mesh_provisioned;
+    bool                    ble_connected;
+    uint16_t                initialized_mask;
+    uint16_t                failed_mask;
+    esp_err_t               component_error[OD2_COMPONENT_COUNT];
+    uint32_t                sequence;
 } od2_system_snapshot_t;
 
 /** 稳定 OS 错误码。 */
 typedef enum od2_error_code {
-    OD2_ERROR_NONE = 0,
+    OD2_ERROR_NONE                  = 0,
     OD2_ERROR_COMPONENT_INIT_FAILED = 0x1001,
-    OD2_ERROR_KEYBOARD_NOT_HOMED = 0x1002,
-    OD2_ERROR_KEYBOARD_OUTER_STALL = 0x1003,
-    OD2_ERROR_TOF_UNAVAILABLE = 0x1004,
-    OD2_ERROR_BUSY = 0x1005,
-    OD2_ERROR_UNSUPPORTED = 0x1006,
-    OD2_ERROR_TIMEOUT = 0x1007,
-    OD2_ERROR_DESK_FAULT = 0x1008,
-    OD2_ERROR_KEYBOARD_FAULT = 0x1009,
-    OD2_ERROR_POSITION_NOT_REACHED = 0x100A,
-    OD2_ERROR_SUPERSEDED = 0x100B,
-    OD2_ERROR_PRESSURE_PROTECTION = 0x100C,
-    OD2_ERROR_HOMING_IN_PROGRESS = 0x100D,
-    OD2_ERROR_COMMAND_ID_CONFLICT = 0x100E,
-    OD2_ERROR_CANCELED_BY_STOP = 0x100F,
+    OD2_ERROR_KEYBOARD_NOT_HOMED    = 0x1002,
+    OD2_ERROR_KEYBOARD_OUTER_STALL  = 0x1003,
+    OD2_ERROR_TOF_UNAVAILABLE       = 0x1004,
+    OD2_ERROR_BUSY                  = 0x1005,
+    OD2_ERROR_UNSUPPORTED           = 0x1006,
+    OD2_ERROR_TIMEOUT               = 0x1007,
+    OD2_ERROR_DESK_FAULT            = 0x1008,
+    OD2_ERROR_KEYBOARD_FAULT        = 0x1009,
+    OD2_ERROR_POSITION_NOT_REACHED  = 0x100A,
+    OD2_ERROR_SUPERSEDED            = 0x100B,
+    OD2_ERROR_PRESSURE_PROTECTION   = 0x100C,
+    OD2_ERROR_HOMING_IN_PROGRESS    = 0x100D,
+    OD2_ERROR_COMMAND_ID_CONFLICT   = 0x100E,
+    OD2_ERROR_CANCELED_BY_STOP      = 0x100F,
     /* 非随动外伸过程中 TOF 检测到近障并停车时上报的受阻错误码。 */
     OD2_ERROR_TOF_OBSTACLE = 0x1010,
 } od2_error_code_t;
@@ -419,4 +419,4 @@ typedef enum od2_error_code {
 /** 编译期检查系统通知框架可承载命令对象。 */
 _Static_assert(sizeof(od2_command_t) <= 96U, "command exceeds notify payload");
 
-#endif /* OD2_CONTRACTS_H */
+#endif /* !OD2_CONTRACTS_H */

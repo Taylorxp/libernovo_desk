@@ -12,14 +12,14 @@
 #define JCB35N_PROTO_HEADER_SECOND 0xF1U /**< 命令帧头第二字节。 */
 #define JCB35N_PROTO_FRM_TAIL      0x7EU /**< 命令帧尾。 */
 
-#define JCB35N_PROTO_FUNCTION_QUERY_STS      0x07U /**< 查询状态功能码。 */
-#define JCB35N_PROTO_FUNCTION_MOVE_UP        0x01U /**< 上升功能码。 */
-#define JCB35N_PROTO_FUNCTION_MOVE_DOWN      0x02U /**< 下降功能码。 */
-#define JCB35N_PROTO_FUNCTION_STOP           0x0AU /**< 停止功能码。 */
-#define JCB35N_PROTO_FUNCTION_EMERGENCY_STOP 0x2BU /**< 急停功能码。 */
-#define JCB35N_PROTO_FUNCTION_MOVE_TO_HEIGHT 0x1BU /**< 移动到指定高度功能码。 */
-#define JCB35N_PROTO_FUNCTION_SET_SPD_LIMIT  0x13U /**< 设置速度上限功能码。 */
-#define JCB35N_PROTO_FUNCTION_SET_RUN_SPD    0x67U /**< 设置运行速度功能码。 */
+#define JCB35N_PROTO_FUNCTION_QUERY_STS        0x07U /**< 查询状态功能码。 */
+#define JCB35N_PROTO_FUNCTION_MOVE_UP          0x01U /**< 上升功能码。 */
+#define JCB35N_PROTO_FUNCTION_MOVE_DOWN        0x02U /**< 下降功能码。 */
+#define JCB35N_PROTO_FUNCTION_STOP             0x0AU /**< 停止功能码。 */
+#define JCB35N_PROTO_FUNCTION_EMERGENCY_STOP   0x2BU /**< 急停功能码。 */
+#define JCB35N_PROTO_FUNCTION_MOVE_TO_HEIGHT   0x1BU /**< 移动到指定高度功能码。 */
+#define JCB35N_PROTO_FUNCTION_SET_SPD_LIMIT    0x13U /**< 设置速度上限功能码。 */
+#define JCB35N_PROTO_FUNCTION_SET_RUN_SPD      0x67U /**< 设置运行速度功能码。 */
 #define JCB35N_PROTO_FUNCTION_OBSTACLE_RETRACT 0x68U /**< 执行遇阻回退功能码。 */
 
 /** 保存记忆位功能码表，下标为槽位 1-4。 */

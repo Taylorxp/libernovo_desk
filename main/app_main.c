@@ -15,17 +15,17 @@
 #include "od2_contracts.h"
 #include "od2_control.h"
 #include "od2_control_console.h"
-#include "od2_motor_console.h"
 #include "od2_desk_service.h"
+#include "od2_exchange.h"
 #include "od2_follow_service.h"
 #include "od2_hand_controller.h"
 #include "od2_keyboard.h"
 #include "od2_m0603_driver_adapter.h"
+#include "od2_motor_console.h"
 #include "od2_platform.h"
 #include "od2_serial_protocol.h"
 #include "od2_supervisor.h"
 #include "od2_tof_service.h"
-#include "od2_exchange.h"
 #include "od2_work_pool.h"
 
 static const char *TAG = "od2_main";
@@ -56,10 +56,9 @@ void app_main(void)
     }
     init_nvs();
     const od2_platform_init_result_t platform = od2_platform_init();
-    od2_supervisor_record(OD2_COMPONENT_PLATFORM,
-                          platform.desk_uart && platform.tray_uart && platform.limit_gpio && platform.pressure_adc
-                              ? ESP_OK
-                              : ESP_FAIL);
+    od2_supervisor_record(
+        OD2_COMPONENT_PLATFORM,
+        platform.desk_uart && platform.tray_uart && platform.limit_gpio && platform.pressure_adc ? ESP_OK : ESP_FAIL);
     od2_supervisor_record(OD2_COMPONENT_DESK, platform.desk_uart ? ESP_OK : ESP_FAIL);
 
     od2_supervisor_record(OD2_COMPONENT_DESK, od2_desk_service_start());
@@ -69,7 +68,8 @@ void app_main(void)
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_m0603_driver_adapter_register_console());
     od2_supervisor_record(OD2_COMPONENT_FOLLOW, od2_follow_service_start());
     const esp_err_t console_registration = od2_control_register_console_commands();
-    od2_supervisor_record(OD2_COMPONENT_SYSTEM, console_registration == ESP_OK ? od2_control_start() : console_registration);
+    od2_supervisor_record(
+        OD2_COMPONENT_SYSTEM, console_registration == ESP_OK ? od2_control_start() : console_registration);
     od2_supervisor_record(OD2_COMPONENT_HAND_CONTROLLER, od2_hand_controller_start());
     od2_supervisor_record(OD2_COMPONENT_BLE, od2_ble_start());
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_ble_register_console_commands());

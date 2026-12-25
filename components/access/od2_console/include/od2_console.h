@@ -27,8 +27,8 @@ void od2_console_set_protocol_control(od2_console_protocol_control_fn control);
 
 /** 调试命令名称、帮助文本和处理回调。 */
 typedef struct od2_console_command {
-    const char *name;
-    const char *help;
+    const char                    *name;
+    const char                    *help;
     od2_console_command_handler_fn handler;
 } od2_console_command_t;
 
@@ -37,6 +37,6 @@ esp_err_t od2_console_register_command(const od2_console_command_t *command);
 
 /** 启动 USB Serial/JTAG 调试终端。 */
 esp_err_t od2_console_start(void);
-void od2_console_stop(void);
+void      od2_console_stop(void);
 
-#endif /* OD2_CONSOLE_H */
+#endif /* !OD2_CONSOLE_H */

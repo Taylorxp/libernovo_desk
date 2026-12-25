@@ -2,18 +2,16 @@
  * @file jcb35n_proto.h
  * @brief JCB35N 升降桌 UART 命令帧协议编解码（纯协议逻辑，零 IDF 依赖）。
  *
- * 从 app_drivers/desk/jcb35n_desk 提炼（2026-10-22）：命令帧构造、校验和与
- * 响应流同步/校验/解码与 UART 传输无关，下沉为共享协议编解码组件，准入标准
- * 见 ARCHITECTURE.zh.md（零 IDF 依赖、host 可直编译、不得反向依赖）。
- * UART 收发等传输胶水留在驱动层 drv_jcb35n_cmd.c。
+ * JCB35N 驱动私有的纯 C 协议，供主机验证帧格式。UART 收发属于同一驱动；
+ * 上层只依赖 drv_jcb35n_desk.h 和反馈结构，不直接调用本协议。
  */
 
 #ifndef JCB35N_PROTO_H
 #define JCB35N_PROTO_H
 
+#include "drv_jcb35n_status.h"
 #include <stdbool.h>
 #include <stdint.h>
-#include "drv_jcb35n_status.h"
 
 /** @brief 命令帧最大长度（bytes）。 */
 #define JCB35N_PROTO_MAX_FRM_SZ 16U
@@ -22,16 +20,16 @@
  * @brief JCB35N 命令类型。
  */
 typedef enum jcb35n_proto_cmd {
-    JCB35N_PROTO_CMD_QUERY_STS = 0,  /**< 查询状态。 */
-    JCB35N_PROTO_CMD_MOVE_UP,        /**< 上升。 */
-    JCB35N_PROTO_CMD_MOVE_DOWN,      /**< 下降。 */
-    JCB35N_PROTO_CMD_STOP,           /**< 停止。 */
-    JCB35N_PROTO_CMD_EMERGENCY_STOP, /**< 急停。 */
-    JCB35N_PROTO_CMD_MOVE_TO_HEIGHT, /**< 移动到指定高度（参数为高度毫米）。 */
-    JCB35N_PROTO_CMD_SAVE_MEMORY,    /**< 保存记忆位（参数为槽位）。 */
-    JCB35N_PROTO_CMD_RUN_MEMORY,     /**< 运行到记忆位（参数为槽位）。 */
-    JCB35N_PROTO_CMD_SET_SPD_LIMIT,  /**< 设置速度上限（参数为 Type 字节 0-255）。 */
-    JCB35N_PROTO_CMD_SET_RUN_SPD,    /**< 设置运行速度（参数为 Type 字节 0-255）。 */
+    JCB35N_PROTO_CMD_QUERY_STS = 0,    /**< 查询状态。 */
+    JCB35N_PROTO_CMD_MOVE_UP,          /**< 上升。 */
+    JCB35N_PROTO_CMD_MOVE_DOWN,        /**< 下降。 */
+    JCB35N_PROTO_CMD_STOP,             /**< 停止。 */
+    JCB35N_PROTO_CMD_EMERGENCY_STOP,   /**< 急停。 */
+    JCB35N_PROTO_CMD_MOVE_TO_HEIGHT,   /**< 移动到指定高度（参数为高度毫米）。 */
+    JCB35N_PROTO_CMD_SAVE_MEMORY,      /**< 保存记忆位（参数为槽位）。 */
+    JCB35N_PROTO_CMD_RUN_MEMORY,       /**< 运行到记忆位（参数为槽位）。 */
+    JCB35N_PROTO_CMD_SET_SPD_LIMIT,    /**< 设置速度上限（参数为 Type 字节 0-255）。 */
+    JCB35N_PROTO_CMD_SET_RUN_SPD,      /**< 设置运行速度（参数为 Type 字节 0-255）。 */
     JCB35N_PROTO_CMD_OBSTACLE_RETRACT, /**< 执行遇阻回退（无参数，仅立柱运行时生效）。 */
 } jcb35n_proto_cmd_t;
 
@@ -72,4 +70,4 @@ uint8_t jcb35n_proto_build_cmd_frm(jcb35n_proto_cmd_t cmd, uint16_t param, uint8
 jcb35n_proto_parse_res_t
 jcb35n_proto_parse_resp(const uint8_t *dat, uint8_t size, uint8_t *consumed, jcb35n_proto_sts_t *sts);
 
-#endif /* JCB35N_PROTO_H */
+#endif /* !JCB35N_PROTO_H */

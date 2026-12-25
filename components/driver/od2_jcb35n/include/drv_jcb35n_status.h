@@ -14,4 +14,4 @@ typedef struct drv_jcb35n_sts {
     uint8_t raw_state;      /**< 未识别的响应功能码。 */
     uint8_t raw_err;        /**< 错误响应中的错误码。 */
 } drv_jcb35n_sts_t;
-#endif /* DRV_JCB35N_STATUS_H */
+#endif /* !DRV_JCB35N_STATUS_H */

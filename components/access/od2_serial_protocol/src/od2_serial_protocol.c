@@ -20,23 +20,23 @@
 #include "od2_contracts.h"
 #include "od2_desk_service.h"
 #include "od2_events.h"
+#include "od2_exchange.h"
 #include "od2_keyboard.h"
 #include "od2_pressure_guard.h"
 #include "od2_serial_port.h"
 #include "od2_tof_service.h"
-#include "od2_exchange.h"
 
 enum {
     PROTOCOL_TASK_STACK_BYTES = 4096U,
-    PROTOCOL_TASK_PRIORITY = 3U,
-    PROTOCOL_PERIOD_MS = 10U, /**< 状态帧周期与压力膜 10 ms 采样对齐。 */
-    FRAME_MAX_BYTES = 65U,
+    PROTOCOL_TASK_PRIORITY    = 3U,
+    PROTOCOL_PERIOD_MS        = 10U, /**< 状态帧周期与压力膜 10 ms 采样对齐。 */
+    FRAME_MAX_BYTES           = 65U,
     /* 43 字节基础状态 + 15 字节压力膜遥测（43..57）+ 1 字节桌面故障码（58），总长 59。 */
-    STATE_PAYLOAD_BYTES = 59U,
-    FRAME_HEADER_BYTES = 2U,
-    FRAME_CRC_BYTES = 2U,
-    FRAME_PREFIX_BYTES = 2U,
-    FRAME_WRITE_TIMEOUT_MS = 10U,
+    STATE_PAYLOAD_BYTES         = 59U,
+    FRAME_HEADER_BYTES          = 2U,
+    FRAME_CRC_BYTES             = 2U,
+    FRAME_PREFIX_BYTES          = 2U,
+    FRAME_WRITE_TIMEOUT_MS      = 10U,
     WRITE_ERROR_LOG_INTERVAL_US = 1000000,
 };
 
@@ -49,7 +49,7 @@ enum {
 #define COMMAND_ID_POSITION 0x07U
 /* 0x10 设置 Iq 绝对阈值；0x11 为 Iq 突变阈值，本分支未接入，保留编号仅用于回不支持。 */
 #define COMMAND_ID_COLLISION_THRESHOLD 0x10U
-#define COMMAND_ID_COLLISION_DELTA 0x11U
+#define COMMAND_ID_COLLISION_DELTA     0x11U
 /* 0x12 用一档/二档/三档语义设置 Iq 绝对阈值，避免上位机记忆原始值。 */
 #define COMMAND_ID_STALL_LEVEL 0x12U
 /* 0x13 用一档/二档/三档语义设置压力膜防撞触发偏差。 */
@@ -58,14 +58,14 @@ enum {
 #define COMMAND_ID_PRESSURE_CALIBRATE_A 0x14U
 #define COMMAND_ID_PRESSURE_CALIBRATE_B 0x15U
 
-static const char *TAG = "od2_protocol";
-static StaticTask_t s_task_control;
-static StackType_t s_task_stack[PROTOCOL_TASK_STACK_BYTES / sizeof(StackType_t)];
+static const char           *TAG = "od2_protocol";
+static StaticTask_t          s_task_control;
+static StackType_t           s_task_stack[PROTOCOL_TASK_STACK_BYTES / sizeof(StackType_t)];
 static volatile TaskHandle_t s_task;
-static volatile bool s_running;
-static uint32_t s_sequence;
-static portMUX_TYPE s_sequence_lock = portMUX_INITIALIZER_UNLOCKED;
-static int64_t s_last_write_error_log_us;
+static volatile bool         s_running;
+static uint32_t              s_sequence;
+static portMUX_TYPE          s_sequence_lock = portMUX_INITIALIZER_UNLOCKED;
+static int64_t               s_last_write_error_log_us;
 /* 记录是否已打印过母线电流字段上线日志，避免 50 Hz 周期重复打印。 */
 static bool s_bus_current_logged;
 /* 记录上次上报给上位机的桌面故障码，用于变化时打印一次日志。 */
@@ -81,11 +81,11 @@ typedef enum receive_state {
 } receive_state_t;
 
 static receive_state_t s_receive_state;
-static bool s_at_line_start = true;
-static uint8_t s_receive_body[FRAME_MAX_BYTES];
-static size_t s_receive_length;
-static size_t s_receive_target;
-static uint16_t s_receive_crc;
+static bool            s_at_line_start = true;
+static uint8_t         s_receive_body[FRAME_MAX_BYTES];
+static size_t          s_receive_length;
+static size_t          s_receive_target;
+static uint16_t        s_receive_crc;
 
 /* 计算 CRC16-CCITT-FALSE，覆盖 LEN、CMD 与 PAYLOAD。 */
 static uint16_t crc16_ccitt_false(const uint8_t *data, size_t length)
@@ -103,7 +103,7 @@ static uint16_t crc16_ccitt_false(const uint8_t *data, size_t length)
 /* 小端写整数字段，避免依赖结构体对齐。 */
 static void put_u16(uint8_t *buffer, size_t offset, uint16_t value)
 {
-    buffer[offset] = (uint8_t)(value & 0xFFU);
+    buffer[offset]      = (uint8_t)(value & 0xFFU);
     buffer[offset + 1U] = (uint8_t)(value >> 8);
 }
 
@@ -124,8 +124,7 @@ static int32_t millimeters_to_micrometers(float millimeters)
 static void log_write_failure(esp_err_t error)
 {
     const int64_t now_us = esp_timer_get_time();
-    if (s_last_write_error_log_us != 0 &&
-        now_us - s_last_write_error_log_us < (int64_t)WRITE_ERROR_LOG_INTERVAL_US) {
+    if (s_last_write_error_log_us != 0 && now_us - s_last_write_error_log_us < (int64_t)WRITE_ERROR_LOG_INTERVAL_US) {
         return;
     }
     s_last_write_error_log_us = now_us;
@@ -140,19 +139,19 @@ static void send_frame(uint8_t command, const uint8_t *payload, size_t payload_l
         return;
     }
     uint8_t line[FRAME_MAX_BYTES + FRAME_PREFIX_BYTES];
-    line[0] = '\r';
-    line[1] = '\n';
-    line[FRAME_PREFIX_BYTES] = FRAME_HEAD_0;
+    line[0]                       = '\r';
+    line[1]                       = '\n';
+    line[FRAME_PREFIX_BYTES]      = FRAME_HEAD_0;
     line[FRAME_PREFIX_BYTES + 1U] = FRAME_HEAD_1;
     line[FRAME_PREFIX_BYTES + 2U] = (uint8_t)length;
     line[FRAME_PREFIX_BYTES + 3U] = command;
     if (payload_length > 0U && payload != NULL) {
         memcpy(&line[FRAME_PREFIX_BYTES + 4U], payload, payload_length);
     }
-    const uint16_t crc = crc16_ccitt_false(&line[FRAME_PREFIX_BYTES + 2U], 1U + length);
+    const uint16_t crc                             = crc16_ccitt_false(&line[FRAME_PREFIX_BYTES + 2U], 1U + length);
     line[FRAME_PREFIX_BYTES + 4U + payload_length] = (uint8_t)(crc & 0xFFU);
     line[FRAME_PREFIX_BYTES + 5U + payload_length] = (uint8_t)(crc >> 8);
-    const esp_err_t result = od2_serial_port_write_binary(
+    const esp_err_t result                         = od2_serial_port_write_binary(
         line, FRAME_PREFIX_BYTES + 6U + payload_length, pdMS_TO_TICKS(FRAME_WRITE_TIMEOUT_MS));
     if (result != ESP_OK) {
         log_write_failure(result);
@@ -176,28 +175,27 @@ static void send_error(uint8_t command_id, uint8_t code)
 /* 组装并发送一帧状态；所有多字节字段按小端写入。 */
 static void publish_state(void)
 {
-    od2_desk_snapshot_t desk = { 0 };
+    od2_desk_snapshot_t     desk     = { 0 };
     od2_keyboard_snapshot_t keyboard = { 0 };
-    od2_tof_status_t tof = { 0 };
+    od2_tof_status_t        tof      = { 0 };
     (void)od2_desk_service_snapshot(&desk);
     (void)od2_keyboard_snapshot(&keyboard);
     (void)od2_tof_service_get_status(&tof);
 
-    const uint8_t desk_flags = (uint8_t)((desk.online ? 0x01U : 0U) | (desk.moving ? 0x02U : 0U) |
-                                         (desk.height_valid ? 0x04U : 0U) | (desk.target_valid ? 0x08U : 0U) |
-                                         (desk.error_valid ? 0x10U : 0U));
+    const uint8_t desk_flags =
+        (uint8_t)((desk.online ? 0x01U : 0U) | (desk.moving ? 0x02U : 0U) | (desk.height_valid ? 0x04U : 0U) |
+                  (desk.target_valid ? 0x08U : 0U) | (desk.error_valid ? 0x10U : 0U));
     /* bit8 为电机使能，当前分支快照没有该字段，恒按未使能输出。 */
     const uint16_t keyboard_flags =
         (uint16_t)((keyboard.online ? 0x001U : 0U) | (keyboard.origin_valid ? 0x002U : 0U) |
                    (keyboard.limit_active ? 0x004U : 0U) | (keyboard.moving ? 0x008U : 0U) |
                    (keyboard.homing_failed ? 0x010U : 0U) | (keyboard.outer_limit_reached ? 0x020U : 0U) |
                    (keyboard.fault ? 0x040U : 0U) | ((keyboard.fault_code & 0x80U) != 0U ? 0x080U : 0U));
-    const bool tof_present = tof.slot_count > 0U;
-    const od2_tof_slot_t slot = tof_present ? tof.slots[0] : (od2_tof_slot_t){ 0 };
-    const uint8_t tof_flags =
-        (uint8_t)((slot.ready ? 0x01U : 0U) | (slot.sample_present ? 0x02U : 0U) |
-                  (slot.distance_valid ? 0x04U : 0U) | (slot.too_close ? 0x08U : 0U) |
-                  (slot.error_code != 0U ? 0x10U : 0U));
+    const bool           tof_present = tof.slot_count > 0U;
+    const od2_tof_slot_t slot        = tof_present ? tof.slots[0] : (od2_tof_slot_t){ 0 };
+    const uint8_t        tof_flags =
+        (uint8_t)((slot.ready ? 0x01U : 0U) | (slot.sample_present ? 0x02U : 0U) | (slot.distance_valid ? 0x04U : 0U) |
+                  (slot.too_close ? 0x08U : 0U) | (slot.error_code != 0U ? 0x10U : 0U));
     const int32_t tof_mm = slot.distance_valid ? (int32_t)slot.distance_mm : -1;
 
     portENTER_CRITICAL(&s_sequence_lock);
@@ -251,7 +249,7 @@ static void publish_state(void)
     put_u16(payload, 56U, (uint16_t)pressure.raw_b);
     /* 偏移 58 上报桌面控制器当前故障码（如 0x0E/0x0F 显示 H01），无故障固定为 0。 */
     const uint8_t desk_error_code = desk.error_valid ? desk.error_code : 0U;
-    payload[58] = desk_error_code;
+    payload[58]                   = desk_error_code;
     if (desk_error_code != s_last_reported_desk_error_code) {
         APP_LOGI(TAG, "State frame desk fault code updated code=0x%02X", (unsigned)desk_error_code);
         s_last_reported_desk_error_code = desk_error_code;
@@ -309,11 +307,11 @@ static void handle_desk_motion(uint8_t command_id, const uint8_t *body, size_t b
     od2_command_t command = { .source = OD2_SOURCE_USB_CONSOLE };
     switch (body[2]) {
     case 1U:
-        command.type = OD2_CMD_DESK_UP;
+        command.type       = OD2_CMD_DESK_UP;
         command.bool_value = true;
         break;
     case 2U:
-        command.type = OD2_CMD_DESK_DOWN;
+        command.type       = OD2_CMD_DESK_DOWN;
         command.bool_value = true;
         break;
     case 0U:
@@ -330,8 +328,7 @@ static void handle_desk_motion(uint8_t command_id, const uint8_t *body, size_t b
 }
 
 /* 处理单个 32 位整数参数命令。 */
-static void handle_int_command(uint8_t command_id, const uint8_t *body, size_t body_length,
-                               od2_command_type_t type)
+static void handle_int_command(uint8_t command_id, const uint8_t *body, size_t body_length, od2_command_type_t type)
 {
     int32_t value = 0;
     if (!read_i32(body, body_length, &value)) {
@@ -339,8 +336,8 @@ static void handle_int_command(uint8_t command_id, const uint8_t *body, size_t b
         return;
     }
     const od2_command_t command = {
-        .type = type,
-        .source = OD2_SOURCE_USB_CONSOLE,
+        .type      = type,
+        .source    = OD2_SOURCE_USB_CONSOLE,
         .int_value = value,
     };
     dispatch_command(&command, command_id);
@@ -355,8 +352,8 @@ static void handle_keyboard_position(uint8_t command_id, const uint8_t *body, si
         return;
     }
     const od2_command_t command = {
-        .type = OD2_CMD_KEYBOARD_POSITION,
-        .source = OD2_SOURCE_USB_CONSOLE,
+        .type        = OD2_CMD_KEYBOARD_POSITION,
+        .source      = OD2_SOURCE_USB_CONSOLE,
         .float_value = value,
     };
     dispatch_command(&command, command_id);
@@ -366,7 +363,7 @@ static void handle_keyboard_position(uint8_t command_id, const uint8_t *body, si
 static void handle_empty_command(uint8_t command_id, od2_command_type_t type)
 {
     const od2_command_t command = {
-        .type = type,
+        .type   = type,
         .source = OD2_SOURCE_USB_CONSOLE,
     };
     dispatch_command(&command, command_id);
@@ -478,8 +475,8 @@ static bool feed_byte(uint8_t byte)
         }
         s_receive_target = byte;
         s_receive_length = 0U;
-        s_receive_crc = 0U;
-        s_receive_state = RECEIVE_BODY;
+        s_receive_crc    = 0U;
+        s_receive_state  = RECEIVE_BODY;
         return true;
     case RECEIVE_BODY:
         s_receive_body[s_receive_length++] = byte;
@@ -488,7 +485,7 @@ static bool feed_byte(uint8_t byte)
         }
         return true;
     case RECEIVE_CRC_LOW:
-        s_receive_crc = byte;
+        s_receive_crc   = byte;
         s_receive_state = RECEIVE_CRC_HIGH;
         return true;
     case RECEIVE_CRC_HIGH:
@@ -564,17 +561,18 @@ esp_err_t od2_serial_protocol_start(void)
     s_bus_current_logged = false;
     od2_console_set_byte_handler(protocol_byte_handler);
     s_running = true;
-    s_task = xTaskCreateStatic(protocol_task, "od2_protocol",
-                               PROTOCOL_TASK_STACK_BYTES / sizeof(StackType_t), NULL,
-                               PROTOCOL_TASK_PRIORITY, s_task_stack, &s_task_control);
+    s_task    = xTaskCreateStatic(
+        protocol_task, "od2_protocol", PROTOCOL_TASK_STACK_BYTES / sizeof(StackType_t), NULL, PROTOCOL_TASK_PRIORITY,
+        s_task_stack, &s_task_control);
     if (s_task == NULL) {
         s_running = false;
         od2_console_set_byte_handler(NULL);
         APP_LOGE(TAG, "Protocol task creation failed");
         return ESP_ERR_NO_MEM;
     }
-    APP_LOGI(TAG, "Binary protocol started: period_ms=%u payload=%u",
-             (unsigned int)PROTOCOL_PERIOD_MS, (unsigned int)STATE_PAYLOAD_BYTES);
+    APP_LOGI(
+        TAG, "Binary protocol started: period_ms=%u payload=%u", (unsigned int)PROTOCOL_PERIOD_MS,
+        (unsigned int)STATE_PAYLOAD_BYTES);
     return ESP_OK;
 }
 

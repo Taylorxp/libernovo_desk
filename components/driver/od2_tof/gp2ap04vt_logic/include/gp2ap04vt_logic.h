@@ -185,4 +185,4 @@ gp2ap04vt_logic_evaluate_cal_poll(uint32_t now_ms, uint32_t start_ms, bool dat_r
 }
 #endif
 
-#endif /* OD2_GP2AP04VT_LOGIC_H */
+#endif /* !OD2_GP2AP04VT_LOGIC_H */

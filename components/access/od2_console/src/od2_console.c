@@ -4,8 +4,8 @@
  */
 #include "od2_console.h"
 
-#include <stdbool.h>
 #include <ctype.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,21 +19,21 @@
 #include "od2_serial_port.h"
 
 enum {
-    CONSOLE_LINE_BYTES = 128U,
-    CONSOLE_MAX_COMMANDS = 20U,
+    CONSOLE_LINE_BYTES       = 128U,
+    CONSOLE_MAX_COMMANDS     = 20U,
     CONSOLE_TASK_STACK_BYTES = 4096U,
-    CONSOLE_TASK_PRIORITY = 5U,
+    CONSOLE_TASK_PRIORITY    = 5U,
 };
 
-static const char *TAG = "od2_console";
-static const od2_console_command_t *s_commands[CONSOLE_MAX_COMMANDS];
-static size_t s_command_count;
-static od2_console_byte_handler_fn s_byte_handler;
+static const char                     *TAG = "od2_console";
+static const od2_console_command_t    *s_commands[CONSOLE_MAX_COMMANDS];
+static size_t                          s_command_count;
+static od2_console_byte_handler_fn     s_byte_handler;
 static od2_console_protocol_control_fn s_protocol_control;
-static StaticTask_t s_task_control;
-static StackType_t s_task_stack[CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t)];
-static TaskHandle_t s_task;
-static bool s_started;
+static StaticTask_t                    s_task_control;
+static StackType_t                     s_task_stack[CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t)];
+static TaskHandle_t                    s_task;
+static bool                            s_started;
 
 /* 输出提示符并立即刷新，便于串口工具稳定显示。 */
 static void print_prompt(void)
@@ -76,8 +76,8 @@ static void print_version(void)
 /* 处理内置 proto 命令，协议开关动作由注入的回调执行。 */
 static void handle_proto_command(char *line)
 {
-    char action[8] = { 0 };
-    const int fields = line != NULL ? sscanf(line, "%*s %7s", action) : 0;
+    char      action[8] = { 0 };
+    const int fields    = line != NULL ? sscanf(line, "%*s %7s", action) : 0;
     if (s_protocol_control == NULL) {
         puts("proto: not supported");
         fflush(stdout);
@@ -155,10 +155,10 @@ static void dispatch_line(char *line)
 static void console_task(void *context)
 {
     (void)context;
-    char line[CONSOLE_LINE_BYTES] = { 0 };
-    size_t length = 0U;
-    uint8_t value = 0U;
-    bool skip_lf = false;
+    char    line[CONSOLE_LINE_BYTES] = { 0 };
+    size_t  length                   = 0U;
+    uint8_t value                    = 0U;
+    bool    skip_lf                  = false;
 
     print_help();
     print_prompt();
@@ -219,8 +219,8 @@ void od2_console_set_protocol_control(od2_console_protocol_control_fn control)
 
 esp_err_t od2_console_register_command(const od2_console_command_t *command)
 {
-    if (command == NULL || command->name == NULL || command->help == NULL ||
-        command->handler == NULL || command->name[0] == '\0' || s_started) {
+    if (command == NULL || command->name == NULL || command->help == NULL || command->handler == NULL ||
+        command->name[0] == '\0' || s_started) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_command_count >= CONSOLE_MAX_COMMANDS) {
@@ -244,8 +244,9 @@ esp_err_t od2_console_start(void)
         return ESP_FAIL;
     }
     s_started = true;
-    s_task = xTaskCreateStatic(console_task, "usb_console", CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t), NULL,
-                               CONSOLE_TASK_PRIORITY, s_task_stack, &s_task_control);
+    s_task    = xTaskCreateStatic(
+        console_task, "usb_console", CONSOLE_TASK_STACK_BYTES / sizeof(StackType_t), NULL, CONSOLE_TASK_PRIORITY,
+        s_task_stack, &s_task_control);
     if (s_task == NULL) {
         s_started = false;
         od2_serial_port_stop();

@@ -9,10 +9,10 @@
 #include "od2_events.h"
 #include "od2_exchange.h"
 
-static const char *TAG = "od2_supervisor";
+static const char           *TAG = "od2_supervisor";
 static od2_component_state_t s_states[OD2_COMPONENT_COUNT];
-static esp_err_t s_errors[OD2_COMPONENT_COUNT];
-static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+static esp_err_t             s_errors[OD2_COMPONENT_COUNT];
+static portMUX_TYPE          s_lock = portMUX_INITIALIZER_UNLOCKED;
 
 void od2_supervisor_record(od2_component_t component, esp_err_t error)
 {
@@ -24,12 +24,13 @@ void od2_supervisor_record(od2_component_t component, esp_err_t error)
     s_states[component] = error == ESP_OK ? OD2_COMPONENT_READY : OD2_COMPONENT_FAILED;
     portEXIT_CRITICAL(&s_lock);
     if (error != ESP_OK) {
-        ESP_LOGE(TAG, "Component failure id=%u error=%s os_error=0x%08x", (unsigned)component,
-                 esp_err_to_name(error), (unsigned)OD2_ERROR_COMPONENT_INIT_FAILED);
+        ESP_LOGE(
+            TAG, "Component failure id=%u error=%s os_error=0x%08x", (unsigned)component, esp_err_to_name(error),
+            (unsigned)OD2_ERROR_COMPONENT_INIT_FAILED);
         const od2_component_fault_event_t event = {
             .component = component,
             .esp_error = error,
-            .os_error = OD2_ERROR_COMPONENT_INIT_FAILED,
+            .os_error  = OD2_ERROR_COMPONENT_INIT_FAILED,
         };
         (void)od2_exchange_fault(&event);
     }
@@ -42,7 +43,7 @@ bool od2_supervisor_snapshot(od2_system_snapshot_t *snapshot)
     }
     portENTER_CRITICAL(&s_lock);
     snapshot->initialized_mask = 0U;
-    snapshot->failed_mask = 0U;
+    snapshot->failed_mask      = 0U;
     for (size_t index = 0U; index < OD2_COMPONENT_COUNT; ++index) {
         snapshot->component_error[index] = s_errors[index];
         if (s_states[index] == OD2_COMPONENT_READY) {

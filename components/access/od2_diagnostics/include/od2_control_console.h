@@ -10,4 +10,4 @@
 /** 注册桌面、键盘、档位、跟随和状态命令。 */
 esp_err_t od2_control_register_console_commands(void);
 
-#endif /* OD2_CONTROL_CONSOLE_H */
+#endif /* !OD2_CONTROL_CONSOLE_H */

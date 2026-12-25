@@ -1,0 +1,206 @@
+{
+  "revision_basis": "A fb06f62; B 的格式规则与结构指标; 当前目标工作树的归一化源码指纹见各文件。",
+  "review_scope": "A 基线 92 个自有 C/H 经相同 clang-format 19.1.2 格式化后有 75 个结构候选。目标 101 个自有 C/H、70 个候选；目录、名称和职责发生变化，净差不是简单等量删除。仅对列出的特定源码版本与项作人工处置；函数大于 60 行、文件大于 600 行、文件级可变 static 大于 5 项时必须重新复核。",
+  "files": {
+    "components/access/od2_ble/src/od2_ble_mesh.c": {
+      "sha256": "6fbce95fca5e1a526421f64539e77faa172426f41ae5203f22790ca8a4f74f9d",
+      "findings": {
+        "state": "模型、元素、厂商操作表作为 SDK 长寿命配置，TID/重置阶段/直连并发标记为运行态；不把静态模型重复分配。"
+      }
+    },
+    "components/access/od2_ble/src/od2_ble_protocol.c": {
+      "sha256": "38d70660814ccb3fe7b4e209111a31d7952901d8deb47c0d1dde339a1fa5d646",
+      "findings": {
+        "function:tick_unpair": "解绑状态机等待 OTA 等业务和 TX 排空，确保回执先送、再重置广播；不可将发送成功等同手机接收。",
+        "function:send_message_control": "先编码消息再按实际 MTU 切片，在失败/重试时释放发送锁；若改变线程上下文须量化这段等待。",
+        "function:send_state": "将多个域快照投影为全量或增量兼容 JSON/DeskMessage，再编码发送；字段来源及空值语义应逐项比较。",
+        "function:dispatch_legacy": "LegacyObject 兼容命令选择器涵盖桌板、键盘、跟随、设置与状态请求；静态映射时必须保留键、类型和受理语义。",
+        "function:od2_ble_protocol_start": "初始化协议静态队列、发送锁、在途/去重上下文和任务；返回前须保留失败路径可解释。",
+        "state": "帧缓冲、分片重组、序列号、在途请求与同步锁是不同寿命的数据；不能仅靠局部统计合并或压缩 RAM。",
+        "file": "连续负责兼容接入、消息映射、状态生成和发送，属已知拆分债务；不得把网络 I/O 的耗时转嫁给控制周期。"
+      }
+    },
+    "components/access/od2_console/src/od2_console.c": {
+      "sha256": "d6faf3458e0f46561ed6cbb86c35febfb66eb3df0f1d1775f2a72a38c8cf9f40",
+      "findings": {
+        "state": "命令注册表、USB 字节接入、协议开关不同于业务状态；只在控制台管理注册和执行。任务生存期及停止顺序需单独验证。"
+      }
+    },
+    "components/access/od2_diagnostics/od2_control_console.c": {
+      "sha256": "07781d6386ea1caa48084ef9f8f338b0e09b51380405f17864aa71308dec803f",
+      "findings": {
+        "function:handle_keyboard_command": "文本命令解析位置/速度/加速度/回零等子命令，再提交到控制入口；保留用户命令拼写及参数含义。",
+        "function:handle_status_command": "USB 状态命令依次读取桌/键盘/压力/随动/控制与资源统计并打印带单位的诊断行。不写控制状态；这些分开读的快照非同一全局时间点。若增加独立输出格式，可拆只读打印单元，不引入业务状态。"
+      }
+    },
+    "components/access/od2_hand_controller/src/od2_hand_controller.c": {
+      "sha256": "2848fe4b3a714e345931c605159134a7bb8f821cf75a1639c0bdc03c76efddaa",
+      "findings": {
+        "function:update_display": "同一个 GN1650 画面的优先顺序：故障/复位/档位提示/桌高，不在此写运动状态；若拆分，应先固定提示抢占顺序。",
+        "state": "消抖、长按/组合键、显示闪烁等状态共同属于手控器扫描周期；输出命令通过交换区。需保留时序测试，不把扫描锁当业务锁。",
+        "file": "输入手势与其即时显示反馈由一个设备接入管理；若拆出显示器策略，须保证复位、童锁、档位闪烁优先级。"
+      }
+    },
+    "components/access/od2_serial_protocol/src/od2_serial_protocol.c": {
+      "sha256": "5d0eeaceadb284181807e79e7513f93f0a0f842f357333d845e4115429e0be25",
+      "findings": {
+        "function:publish_state": "串口兼容协议把多个域快照按既定字段顺序编码成一帧；保留协议入口，不借格式迁移更改数据单位或帧长度。",
+        "function:handle_command_frame": "串口输入按历史 opcode 做长度/参数校验，路由至受理或错误回执；不能改命令号及 ACK 时机。",
+        "state": "RX 半帧、CRC 和序列计数与串口协议上下文同寿命；共享序号有锁，静态存储不属于控制业务。"
+      }
+    },
+    "components/bsp/od2_platform/src/od2_platform.c": {
+      "sha256": "f646fba3ff077735cabfa1be9cdb7d5034cf4e8000026de63fa46564ee442d41",
+      "findings": {
+        "state": "UART/限位/电源桥/ADC 板级就绪标记、读数与 handle 是 OD2 板资源；业务层不接管初始化或重配。"
+      }
+    },
+    "components/core/od2_control/src/od2_control.c": {
+      "sha256": "a733919cda007c9ce229e415b4ddf095aa565414f63b2dbddea5ae1dbeeffe35",
+      "findings": {
+        "function:prv_filtered_tof_distance": "单一采样窗口按有效时间戳去重并求抗离群距离；空值、样本不足和过期不应变成可用避障距离。",
+        "function:start_gear": "同一档位事务依据当前随动所有权、轴反馈及起始运动选择第一阶段；失败的停机和回执顺序不能仅为缩行而改。",
+        "function:tick_gear": "档位阶段推进统一检查速度、余量、到位、卡滞和阶段超时，结束后提交原请求终态。宜以状态转换测试为后续拆分前提。",
+        "function:execute_command": "受理先检查重复标识、回零/压力互锁与参数，再分发、维护在途和受理回执；幂等和实际执行终态须区分，词法审查不证明物理停止。",
+        "function:after_dispatch": "在控制上下文发受理响应、做手动操作的接管与在途动作终结，并将五项标量偏好投递持久化；其受理和最终保存结果为不同事件。真实 continuation 与 writer 差分测试分别验收，不能把该函数再交给后台运行。",
+        "function:control_task": "控制周期内取有界命令、轮询两轴、检查 TOF/压力、推进档位与随动并刷新快照；保留因果顺序，执行尾延迟需实机采样。",
+        "function:od2_control_start": "初始化偏好、保护、状态和交换入口，最后建立任务并处理失败；启动期读取与稳定运行期写入应分别审查。",
+        "state": "调度器、各动作/档位状态、TOF 去噪、去重历史及带锁快照属于不同子职责。单写控制入口仍保留历史体量，后续拆状态结构不能增加写者。",
+        "file": "保留 A 的运动仲裁、档位状态机、压力接管、随动和执行终态次序；是明确的拆分债务，不将文件长度或编译通过视为机电行为等价。"
+      }
+    },
+    "components/device/od2_keyboard_device/od2_m0603_driver_adapter.c": {
+      "sha256": "b99647c740ec33057f3af9c714d61763ab92c99e5df2fee4d24e854abea29f38",
+      "findings": {
+        "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。"
+      }
+    },
+    "components/device/od2_tof_service/src/od2_tof_service.c": {
+      "sha256": "73bafaaba8b17f2d4abbc3e2309f84d9f3acc22bbe7e2717d36378b1fd63e7ed",
+      "findings": {
+        "state": "采样任务/发布锁与最新 TOF 状态共用服务生命周期；控制仅读取已发布副本。"
+      }
+    },
+    "components/domain/od2_desk_service/src/od2_desk_service.c": {
+      "sha256": "54a123385502891b4f4c636d3e82090ec8f0bf0b0578280e469a1872a4eb5ffe",
+      "findings": {
+        "function:od2_desk_service_handle": "桌控命令枚举分别映射到 JCB35N 原有命令及快速反馈窗口；反馈获取不等于动作完成，不在迁移中改 UART 命令序。",
+        "state": "串口反馈、手控刷新、启动查询和带锁快照属于桌轴状态；时间窗口逻辑不能由 transport 并行写。"
+      }
+    },
+    "components/domain/od2_follow_service/src/od2_follow_service.c": {
+      "sha256": "0efd0ea93cf9d7e32be2b3f2fd49c918a224c2eaa159d900279ebb9d2c9a718e",
+      "findings": {
+        "function:command_safe_follow_target": "同一随动周期用过滤距离、有效样本、机械边界与当前方向决定停机或新目标；改变该顺序需要台架回归。",
+        "state": "距离窗口、高度基线、循环、反向确认和终态序号各属随动域；跨任务状态复制经锁，不共享内部变量。",
+        "file": "跟随状态机、距离/高度输入滤波及结果上报共同保持 A 随动语义；拆算法前需覆盖失样、反转和到位边界。"
+      }
+    },
+    "components/domain/od2_keyboard/src/od2_keyboard.c": {
+      "sha256": "fecb489981d4b559c13c7fc6f1699013ca7ca9987c0c5094b278228d10e4eb6a",
+      "findings": {
+        "function:refresh_snapshot": "读取设备单份遥测后在锁内更新键盘公共快照，故障/原点映射及日志不交给网络读者写。",
+        "function:od2_keyboard_handle": "原有命令表在回零状态、位置上限与保护条件下调用注册设备；为兼容保留各 case 的错误及拒绝行为。",
+        "state": "设备表、启动保护、归零请求和带锁快照归键盘域；注册期与运行期不能混用。"
+      }
+    },
+    "components/domain/od2_pressure_guard/src/od2_pressure_guard.c": {
+      "sha256": "02128b28d86f739b56fd04f76d631d3ce264b59441d4e4b1c02bdd8f2ade885e",
+      "findings": {
+        "function:prv_calibrate_stationary": "要求静止且桌轴反馈新鲜，并过滤压力触发后才累计自动/手动校准；顺序及取消语义属保护条件。",
+        "function:od2_pressure_guard_tick": "采样、触发确认、当前事务撤退/停止/失败、静止校准推进在一次 tick 中有序执行；重构不能抢先清活动保护。",
+        "state": "保护状态、校准和日志节流归压力域，发布遥测使用独立锁；日志节流不是保护重试。",
+        "file": "沿用 A 双路压力膜防护事务、静止校准和遥测，避免把联锁误移到共享慢路径；阈值与动作边界须台架核验。"
+      }
+    },
+    "components/driver/od2_gn1650/od2_gn1650.c": {
+      "sha256": "4157e9321323c8f69bf901b86ba8bd5b2bff463983f55a89e96787317127525a",
+      "findings": {
+        "state": "显示缓冲、按键采样和 ACK/错误计数由 GN1650 接口拥有；GPIO 时序不可与其他调用任意交错。"
+      }
+    },
+    "components/driver/od2_m0603/drv_m0603b223_motor.c": {
+      "sha256": "7ddb92f3c04480f8f0287488edf023cae1433ffb1ce7f50f727ce258cc54a0e1",
+      "findings": {
+        "function:process_mode_control": "电机模式切换按制动、选择控制模式、配置同步、反馈确认的条件推进；保留失败回退和时间门限。",
+        "function:process_homing": "回零从释放限位、停稳、重新寻零、消抖到确认原点，各分支共享一次物理操作；不能仅以位置数值替代限位。",
+        "function:accept_frame": "按设备响应类型更新状态、位置、反馈电流或配置同步，故障帧单列；解帧成功不等于运动达成。",
+        "function:desired_speed": "基于目标误差、限位与方向选择当前速度请求；包含逼近和停止分支，检查单位不变。",
+        "function:update_assist_control_state": "手推助力用速度滤波、方向、位置和当前模式共同判定切入/退出；没有台架证据不改变控制律。",
+        "function:drv_m0603b223_motor_poll": "唯一电机轮询路径接收反馈、采限位、检查故障/回零、推进模式并发送；不能拆出第二个 UART 写者。",
+        "function:drv_m0603b223_motor_set_motion": "检查准备、故障和目标运动，更新运动请求/模式；配置动作与当前数据面分离。",
+        "file": "M0603 的单设备状态机、反馈、回零、助力与限位互相关联；文件体量是后续负担，拆分须先做硬件闭环/故障回归。"
+      }
+    },
+    "components/driver/od2_m0603/od2_m0603_config.c": {
+      "sha256": "3ec92aeb9a11ebaf662853bb9c61ce384c370e9278d6a1c57ee43596eae27690",
+      "findings": {
+        "function:od2_m0603_config_load": "读取不同 NVS 历史版本，根据校验与标记迁移同一驱动配置；不可批量改 key、默认值覆盖顺序或结构布局。",
+        "function:od2_m0603_config_set_param": "一个参数枚举对应一个范围/位掩码，修改后统验配置；保留兼容参数和单位。"
+      }
+    },
+    "components/driver/od2_m0603/od2_m0603_link.c": {
+      "sha256": "1e598578545143f632cb5cc1a7e8fed9db2df78edac90dbd93a7131afa78566e",
+      "findings": {
+        "function:update_snapshot": "从电机实例取配置和遥测，锁内更新跨任务副本，再作日志；保持读取者无法改变 UART 状态。",
+        "function:update_speed_loop_progress_stall": "按实际运动、观测到的原始位置和时间窗判断速度环进度堵转，需保留 A 的启动宽限和制动结果。",
+        "function:execute_command": "唯一链路任务消费紧急/普通设备命令，转换到运动、回零、驱动参数和故障控制；不由 BLE/Control 直接写串口。",
+        "state": "紧急/普通邮箱、静态任务、遥测副本、锁、速度环保护参考和延迟保存各有既定寿命；不可并入普通消息池。",
+        "file": "M0603 通信所有者及其就地运动保护不可抢占性拆成多个写者；保留调度隔离，时序/最大等待交给台架。"
+      }
+    },
+    "components/driver/od2_m0603/protocol/src/m0603b223_proto.c": {
+      "sha256": "12bb951ecd3cd5db2a66f89ca820dc1710d2f10ba5cbcb6526ad2307612623d0",
+      "findings": {
+        "function:m0603b223_proto_parse": "按设备功能码解析固定长度大端字段并校验 CRC；由电机驱动私有持有，拆分时保留每种响应边界。"
+      }
+    },
+    "components/driver/od2_tof/gp2ap04vt_porting/drv_gp2ap04vt_measurement.c": {
+      "sha256": "5935b91d85ad67e35f37c71912d96d4781fba8ca1c09b7af84aba1bd0e88190f",
+      "findings": {
+        "function:read_slot_impl_": "传感器测量依次检查槽、ranging 标记、硬件读写、状态和滤波；I²C 错误与无效距离需区分。"
+      }
+    },
+    "components/network/desk_ble/desk_ble_frame.c": {
+      "sha256": "623f97c5caca3894825c9c8f754d0050e6fdf77caf32af1a0ead7636f3f16963",
+      "findings": {
+        "function:read_field": "Desk BLE 帧解析依据 wire type 处理长度/序号/CRC/未知字段，不能按语言风格改 wire 编号。"
+      }
+    },
+    "components/network/desk_ble/desk_ble_identity.c": {
+      "sha256": "f8978be859571dc316950fe0270c8805b21991763efd183bd7148ba0a6b765be",
+      "findings": {
+        "function:desk_ble_identity_decode": "解码产品标识与枚举（含 packed/repeated），跳过未知字段、验证最终结构，保留客户端兼容顺序。"
+      }
+    },
+    "components/network/desk_ble/desk_ble_legacy.c": {
+      "sha256": "03fcd33a852eff76b8e10cdcaea959ba27b9bbf2080f25caf6c75a2a9b44e751",
+      "findings": {
+        "function:read_value": "LegacyObject 值解码含数字有效性、UTF-8 校验、递归容器与失败释放；单次所有权转移必须成对。"
+      }
+    },
+    "components/network/desk_ble/desk_ble_message.c": {
+      "sha256": "c8f3f69f37e7037c545367c101e8dbe1e97cd0068cae2c5749334a838cb2e1d4",
+      "findings": {
+        "function:read_state": "DeskMessage state 分派桌轴、小桌板、步进、档位和动作字段，预留未知字段；按原字段号保留向前兼容。",
+        "function:desk_ble_message_decode": "根据消息类型读取 command、response、state 或 event 并跳过未知 wire 字段；保留编码合同。",
+        "file": "与 proto 对应的手写 codec，包含多个消息子结构；大型文件可按消息拆而不能改变共享 wire 格式。"
+      }
+    },
+    "components/network/od2_ble_host/od2_ble_host.c": {
+      "sha256": "ddba00f5fa15807201a7bfa9ca5567b3ee98c2cd5ce7315b0fd32c66ce132abc",
+      "findings": {
+        "function:gap_event": "NimBLE 平台回调按事件类型更新链路/订阅、MTU/重连和退网门控；平台执行上下文不是业务单写者。",
+        "function:od2_ble_host_start": "按既定顺序注册 GATT、启动共享 Host、准备 Mesh/直连并回滚创建失败；严禁重复初始化共享栈。",
+        "state": "连接/MTU/CCC、静态包缓存、Host 同步与解绑代次属于 transport；应用动作结果不能由该状态替代。",
+        "file": "保留 A NimBLE Direct 与 Mesh 共 Host 的接入回调及生命周期；按协议拆分后仍须验证连接顺序与解绑。"
+      }
+    },
+    "components/preferences/od2_AppStored/src/od2_app_stored.c": {
+      "sha256": "fa8e32211d1e4ad144dd12d04964c03f8be9d99d239b04b5435851ede4769cf1",
+      "findings": {
+        "function:od2_app_stored_load": "加载默认值、历史 NVS 记录和用户修改位后作迁移；保留未配置与显式修改的区分，不能因布局重构而覆盖用户设置。"
+      }
+    }
+  }
+}

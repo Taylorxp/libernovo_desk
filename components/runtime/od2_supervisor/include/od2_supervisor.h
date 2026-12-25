@@ -14,4 +14,4 @@ void od2_supervisor_record(od2_component_t component, esp_err_t error);
 bool od2_supervisor_snapshot(od2_system_snapshot_t *snapshot);
 bool od2_supervisor_component_ready(od2_component_t component);
 
-#endif /* OD2_SUPERVISOR_H */
+#endif /* !OD2_SUPERVISOR_H */

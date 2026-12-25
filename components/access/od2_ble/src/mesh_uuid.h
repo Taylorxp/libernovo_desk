@@ -24,11 +24,10 @@ extern "C" {
  * @param[out] oob 完整十六字节 Static OOB 输出缓冲区。
  * @return 派生并复制成功返回 true，密码运算失败返回 false。
  */
-bool od2_mesh_derive_static_oob(const uint8_t uuid[OD2_MESH_UUID_LENGTH],
-                                uint8_t oob[OD2_MESH_STATIC_OOB_LENGTH]);
+bool od2_mesh_derive_static_oob(const uint8_t uuid[OD2_MESH_UUID_LENGTH], uint8_t oob[OD2_MESH_STATIC_OOB_LENGTH]);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* OD2_BLE_MESH_UUID_H */
+#endif /* !OD2_BLE_MESH_UUID_H */

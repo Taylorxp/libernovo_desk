@@ -17,30 +17,30 @@ extern "C" {
 
 /** 控制任务每拍提供给压力膜保护组件的只读系统视图。 */
 typedef struct od2_pressure_guard_view {
-    const od2_desk_snapshot_t *desk;         /**< 桌面快照，调用方保证在本次调用期间有效。 */
-    const od2_keyboard_snapshot_t *keyboard; /**< 小桌板快照，调用方保证在本次调用期间有效。 */
-    bool controls_idle;                      /**< 无档位、待执行桌面命令或已受理动作时为 true。 */
-    uint32_t now_ms;                         /**< 控制任务当前单调时刻，单位 ms。 */
+    const od2_desk_snapshot_t     *desk;          /**< 桌面快照，调用方保证在本次调用期间有效。 */
+    const od2_keyboard_snapshot_t *keyboard;      /**< 小桌板快照，调用方保证在本次调用期间有效。 */
+    bool                           controls_idle; /**< 无档位、待执行桌面命令或已受理动作时为 true。 */
+    uint32_t                       now_ms;        /**< 控制任务当前单调时刻，单位 ms。 */
 } od2_pressure_guard_view_t;
 
 /** 压力膜保护组件本拍要求控制层执行的动作。 */
 typedef struct od2_pressure_guard_action {
-    bool takeover;        /**< 本拍首次触发，控制层需取消旧运动与随动。 */
-    bool active;          /**< 保护事务仍在进行，运动命令应被拒绝。 */
-    bool stop_desk;       /**< 需要输出桌面急停。 */
-    bool stop_keyboard;   /**< 需要输出小桌板急停。 */
-    bool retract_desk;    /**< 需要向升降控制盒发送原生遇阻回退指令（0x68）。 */
+    bool takeover;      /**< 本拍首次触发，控制层需取消旧运动与随动。 */
+    bool active;        /**< 保护事务仍在进行，运动命令应被拒绝。 */
+    bool stop_desk;     /**< 需要输出桌面急停。 */
+    bool stop_keyboard; /**< 需要输出小桌板急停。 */
+    bool retract_desk;  /**< 需要向升降控制盒发送原生遇阻回退指令（0x68）。 */
 } od2_pressure_guard_action_t;
 
 /** 压力膜遥测快照：原始值、滤波值、空载基准与触发偏差，供协议任务跨任务读取。 */
 typedef struct od2_pressure_guard_snapshot {
-    int16_t raw_a;          /**< A 路原始 ADC 计数，0..4095；-1 表示尚未取得或无效。 */
-    int16_t raw_b;          /**< B 路原始 ADC 计数，0..4095；-1 表示尚未取得或无效。 */
-    int16_t filtered_a_raw; /**< A 路滤波值，单位 ADC 计数；-1 表示尚未取得。 */
-    int16_t filtered_b_raw; /**< B 路滤波值，单位 ADC 计数；-1 表示尚未取得。 */
-    int16_t baseline_a_raw; /**< A 路空载基准，单位 ADC 计数；-1 表示尚未建立。 */
-    int16_t baseline_b_raw; /**< B 路空载基准，单位 ADC 计数；-1 表示尚未建立。 */
-    uint16_t delta_raw;     /**< 当前触发偏差；档位由 od2_pressure_level_from_delta_raw() 反查。 */
+    int16_t  raw_a;          /**< A 路原始 ADC 计数，0..4095；-1 表示尚未取得或无效。 */
+    int16_t  raw_b;          /**< B 路原始 ADC 计数，0..4095；-1 表示尚未取得或无效。 */
+    int16_t  filtered_a_raw; /**< A 路滤波值，单位 ADC 计数；-1 表示尚未取得。 */
+    int16_t  filtered_b_raw; /**< B 路滤波值，单位 ADC 计数；-1 表示尚未取得。 */
+    int16_t  baseline_a_raw; /**< A 路空载基准，单位 ADC 计数；-1 表示尚未建立。 */
+    int16_t  baseline_b_raw; /**< B 路空载基准，单位 ADC 计数；-1 表示尚未建立。 */
+    uint16_t delta_raw;      /**< 当前触发偏差；档位由 od2_pressure_level_from_delta_raw() 反查。 */
 } od2_pressure_guard_snapshot_t;
 
 /**
@@ -63,8 +63,7 @@ void od2_pressure_guard_stop(void);
  * @param[out] action 本拍动作输出，非空；无动作时全部为 false。
  * @note 只能在控制任务上下文串行调用，内部每 10 ms 实际采样一次。
  */
-void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view,
-                             od2_pressure_guard_action_t *action);
+void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view, od2_pressure_guard_action_t *action);
 
 /**
  * @brief 判断保护期间是否需要拒绝该命令。
@@ -83,8 +82,7 @@ bool od2_pressure_guard_blocks_command(const od2_command_t *command);
  * @param[in] desk 当前桌面快照，可为空；为空时按方向未知保守处理。
  * @note 仅在空闲状态生效；旧动作或配置命令不会解除屏蔽。
  */
-void od2_pressure_guard_note_motion(const od2_command_t *command,
-                                    const od2_desk_snapshot_t *desk);
+void od2_pressure_guard_note_motion(const od2_command_t *command, const od2_desk_snapshot_t *desk);
 
 /**
  * @brief 设置压力膜越限保护开关，供跟随调桌期间临时屏蔽误触发。
@@ -130,4 +128,4 @@ void od2_pressure_guard_snapshot(od2_pressure_guard_snapshot_t *snapshot);
 }
 #endif
 
-#endif /* OD2_PRESSURE_GUARD_H */
+#endif /* !OD2_PRESSURE_GUARD_H */

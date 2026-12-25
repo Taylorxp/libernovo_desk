@@ -24,14 +24,14 @@ typedef enum {
 typedef struct {
     od2_notice_kind_t kind;
     union {
-        od2_command_result_t result;
-        od2_operation_outcome_t outcome;
-        od2_state_changed_event_t state;
+        od2_command_result_t        result;
+        od2_operation_outcome_t     outcome;
+        od2_state_changed_event_t   state;
         od2_component_fault_event_t fault;
     } data;
 } od2_notice_t;
 
-/** 统计按路由区分满/未上线；水位指消息个数，不是栈字节。 */
+/** @brief 统计按路由区分满/未上线；水位指消息个数，不是栈字节。 */
 typedef struct {
     uint32_t offered, delivered, full, closed, discarded, peak, max_wait_ms;
 } od2_route_stats_t;
@@ -44,17 +44,17 @@ void od2_exchange_open(od2_endpoint_t endpoint, bool open);
 bool od2_exchange_command(const od2_command_t *command);
 typedef struct {
     od2_command_t command;
-    bool canceled;
+    bool          canceled;
 } od2_delivery_t;
 /** @brief 仅 Control 取出一个 FIFO 项；超时无项返回 false，canceled 项不得驱动设备。 */
 bool od2_exchange_take_command(od2_delivery_t *delivery, uint32_t timeout_ms);
-/** 仅 Control 等待配置写时使用；dispatch 成败必须随后交给 finish_stop。 */
+/** @brief 仅 Control 等待配置写时使用；dispatch 成败必须随后交给 finish_stop。 */
 bool od2_exchange_take_stop(od2_command_t *stop);
 /** @brief 仅 Control 回填紧急通道的实际分发结果；成功才使被超越的旧运动失效。 */
 void od2_exchange_finish_stop(bool dispatched);
-/** @brief 置入 Direct 受理结果；不向 BLE 转发非 Direct 来源。 */
+/** @brief Direct 且带请求 ID 时尝试入队；非 Direct 或无请求 ID 是无需路由的成功空操作。 */
 bool od2_exchange_result(const od2_command_result_t *result);
-/** @brief 置入关联原 request/action ID 的执行终态，不假定远端收达。 */
+/** @brief 为有请求 ID 的 Direct 请求投递终态；成功不保证无线送达，非 Direct 不入队。 */
 bool od2_exchange_outcome(const od2_operation_outcome_t *outcome);
 /** @brief 提交状态变更提示；满载返回 false，可由后续快照重同步。 */
 bool od2_exchange_state(const od2_state_changed_event_t *state);
@@ -66,11 +66,11 @@ bool od2_exchange_take_notice(od2_notice_t *notice);
 bool od2_exchange_gear(const od2_mesh_gear_event_t *gear);
 /** @brief 仅 Mesh owner 读取档位意图；调用者获得内联副本。 */
 bool od2_exchange_take_gear(od2_mesh_gear_event_t *gear);
-/** 手控器只发布最新 UI 样本；不直接写 Control 快照，读取消费由唯一 Control 完成。 */
+/** @brief 手控器只发布最新 UI 样本；不直接写 Control 快照，读取消费由唯一 Control 完成。 */
 void od2_exchange_hand_lock(bool locked);
 /** @brief 仅 Control 获取并清除最新样本标记；无变化返回 false。 */
 bool od2_exchange_take_hand_lock(bool *locked);
 /** @brief 对端点的投递/drop/水位/等待统计作线程安全拷贝。 */
 void od2_exchange_statistics(od2_endpoint_t endpoint, od2_route_stats_t *out);
 
-#endif /* OD2_EXCHANGE_H */
+#endif /* !OD2_EXCHANGE_H */

@@ -97,7 +97,7 @@ size_t desk_ble_frame_wire_limit(uint32_t att_mtu)
  */
 size_t desk_ble_frame_fragment_limit(uint32_t att_mtu)
 {
-    const size_t value_bytes = desk_ble_frame_wire_limit(att_mtu);
+    const size_t value_bytes          = desk_ble_frame_wire_limit(att_mtu);
     const size_t frame_overhead_bytes = DESK_BLE_FRAME_MAX_BYTES - DESK_BLE_FRAGMENT_MAX_BYTES;
 
     return value_bytes > frame_overhead_bytes ? value_bytes - frame_overhead_bytes : 0U;

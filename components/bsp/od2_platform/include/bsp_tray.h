@@ -20,4 +20,4 @@ bool bsp_tray_m0603b223_write(const uint8_t *data, size_t size);
 bool bsp_tray_m0603b223_wait_tx_done(uint32_t timeout_ms);
 bool bsp_tray_m0603b223_read(uint8_t *data, size_t capacity, size_t *size);
 
-#endif /* OD2_PLATFORM_BSP_TRAY_H */
+#endif /* !OD2_PLATFORM_BSP_TRAY_H */

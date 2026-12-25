@@ -21,7 +21,7 @@
 
 static const char *const TAG = "drv_gp2ap04vt";
 
-#define GP2AP04VT_WARN_INTERVAL_US (1000 * 1000)
+#define GP2AP04VT_WARN_INTERVAL_US      (1000 * 1000)
 #define GP2AP04VT_DISTANCE_LOG_DELTA_MM 1.0F
 
 static int64_t last_warn_us_[DRV_GP2AP04VT_MAX_SLOTS];

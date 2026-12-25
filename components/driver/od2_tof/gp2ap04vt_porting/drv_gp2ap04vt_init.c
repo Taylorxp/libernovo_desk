@@ -24,7 +24,7 @@ static const char *const TAG = "drv_gp2ap04vt";
 /* 传感器数量来自 features.cmake，允许在 1..3 之间匹配实际硬件拓扑。 */
 #ifndef CONFIG_APP_TOF_SENSOR_COUNT
 #define CONFIG_APP_TOF_SENSOR_COUNT 1
-#endif
+#endif /* !CONFIG_APP_TOF_SENSOR_COUNT */
 #define GP2AP04VT_SENSOR_CNT ((size_t)CONFIG_APP_TOF_SENSOR_COUNT)
 
 static drv_gp2ap04vt_slot_t slots_[DRV_GP2AP04VT_MAX_SLOTS];

@@ -15,23 +15,23 @@
 #include "od2_board.h"
 
 enum {
-    GN1650_SYSTEM_COMMAND = 0x48U,
+    GN1650_SYSTEM_COMMAND   = 0x48U,
     GN1650_READ_KEY_COMMAND = 0x49U,
-    GN1650_DISPLAY_OFF = 0x00U,
-    GN1650_DISPLAY_ON = 0x11U,
-    GN1650_RESET_DELAY_MS = 60U,
-    GN1650_SETUP_DELAY_US = 5U,
-    GN1650_PHASE_DELAY_US = 10U,
-    GN1650_DIGIT_COUNT = 4U,
+    GN1650_DISPLAY_OFF      = 0x00U,
+    GN1650_DISPLAY_ON       = 0x11U,
+    GN1650_RESET_DELAY_MS   = 60U,
+    GN1650_SETUP_DELAY_US   = 5U,
+    GN1650_PHASE_DELAY_US   = 10U,
+    GN1650_DIGIT_COUNT      = 4U,
 };
 
 static const char *TAG = "gn1650";
-static bool s_started;
-static bool s_display_valid;
-static char s_display_text[3];
-static uint8_t s_decimal_point_mask;
-static uint32_t s_read_failure_count;
-static uint32_t s_unknown_key_count;
+static bool        s_started;
+static bool        s_display_valid;
+static char        s_display_text[3];
+static uint8_t     s_decimal_point_mask;
+static uint32_t    s_read_failure_count;
+static uint32_t    s_unknown_key_count;
 
 /* 产生两线协议起始条件。 */
 static void bus_start(void)
@@ -126,17 +126,17 @@ esp_err_t od2_gn1650_start(void)
     (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
     const gpio_config_t dio_config = {
         .pin_bit_mask = 1ULL << OD2_HAND_DIO_GPIO,
-        .mode = GPIO_MODE_INPUT_OUTPUT_OD,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .mode         = GPIO_MODE_INPUT_OUTPUT_OD,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
     };
     const gpio_config_t clk_config = {
         .pin_bit_mask = 1ULL << OD2_HAND_CLK_GPIO,
-        .mode = GPIO_MODE_OUTPUT_OD,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .mode         = GPIO_MODE_OUTPUT_OD,
+        .pull_up_en   = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
+        .intr_type    = GPIO_INTR_DISABLE,
     };
     if (gpio_config(&dio_config) != ESP_OK || gpio_config(&clk_config) != ESP_OK) {
         ESP_LOGE(TAG, "GPIO initialization failed");
@@ -157,12 +157,12 @@ esp_err_t od2_gn1650_start(void)
         (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
         return ESP_FAIL;
     }
-    s_started = true;
+    s_started       = true;
     s_display_valid = true;
     memcpy(s_display_text, "   ", sizeof(s_display_text));
     s_decimal_point_mask = 0U;
     s_read_failure_count = 0U;
-    s_unknown_key_count = 0U;
+    s_unknown_key_count  = 0U;
     ESP_LOGI(TAG, "Keypad initialized");
     return ESP_OK;
 }
@@ -173,7 +173,7 @@ void od2_gn1650_stop(void)
     if (s_started) {
         (void)write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_OFF);
     }
-    s_started = false;
+    s_started       = false;
     s_display_valid = false;
     (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
     (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
@@ -183,35 +183,63 @@ void od2_gn1650_stop(void)
 static uint8_t segment_for(char value)
 {
     switch (value) {
-    case '0': return 0x3FU;
-    case '1': return 0x06U;
-    case '2': return 0x5BU;
-    case '3': return 0x4FU;
-    case '4': return 0x66U;
-    case '5': return 0x6DU;
-    case '6': return 0x7DU;
-    case '7': return 0x07U;
-    case '8': return 0x7FU;
-    case '9': return 0x6FU;
-    case 'A': return 0x77U;
-    case 'C': return 0x39U;
-    case 'E': return 0x79U;
-    case 'F': return 0x71U;
-    case 'G': return 0x3DU;
-    case 'H': return 0x76U;
-    case 'L': return 0x38U;
+    case '0':
+        return 0x3FU;
+    case '1':
+        return 0x06U;
+    case '2':
+        return 0x5BU;
+    case '3':
+        return 0x4FU;
+    case '4':
+        return 0x66U;
+    case '5':
+        return 0x6DU;
+    case '6':
+        return 0x7DU;
+    case '7':
+        return 0x07U;
+    case '8':
+        return 0x7FU;
+    case '9':
+        return 0x6FU;
+    case 'A':
+        return 0x77U;
+    case 'C':
+        return 0x39U;
+    case 'E':
+        return 0x79U;
+    case 'F':
+        return 0x71U;
+    case 'G':
+        return 0x3DU;
+    case 'H':
+        return 0x76U;
+    case 'L':
+        return 0x38U;
     // 小写 b 使用七段字形，供清配对时显示 bLE；显示日志复用调用入口。
-    case 'b': return 0x7cU;
-    case 'N': return 0x54U;
-    case 'O': return 0x3FU;
-    case 'P': return 0x73U;
-    case 'R': return 0x50U;
-    case 'S': return 0x6DU;
-    case 'T': return 0x78U;
-    case 'U': return 0x3EU;
-    case '-': return 0x40U;
-    case ' ': return 0x00U;
-    default: return 0x00U;
+    case 'b':
+        return 0x7cU;
+    case 'N':
+        return 0x54U;
+    case 'O':
+        return 0x3FU;
+    case 'P':
+        return 0x73U;
+    case 'R':
+        return 0x50U;
+    case 'S':
+        return 0x6DU;
+    case 'T':
+        return 0x78U;
+    case 'U':
+        return 0x3EU;
+    case '-':
+        return 0x40U;
+    case ' ':
+        return 0x00U;
+    default:
+        return 0x00U;
     }
 }
 
@@ -244,18 +272,15 @@ esp_err_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_mask
         digit_segment_with_point(text[1], (point_mask & 0x02U) != 0U),
         digit_segment_with_point(text[2], (point_mask & 0x04U) != 0U),
     };
-    bool written = write_command(digit_command(0U), segments[0]) &&
-                   write_command(digit_command(1U), segments[1]) &&
-                   write_command(digit_command(2U), segments[2]) &&
-                   write_command(digit_command(3U), 0U);
+    bool written = write_command(digit_command(0U), segments[0]) && write_command(digit_command(1U), segments[1]) &&
+                   write_command(digit_command(2U), segments[2]) && write_command(digit_command(3U), 0U);
     written = written && write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_ON);
     if (written) {
         memcpy(s_display_text, text, sizeof(s_display_text));
         s_decimal_point_mask = point_mask;
-        s_display_valid = true;
+        s_display_valid      = true;
         // 仅在画面实际变化时输出调试日志，缓存命中不会打印。
-        ESP_LOGD(TAG, "Display frame=%c%c%c dp_mask=0x%02X", text[0], text[1], text[2],
-                 (unsigned)point_mask);
+        ESP_LOGD(TAG, "Display frame=%c%c%c dp_mask=0x%02X", text[0], text[1], text[2], (unsigned)point_mask);
     } else {
         ESP_LOGE(TAG, "Display write failed");
     }
@@ -270,8 +295,8 @@ esp_err_t od2_gn1650_read_keys(uint8_t *pressed_mask)
     }
     *pressed_mask = 0U;
     bus_start();
-    const bool acknowledged = write_byte(GN1650_READ_KEY_COMMAND);
-    const uint8_t key_data = read_byte();
+    const bool    acknowledged = write_byte(GN1650_READ_KEY_COMMAND);
+    const uint8_t key_data     = read_byte();
     bus_stop();
     if (!acknowledged) {
         ++s_read_failure_count;
@@ -284,19 +309,32 @@ esp_err_t od2_gn1650_read_keys(uint8_t *pressed_mask)
         return ESP_OK;
     }
     switch (key_data) {
-    case 0x47U: *pressed_mask = OD2_HAND_KEY_SW1; break;
-    case 0x5FU: *pressed_mask = OD2_HAND_KEY_SW2; break;
-    case 0x4FU: *pressed_mask = OD2_HAND_KEY_SW3; break;
-    case 0x67U: *pressed_mask = OD2_HAND_KEY_SW4; break;
-    case 0x57U: *pressed_mask = OD2_HAND_KEY_SW5; break;
-    case 0x6FU: *pressed_mask = OD2_HAND_KEY_SW6; break;
-    case 0x7FU: *pressed_mask = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3; break;
+    case 0x47U:
+        *pressed_mask = OD2_HAND_KEY_SW1;
+        break;
+    case 0x5FU:
+        *pressed_mask = OD2_HAND_KEY_SW2;
+        break;
+    case 0x4FU:
+        *pressed_mask = OD2_HAND_KEY_SW3;
+        break;
+    case 0x67U:
+        *pressed_mask = OD2_HAND_KEY_SW4;
+        break;
+    case 0x57U:
+        *pressed_mask = OD2_HAND_KEY_SW5;
+        break;
+    case 0x6FU:
+        *pressed_mask = OD2_HAND_KEY_SW6;
+        break;
+    case 0x7FU:
+        *pressed_mask = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3;
+        break;
     default:
         ++s_unknown_key_count;
         if (s_unknown_key_count == 1U || s_unknown_key_count % 100U == 0U) {
             ESP_LOGW(
-                TAG, "Unknown key code: raw=0x%02X count=%lu", (unsigned)key_data,
-                (unsigned long)s_unknown_key_count);
+                TAG, "Unknown key code: raw=0x%02X count=%lu", (unsigned)key_data, (unsigned long)s_unknown_key_count);
         }
         return ESP_ERR_INVALID_RESPONSE;
     }

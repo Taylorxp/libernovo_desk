@@ -15,4 +15,4 @@ typedef enum bsp_resource_state {
     BSP_RESOURCE_STATE_CLEANUP_PENDING, /**< 删除失败，下一次初始化前必须先重试清理。 */
 } bsp_resource_state_t;
 
-#endif /* OD2_PLATFORM_BSP_RESOURCE_STATE_H */
+#endif /* !OD2_PLATFORM_BSP_RESOURCE_STATE_H */
