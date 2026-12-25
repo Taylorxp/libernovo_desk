@@ -10,4 +10,4 @@
 
 稳定 OS 错误码 `OD2_ERROR_TOF_OBSTACLE=0x1010` 表示非随动外伸过程中 TOF 检测到近障并停车，只终止当次运动，不锁存外端结构上限。
 
-`src/od2_contracts.c` 只放跨模块共用的纯换算函数：遇阻档位与母线电流遇阻阈值原始值之间的双向映射（`od2_keyboard_stall_level_raw()`、`od2_keyboard_stall_level_from_raw()`）。档位表第一档 1000 raw、第二档 1400 raw、第三档 1800 raw、第四档 2200 raw，一档最灵敏；阈值不在档位表内（现场自定义标定）时反查结果为 0。同文件还提供压力膜防撞档位与触发偏差的双向映射（`od2_pressure_level_delta_raw()`、`od2_pressure_level_from_delta_raw()`）：一档 200、二档 400、三档 800，一档最灵敏，偏差不在档位表内时反查为 0。
+[od2_contracts.c](od2_contracts.c) 只放跨模块共用的纯换算函数：遇阻档位与母线电流遇阻阈值原始值之间的双向映射（`od2_keyboard_stall_level_raw()`、`od2_keyboard_stall_level_from_raw()`）。档位表第一档 1000 raw、第二档 1400 raw、第三档 1800 raw、第四档 2200 raw，一档最灵敏；阈值不在档位表内（现场自定义标定）时反查结果为 0。同文件还提供压力膜防撞档位与触发偏差的双向映射（`od2_pressure_level_delta_raw()`、`od2_pressure_level_from_delta_raw()`）：一档 200、二档 400、三档 800，一档最灵敏，偏差不在档位表内时反查为 0。

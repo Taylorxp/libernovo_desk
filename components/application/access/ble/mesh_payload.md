@@ -4,4 +4,4 @@
 
 命令类型 0x01 为 SET，0x02 为 STATUS；档位范围 1～4。长度、类型和档位任一非法时整体拒绝。
 
-本组件只做纯编解码，不依赖 ESP-IDF、Mesh 模型或应用状态。
+[载荷代码](ble_mesh_protocol.c)仅做纯编解码，不依赖 ESP-IDF、Mesh 模型或应用状态。

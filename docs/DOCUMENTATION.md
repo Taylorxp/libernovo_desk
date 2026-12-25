@@ -4,6 +4,8 @@
 
 ## 从哪里开始
 
+当前文档分六类：架构（含模块归属）、功能、资源、协议、开发/验收、参考资料。每个主题只有一份主入口；组件旁保留实现细节，避免在总览重复协议表格。参考资料中，供应商原件与 A 的历史记录分区保存。
+
 | 想弄清的问题 | 当前仓库的入口 |
 |---|---|
 | 谁写状态、命令在哪里被受理、为何保留电机线程、快慢作业如何隔离 | [架构与通信契约](ARCHITECTURE.md) |
@@ -13,9 +15,9 @@
 | 修改后用什么证据证明行为没有倒退 | [验收矩阵与测量口径](VERIFICATION.md) |
 | BLE 线上字段与兼容性 | [DeskMessage schema](../proto/desk_ble_v1.proto)；同时核对生产编解码和产品接入映射。不把 schema 所有字段当成产品功能 |
 | 工装 D2 的帧布局、错误与数据单位 | [D2 二进制调试协议](protocol/od2_binary_protocol_v2.zh.md)。**不同于 BLE**；默认文本终端和可选 D2 不是并行占有同一个 USB RX 的两个生产入口 |
-| 保护为何这样处理、旧硬件问题如何复现 | [双路压力膜信号和防撞](压力膜/防撞逻辑说明.md)、[A 既往问题记录](../State/pitfalls.md)。以目标代码核对，旧日志不是新镜像验收 |
+| 保护为何这样处理、旧硬件问题如何复现 | [双路压力膜信号和防撞](reference/hardware/pressure/防撞逻辑说明.md)、[A 既往问题记录](archive/a/State/pitfalls.md)。以目标代码核对，旧日志不是新镜像验收 |
 
-原 A 层级说明：[应用](upstream/a-layout/applications.md)、[驱动](upstream/a-layout/drivers.md)、[平台](upstream/a-layout/platform.md)、[协议](upstream/a-layout/protocol.md)已隔离为历史资料。这四份中的目录与通用 broker 不代表当前实现。
+原 A 层级说明：[应用](archive/a/applications.md)、[驱动](archive/a/drivers.md)、[平台](archive/a/platform.md)、[协议](archive/a/protocol.md)已隔离为[历史资料](archive/a/README.md)。这四份中的目录与通用 broker 不代表当前实现。
 
 ## 来源与取舍
 
@@ -39,14 +41,16 @@
 
 ## 外部资料：去重，不偷换料号
 
+[板卡](reference/hardware/board/) · [桌面控制盒](reference/hardware/desk/) · [小桌板电机](reference/hardware/tray_motor/) · [手控器](reference/hardware/handset/) · [测距](reference/hardware/tof/) · [压力膜](reference/hardware/pressure/)。按设备找原件；协议与参数先对照当前硬件版本及生产源码，不能仅按文件名选型。
+
 以下四组用两个 Git 基线对应的文件核对了 **完整 SHA-256**；表中只显示前 16 位供人工检索。本仓保留 A 原件即可，不在 B 目录名下再放一份。
 
 | A 原件（本仓保留） | B 对照源 | SHA-256 前缀 |
 |---|---|---|
-| `docs/OD2主控板(1).pdf` | `docs/datasheets/hardware/OD2主控板.pdf` | `8860C5F12A2D5A98` |
-| `docs/TOF/GP2AP04VT00F_Specification_V05.pdf` | `docs/datasheets/TOF/GP2AP04VT00F_Specification_V05.pdf` | `63E39DE6A3D7249F` |
-| `docs/升降控制盒/JCB35N系列升降桌控制器 外部通讯协议 3级 V1.6.pdf` | `docs/datasheets/JCB35N/` 内同名文件 | `E5CD9CF534B2419F` |
-| `docs/手控器/C427456_数码管驱动_GN1650_规格书_数码管驱动_GN1650_中文规格书 (1).PDF` | `docs/datasheets/key/` 内同名文件 | `99E92C85DB4CFE63` |
+| [OD2主控板(1).pdf](<reference/hardware/board/OD2主控板(1).pdf>) | `docs/datasheets/hardware/OD2主控板.pdf` | `8860C5F12A2D5A98` |
+| [GP2AP04VT00F_Specification_V05.pdf](<reference/hardware/tof/GP2AP04VT00F_Specification_V05.pdf>) | `docs/datasheets/TOF/GP2AP04VT00F_Specification_V05.pdf` | `63E39DE6A3D7249F` |
+| [JCB35N系列升降桌控制器 外部通讯协议 3级 V1.6.pdf](<reference/hardware/desk/JCB35N系列升降桌控制器 外部通讯协议 3级 V1.6.pdf>) | `docs/datasheets/JCB35N/` 内同名文件 | `E5CD9CF534B2419F` |
+| [C427456_数码管驱动_GN1650_规格书_数码管驱动_GN1650_中文规格书 (1).PDF](<reference/hardware/handset/C427456_数码管驱动_GN1650_规格书_数码管驱动_GN1650_中文规格书 (1).PDF>) | `docs/datasheets/key/` 内同名文件 | `99E92C85DB4CFE63` |
 
 A 另保留清闲定制 JCB35N 协议、TOF 软件/用户手册及接线图。**电机资料不等价：**A 的参数表/规格书名含 `235`，B 的规格书名含 `223`，而 A 代码组件使用 M0603B223 名称。文档名不是 BOM 或实物铭牌；不能据此变更 UART 参数、控制环、碰撞阈值或标定。要认定某份为量产料号的真源，应补板卡/电机版本、料号和硬件负责人确认，现阶段保留差异。
 

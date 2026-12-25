@@ -15,9 +15,25 @@
 |OTA 输入所有权|协议任务把完整重组后的只读数据借给唯一 OTA 作业，持有至完成/回收；保留 session 标识。没有另开一份 8 KiB 入站缓冲。|不是流式并发接收任意多个更新，也不是断线可以撤销已经由 SDK 接纳的 Flash 操作。|
 |独立实时轴与诊断|M0603 P7/4096 B、Control P6/6144 B、TOF P4/4096 B、USB P5/4096 B。D2 10ms 状态流开关只改变 USB 所有者的工作，不再有独立数组或任务。|加上两池共 6 条应用 worker，总栈 34,816 B；SDK main/idle/BT/timer 等另计。|
 
-源码：`components/exchange/od2_exchange`、`components/runtime/od2_work_pool`、`components/access/od2_ble`、`components/network/od2_ble_host`、`components/preferences/od2_AppStored`、`components/core/od2_control`。软实时改进先看阻塞隔离与可诊断性，不能据此宣称延迟已降低或 RAM 已节省。
+源码：[固定路由](../components/application/exchange/)、[执行组](../components/application/tasks/)、[BLE 产品接入](../components/application/access/ble/)、[Host](../components/services/network/)、[偏好事务](../components/application/preferences/)及 [Control](../components/application/core/)。软实时改进先看阻塞隔离与可诊断性，不能据此宣称延迟已降低或 RAM 已节省。
 
-## 最后一次目标构建对照（不是实机测试）
+## 目录治理前后：同一产品配置及执行拓扑
+
+对照目标仓治理前 `6d632c1` 和治理后 `55f613f` 源码的标准默认 `build/` 目录 ESP-IDF 6.0.3 / ESP32-S3 构建。同一分区表、默认 6 个应用工作者；手控和 Direct 仍共用快组，OTA/Mesh/偏好共用慢组。下列是构建产物和源树统计，**不是现场 RAM 或时延优化结果**。
+
+| 口径 | 治理前 | 治理后 |
+|---|---:|---:|
+| 应用 BIN | 911,360 B | 911,424 B（+64） |
+| 单个 OTA 槽余量（槽长 0x3C0000） | 3,020,800 B | 3,020,736 B |
+| 静态 DRAM（data + bss） | 24,231 + 91,336 = 115,567 B | 24,231 + 91,320 = 115,551 B（−16） |
+| IRAM（vectors + text） | 83,839 B | 83,839 B |
+| 应用工作者 / 栈预算总和 | 6 / 34,816 B | 6 / 34,816 B |
+| 自有构建组件 / 本地直接依赖边（含 main，不含 cJSON） | 28 / 97 | 18 / 51 |
+| 所有本地构建组件 / 本地直接边 / 其中公开边（含 main、cJSON） | 29 / 99 / 68 | 19 / 53 / 8 |
+
+源码统计按**直接含自有 C/H 的目录**计，57 → 36；只放一个自有 C/H 的目录 41 → 14；相对仓根到源码所在目录的中位 / 最大深度 4 / 5 → 3 / 4。不按空分组、SDK 组件、旧归档文件数或运行任务数计算。分区产物 SHA-256 未变：`f6ab62d5812a25b53c76179a36823664ae673224f16cf0e7aea27377f9e6722b`。另用独立构建目录 `build/layout-verify/` 从零编译得到 911,456 B：构建目录路径进入 SDK 兼容适配的只读字符串，.flash.rodata 比默认构建多 32 B，data/bss/IRAM 一致。不要混用两个构建目录的数值。以下旧阶段的逐库归属是历史对照，不能以旧 archive 名查治理后的 ELF。
+
+## 双执行组阶段构建对照（不是实机测试）
 
 实测对象：本轮生产代码 `f506eac` 与其验证过的 IDF 6.0.3/ESP32-S3 构建（版本字段、时间戳随文档提交可能变化）。对照是 A 自身和上一轮已交付的 `8c1ce79`；所有 DRAM 数均来自 ELF，不是推算的 free heap。
 
@@ -200,7 +216,7 @@ ESP-IDF 自带 `esp_idf_size --archives` 分析 A 的 MAP；BSS、DATA 是归属
 4. 对 `partition_table/partition-table.bin` 用当前 IDF 的 `components/partition_table/gen_esp32part.py` 解码，比较每项地址和大小；同时对源 `partitions.csv` 和产物记录哈希。配置变更后重核 `config/sdkconfig.json` 与实际发包/线程启动路径。
 5. 调整协议队列或线程前后保持硬件、数据负载、IDF/优化级别、Mesh/PSRAM 选项及 `proto on/off` 一致。镜像多出几百字节不等价于现场变慢，静态 RAM 多出几千字节也不等于系统必然缺堆。
 
-### 本轮双池目标归档（与第 7 节 A 同口径）
+### 双池阶段目标归档（与第 7 节 A 同口径）
 
 按生产树 `f506eac` 对应 MAP 使用 `esp_idf_size --archives` 读取；Flash Code/Data 是归档归因，不是完整镜像的分区尺寸。
 

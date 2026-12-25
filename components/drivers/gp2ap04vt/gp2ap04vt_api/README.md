@@ -11,4 +11,4 @@ ToF 传感器的厂商参考实现（api 版本 `gp2ap04vt_api_v104`，固件 `g
   `drv_gp2ap04vt_porting.c` 提供；厂商 `.c` 内的 `"./xxx.h"` 相对 include 在本目录内
   自然成立，无需任何改动。
 - 驱动编排见 `../drv_gp2ap04vt_init.c` / `../drv_gp2ap04vt_measurement.c`，
-  公共接口见 `../drv_gp2ap04vt.h`。
+  公共接口见 [`drv_gp2ap04vt.h`](../include/drv_gp2ap04vt.h)。

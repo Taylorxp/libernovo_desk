@@ -7,8 +7,8 @@
 - **产品入口保持 A。** USB 文本/D2、手控器、BLE Direct、Mesh、OTA、双轴档位、随动、压力和 TOF 使用本机协议与参数。设备协议随设备，业务不重新定义板级限位；未顺手引入 B 的校准、NVS 槽或 BLE 命令。
 - **命令不再广播。** 生产者向固定 Control 路由提交；关闭/队满可拒绝。存储事务等待期间 Control 仍推进周期服务，桌/板 STOP 与紧停有独立准入名额；只有真正受理停止才取消之前仍未执行的冲突运动。A 的回零门禁不同于紧停硬件链，不能从队列预留推导实际停机时间。
 - **回复有明确所有者。** Direct 获取命令受理结果、关联动作终态、状态或故障；本地档位广播单独到 Mesh。无通用订阅注册。USB 的 `status` 可区分 Control/Direct/Mesh 路由的满/关闭、峰值和等待。命令成功不代表对端接收通知。
-- **耗时业务在后台执行。** 一个静态工作池承载 OTA、Mesh 和偏好写入。档位保存与压力灵敏度先提交不可变数据，写成功后由 Control 发布变更；其他已受理设置的“运行时生效”和“写入成功”分开记录，不能仅凭 ACK 当作断电保存。OTA 作业借用输入至完成，断连后的旧回复不送新会话，已经进行的 Flash 调用不假装可以回滚。
-- **维护入口有归属。** 板级 UART/I²C/ADC 在 BSP，M0603/JCB35N 协议在各自 driver；GATT/Host 在 `network/od2_ble_host`，Direct/Mesh/OTA 产品接入在 `access/od2_ble`；控制和电机的终端命令由 `access/od2_diagnostics` 装配。
+- **耗时业务在后台执行。** 固定慢组承载 OTA、Mesh 和偏好写入；同一执行机制还提供独立快组，承载手控和 BLE Direct。档位保存与压力灵敏度先提交不可变数据，写成功后由 Control 发布变更；其他已受理设置的“运行时生效”和“写入成功”分开记录，不能仅凭 ACK 当作断电保存。OTA 作业借用输入至完成，断连后的旧回复不送新会话，已经进行的 Flash 调用不假装可以回滚。
+- **维护入口有归属。** 板级 UART/I²C/ADC 在 BSP，M0603/JCB35N 协议在[各自驱动](../components/drivers/)；GATT/Host 在 [services/network](../components/services/network/)，Direct/Mesh/OTA 产品接入在 [application/access/ble](../components/application/access/ble/)；控制和电机的终端命令由 [application/access/diagnostics](../components/application/access/diagnostics/) 提供、main 注册。
 
 ## 1. 用户可见命令：一项一个入口契约
 

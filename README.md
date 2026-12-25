@@ -28,6 +28,11 @@ Windows 在仓库根目录运行；使用已经安装的 ESP-IDF 6.0.3 工具链
 
 ## 代码入口
 
-从 [main/app_main.c](main/app_main.c) 看启动和降级，从 [Control](components/core/od2_control/) 看业务仲裁，从 [Exchange](components/exchange/od2_exchange/) 看固定路由与背压，从 [Driver](components/driver/) 看器件私有协议。BLE 的 [SDK/Host](components/network/od2_ble_host/) 与[产品接入](components/access/od2_ble/)分开，USB [诊断命令](components/access/od2_diagnostics/)不属于 Control。运行时 BLE 编解码见 [desk_ble](components/network/desk_ble/)，线上字段定义见 [schema](proto/desk_ble_v1.proto)。USB 默认文本终端，可选 D2 与文本共用同一诊断线程，接口和状态/错误布局见 [D2 协议](docs/protocol/od2_binary_protocol_v2.zh.md)。执行器及其固定成员见 [运行时](components/runtime/od2_work_pool/)。
+[main/app_main.c](main/app_main.c) 装配产品；[架构文档 §2](docs/ARCHITECTURE.md) 是代码目录的责任表。常用入口：
+
+- 追一条按键或远端命令：[接入](components/application/access/) → [固定路由](components/application/exchange/) → [控制仲裁](components/application/core/) → [领域动作](components/application/domain_services/)。
+- 查电机帧或传感器：[器件驱动](components/drivers/)；JCB35N、M0603 的私有协议随各自驱动维护，不在通用中间件。
+- 查 BLE 字节与会话：[schema](proto/desk_ble_v1.proto) → [DeskMessage 编解码](components/middleware/desk_ble_protocol/) → [产品映射](components/application/access/ble/)；[Host](components/services/network/)拥有 SDK 资源。查 USB 工装见 [D2 协议](docs/protocol/od2_binary_protocol_v2.zh.md)。
+- 查线程：[任务和共享执行组](components/application/tasks/)；查引脚、栈和槽位见[资源登记表](docs/RESOURCES.md)。
 
 当前产品默认一路 TOF，配置见 [features.cmake](features.cmake)；小桌板普通命令上限 225 mm 与机械结构 230 mm 端值不可混用。编译通过不等于运动保护、回滚和射频并发已经本机实测。
