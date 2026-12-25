@@ -15,6 +15,7 @@ set(OD2_COMPONENT_PATHS
     components/hardware/device
     components/middleware/desk_ble_protocol
     components/middleware/logging
+    components/middleware/platform
     components/middleware/storage
     components/services/network
     components/third_party/cjson

@@ -14,12 +14,7 @@
 #include "desk_ble_identity.h"
 #include "desk_ble_legacy.h"
 #include "desk_ble_message.h"
-#include "esp_app_desc.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_mac.h"
-#include "esp_random.h"
-#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -37,6 +32,7 @@
 #include "od2_supervisor.h"
 #include "od2_tof_service.h"
 #include "od2_work_pool.h"
+#include "platform.h"
 #include <stdatomic.h>
 
 enum {
@@ -184,9 +180,10 @@ esp_err_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, size
     if (bytes == NULL || length == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    const esp_app_desc_t *description = esp_app_get_description();
-    protobuf_writer_t     writer      = { .bytes = bytes, .capacity = capacity };
-    const uint32_t        caps[]      = {
+    platform_fw_identity_t identity;
+    const bool             identity_ready = platform_fw_identity(&identity);
+    protobuf_writer_t      writer         = { .bytes = bytes, .capacity = capacity };
+    const uint32_t         caps[]         = {
         DESK_BLE_IDENTITY_CAPABILITY_DESK_HEIGHT,        DESK_BLE_IDENTITY_CAPABILITY_KEYBOARD_POSITION,
         DESK_BLE_IDENTITY_CAPABILITY_KEYBOARD_MOTION,    DESK_BLE_IDENTITY_CAPABILITY_KEYBOARD_FOLLOW,
         DESK_BLE_IDENTITY_CAPABILITY_STEPPER_PARAMETERS, DESK_BLE_IDENTITY_CAPABILITY_STEPPER_SAFETY,
@@ -194,7 +191,7 @@ esp_err_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, size
         DESK_BLE_IDENTITY_CAPABILITY_GEAR_RUN,           DESK_BLE_IDENTITY_CAPABILITY_DIAGNOSTICS,
         DESK_BLE_IDENTITY_CAPABILITY_FIRMWARE_UPDATE,
     };
-    const char            *version        = description != NULL ? description->version : "unknown";
+    const char            *version        = identity_ready ? identity.version_str : "unknown";
     const protobuf_field_t device_field   = { .number = 3U,
                                               .data   = (const uint8_t *)s_device_id,
                                               .length = strlen(s_device_id) };
@@ -1621,7 +1618,7 @@ static void tick_restart(uint32_t now_ms)
 {
     if (s_started && s_restart.armed && (int32_t)(now_ms - s_restart.due) >= 0) {
         s_restart.armed = false;
-        esp_restart();
+        platform_restart();
     }
 }
 
@@ -1741,12 +1738,11 @@ esp_err_t od2_ble_protocol_start(void)
     s_phase                            = 0;
     s_resource_logged_ms               = 0;
     uint8_t mac[6]                     = { 0 };
-    (void)esp_read_mac(mac, ESP_MAC_BT);
+    (void)platform_bt_address(mac);
     (void)snprintf(
         s_device_id, sizeof(s_device_id), "liber_od2_%02X%02X%02X%02X%02X%02X", (unsigned)mac[0], (unsigned)mac[1],
         (unsigned)mac[2], (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
-    (void)snprintf(
-        s_boot_id, sizeof(s_boot_id), "%016llx", (unsigned long long)(((uint64_t)esp_random() << 32U) | esp_random()));
+    (void)snprintf(s_boot_id, sizeof(s_boot_id), "%016llx", (unsigned long long)platform_boot_nonce());
     if (!od2_ble_jobs_start()) {
         vQueueDelete(s_rx_queue);
         s_rx_queue = NULL;

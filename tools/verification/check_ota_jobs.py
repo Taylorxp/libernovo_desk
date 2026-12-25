@@ -93,7 +93,7 @@ static void od2_ble_protocol_request_state(void){++state_requests;}
 static void cJSON_Delete(void *p){(void)p;++deletes;}
 static void od2_ble_unpair_notification_sent(uint32_t g){assert(g==77);++unpairs;}
 static void od2_ble_unpair_cancel(uint32_t g){assert(g==77);++unpair_cancels;}
-static void esp_restart(void) {observe_unlocked(); ++restarts;}
+static void platform_restart(void) {observe_unlocked(); ++restarts;}
 #include "reply.inc"
 
 bool od2_work_pool_bind(od2_work_slot_t id,od2_work_step_t cb) {

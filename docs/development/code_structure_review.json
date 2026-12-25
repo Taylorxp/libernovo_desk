@@ -3,13 +3,13 @@
   "review_scope": "按当前自有文件的归一化指纹和逐项职责复核；相同口径 A 基线存在 75 个候选，实际数量由 dev static 输出。",
   "files": {
     "components/application/access/ble/od2_ble_mesh.c": {
-      "sha256": "6fbce95fca5e1a526421f64539e77faa172426f41ae5203f22790ca8a4f74f9d",
+      "sha256": "f30c5de63930d7b2013410745a4ab8099f8abe85f2de157ec5959e52a9e171c7",
       "findings": {
-        "state": "模型、元素、厂商操作表作为 SDK 长寿命配置，TID/重置阶段/直连并发标记为运行态；不把静态模型重复分配。"
+        "state": "应用独占 TID 去重和重发窗口；退网和直连时序保留原临界区。SDK 模型与配网结构均已迁入网络端口。"
       }
     },
     "components/application/access/ble/od2_ble_protocol.c": {
-      "sha256": "feaebb1e571a50dc3d2e1ff51cfbcab31fc70e7228c986dda1eeff183faf9b5c",
+      "sha256": "aeee71d7fa900e64b183a7416f28e38352097d0869c9a74887b85e8999656f3e",
       "findings": {
         "function:tick_unpair": "仅为当前代次提交解绑或请求 Host 检查排空，超时报取消；不在快速执行域进入 SDK 锁。",
         "function:send_state": "以各域兼容投影构造候选树，仅最后分片成功才替换基线并允许镜像确认；失败释放候选。",
@@ -204,6 +204,12 @@
       "sha256": "a20a2a67149e9d2dc35e6f70e1f3e986ccb0a77577d2cb482889150a744b4297",
       "findings": {
         "state": "两条常驻静态线程各有自己的 TCB、栈和唤醒；五个固定成员在短临界区绑定/退出/采样，不持锁执行业务。"
+      }
+    },
+    "components/services/network/mesh_port_esp_idf.c": {
+      "sha256": "ce0fe4153a48a751adebd408bf05739199de951fd387044ea3ae9792a7422e96",
+      "findings": {
+        "state": "SDK 注册需持续存活的单元素模型、配置服务器、注册表与静态回调。入站 ctx 仅在同次同步回调借用，不创建任务或缓存回包。"
       }
     }
   }
