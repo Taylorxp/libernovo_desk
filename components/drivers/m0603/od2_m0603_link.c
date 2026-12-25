@@ -691,7 +691,7 @@ void od2_m0603_link_run(void *context)
         }
         (void)osal_task_notify_take(true, osal_ticks_from_ms(LINK_POLL_MS));
     }
-    osal_task_suspend(NULL);
+    /* 返回统一入口后由它确认退出并自挂起。 */
 }
 
 /* 提交最新普通命令，停止类命令覆盖普通邮箱。 */

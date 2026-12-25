@@ -213,7 +213,7 @@ void od2_console_run(void *context)
         (void)s_protocol_control(false);
     }
     (void)osal_semaphore_give(s_exit);
-    osal_task_suspend(NULL);
+    /* 返回统一入口后由它确认退出并自挂起。 */
 }
 
 /* 注册唯一原始字节处理器；仅在终端启动前的组装阶段调用。 */

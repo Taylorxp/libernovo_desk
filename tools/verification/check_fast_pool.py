@@ -219,6 +219,7 @@ uint32_t osal_task_notify_take(bool clear,osal_ticks_t t){return ulTaskNotifyTak
 uint32_t osal_task_stack_high_water_mark(osal_task_handle_t h){return uxTaskGetStackHighWaterMark(h);}
 bool osal_task_is_suspended(osal_task_handle_t h){(void)h;assert(0);return false;}
 void osal_task_delete(osal_task_handle_t h){(void)h;assert(0);}
+void osal_task_suspend(osal_task_handle_t h){(void)h;assert(0); /* permanent pool must never exit */}
 void osal_delay_ticks(osal_ticks_t t){vTaskDelay(t);}
 int64_t osal_now_us(void){return esp_timer_get_time();}
 int main(void){

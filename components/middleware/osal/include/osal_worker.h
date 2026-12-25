@@ -12,6 +12,7 @@ typedef struct osal_worker_state {
     osal_task_handle_t  handle;
     unsigned            readers;
     bool                changing;
+    bool                returned; /**< 只有统一入口在 owner 的执行循环真正返回后置位。 */
 } osal_worker_state_t;
 
 /** @brief 只读任务描述；栈和状态必须在固件整个生命周期有效。 */

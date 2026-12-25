@@ -1776,7 +1776,7 @@ void od2_control_run(void *context)
         }
     }
     s_thread_exited = true;
-    osal_task_suspend(NULL);
+    /* 返回统一入口后由它确认退出并自挂起。 */
 }
 
 od2_status_t od2_control_start(const osal_worker_t *worker)

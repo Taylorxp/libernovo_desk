@@ -19,6 +19,9 @@ STUB(od2_work_pool_fast_run) STUB(od2_work_pool_slow_run) STUB(od2_control_run)
 STUB(od2_m0603_link_run) STUB(od2_tof_service_run) STUB(od2_console_run)
 static unsigned attempts, deletes, wakes;
 static bool fail;
+static osal_task_config_t saved;
+void osal_task_suspend(osal_task_handle_t h){assert(!h);}
+static void run_to_park(void){saved.entry(saved.parameter);}
 static atomic_bool hold_notify;
 static atomic_bool blocked, pinned, stop_wait;
 static pthread_mutex_t critical=PTHREAD_MUTEX_INITIALIZER;
@@ -34,16 +37,17 @@ uint32_t osal_task_stack_high_water_mark(osal_task_handle_t h){
 }
 osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
     ++attempts;
-    assert(cfg && cfg->name && cfg->entry && !cfg->parameter);
+    assert(cfg && cfg->name && cfg->entry && cfg->parameter);
     bool found=false;
     for(unsigned i=0;i<OD2_TASK_COUNT;i++){
         const osal_worker_t *r=od2_task_table+i;
-        if(r->entry!=cfg->entry)continue;
+        if(cfg->parameter!=r)continue;
+        assert(cfg->entry!=r->entry); /* one OSAL trampoline ACKs the real owner return */
         assert(!strcmp(cfg->name,r->name) && cfg->priority==r->priority && cfg->stack_size_bytes==r->stack_bytes);
         assert(cfg->stack_buffer==r->stack && cfg->task_storage==&r->state->storage);found=true;
     }
     assert(found);
-    return fail ? NULL : cfg->task_storage;
+    saved=*cfg;return fail ? NULL : cfg->task_storage;
 }
 static void *read_diag(void *row){assert(osal_worker_stack_free(row)==733);return NULL;}
 static void *notify_row(void *row){osal_worker_kick(row);return NULL;}
@@ -75,19 +79,19 @@ int main(void){
         assert(!osal_worker_start(r,expected[(i+1)%OD2_TASK_COUNT].entry) && attempts==prev);
         fail=true;assert(!osal_worker_start(r,r->entry));assert(!osal_worker_running(r));fail=false;
         assert(osal_worker_start(r,r->entry) && osal_worker_start(r,r->entry) && attempts==prev+2);
-        assert(osal_worker_stack_free(r)==733);osal_worker_kick(r);
+        assert(osal_worker_stack_free(r)==733);osal_worker_kick(r);run_to_park();
         osal_worker_join(r);assert(!osal_worker_running(r));osal_worker_join(r);
-        assert(osal_worker_start(r,r->entry));osal_worker_join(r);
+        assert(osal_worker_start(r,r->entry));run_to_park();osal_worker_join(r);
     }
     assert(total==34816 && wakes==6 && deletes==12);
-    const osal_worker_t *r=od2_task_table+OD2_TASK_TOF; assert(osal_worker_start(r,r->entry));
+    const osal_worker_t *r=od2_task_table+OD2_TASK_TOF; assert(osal_worker_start(r,r->entry));run_to_park();
     atomic_store(&blocked,true);pthread_t d,j;
     assert(!pthread_create(&d,NULL,read_diag,(void*)r));while(!atomic_load(&pinned))sched_yield();
     assert(!pthread_create(&j,NULL,join_task,(void*)r));while(!atomic_load(&stop_wait))sched_yield();
     assert(!osal_worker_start(r,r->entry) && !osal_worker_running(r));osal_worker_kick(r);
     assert(wakes==6 && deletes==12);atomic_store(&blocked,false);
     assert(!pthread_join(d,NULL) && !pthread_join(j,NULL));assert(deletes==13 && !osal_worker_running(r));
-    assert(osal_worker_start(r,r->entry));
+    assert(osal_worker_start(r,r->entry));run_to_park();
     atomic_store(&pinned,false);atomic_store(&stop_wait,false);atomic_store(&hold_notify,true);
     assert(!pthread_create(&d,NULL,notify_row,(void*)r));while(!atomic_load(&pinned))sched_yield();
     assert(!pthread_create(&j,NULL,join_task,(void*)r));while(!atomic_load(&stop_wait))sched_yield();
@@ -108,5 +112,65 @@ with tempfile.TemporaryDirectory(prefix="od2-task-table-") as folder:
                     str(tmp / "test.c"), str(ROOT / "main/od2_task_table.c"),
                     str(COMP / "middleware/osal/src/osal_worker.c"), "-o", str(exe)], check=True, timeout=40)
     subprocess.run([str(exe)], check=True, timeout=15)
+
+# Compile the *real* ESP-IDF port with the normal-vs-SMP SDK API split and a controllable core handoff.
+with tempfile.TemporaryDirectory(prefix="od2-idf-park-") as folder:
+    tmp=Path(folder)
+    headers={
+        "esp_heap_caps.h":"""#pragma once
+#include <stddef.h>
+typedef struct {size_t total_free_bytes, minimum_free_bytes, largest_free_block;} multi_heap_info_t;
+#define MALLOC_CAP_INTERNAL 1
+#define MALLOC_CAP_8BIT 2
+static inline void heap_caps_get_info(multi_heap_info_t*i,unsigned c){(void)i;(void)c;}
+""",
+        "esp_timer.h":"#include <stdint.h>\nstatic inline int64_t esp_timer_get_time(void){return 0;}\n",
+        "freertos/FreeRTOS.h":"""#pragma once
+typedef void *TaskHandle_t;typedef int BaseType_t;
+#define portENTER_CRITICAL_SAFE(l) ((void)l)
+#define portEXIT_CRITICAL_SAFE(l) ((void)l)
+""",
+        "freertos/task.h":"""#pragma once
+#include "freertos/FreeRTOS.h"
+enum {eRunning,eSuspended};
+int eTaskGetState(TaskHandle_t h);
+static inline unsigned uxTaskGetStackHighWaterMark(TaskHandle_t h){(void)h;return 0;}
+#if CONFIG_FREERTOS_SMP
+TaskHandle_t xTaskGetCurrentTaskHandleForCore(BaseType_t i);
+#endif
+""",
+        "freertos/idf_additions.h":"""#pragma once
+#include "freertos/FreeRTOS.h"
+#if !CONFIG_FREERTOS_SMP
+TaskHandle_t xTaskGetCurrentTaskHandleForCore(BaseType_t i);
+#endif
+"""
+    }
+    for name,body in headers.items():
+        h=tmp/name;h.parent.mkdir(exist_ok=True);h.write_text(body,encoding="utf-8")
+    (tmp/"core.c").write_text("""
+#include <assert.h>
+#include "freertos/task.h"
+#include "osal_freertos_port.h"
+static int obj,other,state,queries;
+static const void *curr[2];
+int eTaskGetState(TaskHandle_t h){assert(h==&obj);return state;}
+TaskHandle_t xTaskGetCurrentTaskHandleForCore(BaseType_t i){assert(i==0 || i==1);++queries;return (void*)curr[i];}
+int main(void){
+    curr[0]=curr[1]=&other;state=eRunning;
+    assert(!osal_freertos_port_task_is_suspended(NULL) && !osal_freertos_port_task_is_suspended(&obj) && !queries);
+    state=eSuspended;curr[1]=&obj;assert(!osal_freertos_port_task_is_suspended(&obj) && queries==2);
+    curr[0]=&obj;curr[1]=&other;assert(!osal_freertos_port_task_is_suspended(&obj) && queries==3);
+    curr[0]=&other;assert(osal_freertos_port_task_is_suspended(&obj) && queries==5);
+    return 0;
+}
+""",encoding="utf-8")
+    o=COMP/"middleware/osal"
+    for smp in (0,1):
+        exe=tmp/f"core-{smp}.exe"
+        subprocess.run([cc,"-std=c11","-Wall","-Werror","-DCONFIG_FREERTOS_NUMBER_OF_CORES=2",
+                        f"-DCONFIG_FREERTOS_SMP={smp}",f"-I{tmp}",f"-I{o/'include'}",f"-I{o/'src'}",
+                        str(tmp/"core.c"),str(o/"src/backends/esp_idf/osal_freertos_port.c"),"-o",str(exe)],check=True,timeout=40)
+        subprocess.run([str(exe)],check=True,timeout=10)
 print("PASS: six real, distinct manifest rows, 34816 stack bytes, isolated failure/retry, idempotence, "
-      "stop/restart and a watermark reader concurrent with reclamation.")
+      "stop/restart, in-flight readers/notifications and normal/SMP dual-core suspension handoff.")

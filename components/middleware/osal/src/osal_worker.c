@@ -30,6 +30,17 @@ static void release(const osal_worker_t *worker)
     osal_critical_exit(&lock_);
 }
 
+/** @brief 唯一 RTOS 入口；只有本行执行循环真正返回才确认退出，随后永久自挂起。 @param context 产品持有的静态行。 */
+static void worker_entry(void *context)
+{
+    const osal_worker_t *worker = context;
+    worker->entry(NULL);
+    osal_critical_enter(&lock_);
+    worker->state->returned = true;
+    osal_critical_exit(&lock_);
+    osal_task_suspend(NULL);
+}
+
 /** @copydoc osal_worker_start */
 bool osal_worker_start(const osal_worker_t *worker, osal_task_entry_t expected)
 {
@@ -43,9 +54,11 @@ bool osal_worker_start(const osal_worker_t *worker, osal_task_entry_t expected)
         osal_critical_exit(&lock_);
         return running;
     }
+    state->returned = false;
     state->changing = true;
     osal_critical_exit(&lock_);
-    const osal_task_config_t config = { .entry            = worker->entry,
+    const osal_task_config_t config = { .entry            = worker_entry,
+                                        .parameter        = (void *)worker,
                                         .name             = worker->name,
                                         .priority         = worker->priority,
                                         .stack_size_bytes = worker->stack_bytes,
@@ -126,9 +139,9 @@ void osal_worker_join(const osal_worker_t *worker)
     assert(h != osal_task_current());
     for (;;) {
         osal_critical_enter(&lock_);
-        const bool unused = state->readers == 0U;
+        const bool quiescent = state->returned && state->readers == 0U;
         osal_critical_exit(&lock_);
-        if (unused && osal_task_is_suspended(h))
+        if (quiescent && osal_task_is_suspended(h))
             break;
         osal_delay_ticks(1U);
     }

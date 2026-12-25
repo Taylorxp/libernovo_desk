@@ -5,6 +5,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
 /** @copydoc osal_freertos_port_now_us */
@@ -31,14 +32,14 @@ bool osal_freertos_port_task_is_suspended(osal_task_handle_t task)
     if (task == NULL || eTaskGetState((TaskHandle_t)task) != eSuspended) {
         return false;
     }
-#if defined(CONFIG_FREERTOS_SMP) && CONFIG_FREERTOS_SMP && configNUMBER_OF_CORES > 1
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
     /* 挂起状态可能先于真正切出，必须确认任务已离开全部核心。 */
-    for (BaseType_t core = 0; core < configNUMBER_OF_CORES; ++core) {
+    for (BaseType_t core = 0; core < CONFIG_FREERTOS_NUMBER_OF_CORES; ++core) {
         if (xTaskGetCurrentTaskHandleForCore(core) == (TaskHandle_t)task) {
             return false;
         }
     }
-#endif /* CONFIG_FREERTOS_SMP && configNUMBER_OF_CORES > 1 */
+#endif /* CONFIG_FREERTOS_NUMBER_OF_CORES > 1 */
     return true;
 }
 

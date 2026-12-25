@@ -68,7 +68,7 @@ void od2_tof_service_run(void *context)
         osal_critical_exit(&s_lock);
         osal_delay_ticks(osal_ticks_from_ms(TOF_POLL_MS));
     }
-    osal_task_suspend(NULL);
+    /* 返回统一入口后由它确认退出并自挂起。 */
 }
 
 od2_status_t od2_tof_service_start(const osal_worker_t *worker)

@@ -19,7 +19,7 @@
       }
     },
     "components/application/access/diagnostics/od2_console.c": {
-      "sha256": "17e7bf028a5e131548f7bbb57fe4b505b64ab23a7323565bc45cd245abe0891b",
+      "sha256": "eaaf6dcd3afc3e1e6b054339c5d8a676450a49b853abfadb75ce11ea312fa02f",
       "findings": {
         "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。"
       }
@@ -54,7 +54,7 @@
       }
     },
     "components/application/core/od2_control.c": {
-      "sha256": "f44f21c97d8aebf5de98bb211de60d727ae617df0681afb72e7faf892213cb1e",
+      "sha256": "8d0d3082ea110e6d386e91ac37d4c7608d9b52507e83e2fa906061fdbf282929",
       "findings": {
         "function:prv_filtered_tof_distance": "单一采样窗口按有效时间戳去重并求抗离群距离；空值、样本不足和过期不应变成可用避障距离。",
         "function:start_gear": "同一档位事务依据当前随动所有权、轴反馈及起始运动选择第一阶段；失败的停机和回执顺序不能仅为缩行而改。",
@@ -138,7 +138,7 @@
       }
     },
     "components/drivers/m0603/od2_m0603_link.c": {
-      "sha256": "9d567f83ce11c4fd5f15855acdf6a56ff2bdfcf4744e884cdad930454458c242",
+      "sha256": "64a70d51ac6711947c3b52e8e2a52580dacad1915114f3c77093952d71b4592f",
       "findings": {
         "function:update_snapshot": "从电机实例取配置和遥测，锁内更新跨任务副本，再作日志；保持读取者无法改变 UART 状态。",
         "function:update_speed_loop_progress_stall": "按实际运动、观测到的原始位置和时间窗判断速度环进度堵转，需保留 A 的启动宽限和制动结果。",

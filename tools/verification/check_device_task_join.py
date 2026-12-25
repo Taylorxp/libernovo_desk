@@ -36,12 +36,12 @@ void osal_task_notify_give(osal_task_handle_t h){assert(h==&target);++notifies;}
 uint32_t osal_task_notify_take(bool clear,osal_ticks_t timeout){assert(on_worker && clear && timeout==10);return 1;}
 void osal_task_suspend(osal_task_handle_t h){assert(on_worker && !h);atomic_store(&suspended,true);}
 bool osal_task_is_suspended(osal_task_handle_t h){
-    assert(!on_worker && h==&target);bool v=atomic_load(&suspended);if(!v)atomic_store(&observed_active,true);return v;
+    assert(!on_worker && h==&target);bool v=atomic_load(&suspended);if(!v)atomic_store(&observed_active,true);return v || atomic_load(&in_io); /* Some backends report a driver wait as suspended. */
 }
 void osal_task_delete(osal_task_handle_t h){assert(h==&target && atomic_load(&suspended) && !atomic_load(&in_io));
     assert(!pthread_join(target,NULL));++deletes;}
 uint32_t osal_task_stack_high_water_mark(osal_task_handle_t h){(void)h;return 311;}
-void osal_delay_ticks(osal_ticks_t t){assert((on_worker && t==20)||(!on_worker && t==1));sched_yield();}
+void osal_delay_ticks(osal_ticks_t t){assert((on_worker && t==20)||(!on_worker && t==1));if(!on_worker)atomic_store(&observed_active,true);sched_yield();}
 void osal_critical_enter(osal_critical_t *p){(void)p;extern pthread_mutex_t guard;assert(!pthread_mutex_lock(&guard));}
 void osal_critical_exit(osal_critical_t *p){(void)p;extern pthread_mutex_t guard;assert(!pthread_mutex_unlock(&guard));}
 pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
