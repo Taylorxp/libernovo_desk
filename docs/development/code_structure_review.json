@@ -1,6 +1,6 @@
 {
   "revision_basis": "A fb06f62; B 的格式规则与结构指标; 当前目标工作树的归一化源码指纹见各文件。",
-  "review_scope": "A 基线 92 个自有 C/H 经相同 clang-format 19.1.2 格式化后有 75 个结构候选。目标 101 个自有 C/H、70 个候选；目录、名称和职责发生变化，净差不是简单等量删除。仅对列出的特定源码版本与项作人工处置；函数大于 60 行、文件大于 600 行、文件级可变 static 大于 5 项时必须重新复核。",
+  "review_scope": "按当前自有文件的归一化指纹和逐项职责复核；相同口径 A 基线存在 75 个候选，实际数量由 dev static 输出。",
   "files": {
     "components/access/od2_ble/src/od2_ble_mesh.c": {
       "sha256": "6fbce95fca5e1a526421f64539e77faa172426f41ae5203f22790ca8a4f74f9d",
@@ -9,15 +9,13 @@
       }
     },
     "components/access/od2_ble/src/od2_ble_protocol.c": {
-      "sha256": "38d70660814ccb3fe7b4e209111a31d7952901d8deb47c0d1dde339a1fa5d646",
+      "sha256": "0e1535dd916eb6f5b8354920b5235ee9880e3433c72a715851f77aa13d7301b9",
       "findings": {
-        "function:tick_unpair": "解绑状态机等待 OTA 等业务和 TX 排空，确保回执先送、再重置广播；不可将发送成功等同手机接收。",
-        "function:send_message_control": "先编码消息再按实际 MTU 切片，在失败/重试时释放发送锁；若改变线程上下文须量化这段等待。",
-        "function:send_state": "将多个域快照投影为全量或增量兼容 JSON/DeskMessage，再编码发送；字段来源及空值语义应逐项比较。",
+        "function:tick_unpair": "解绑事件单次入槽，只有本代整条发送成功才能进入排空；失败撤销，超时不宣称送达。",
+        "function:send_state": "以各域兼容投影构造候选树，仅最后分片成功才替换基线并允许镜像确认；失败释放候选。",
         "function:dispatch_legacy": "LegacyObject 兼容命令选择器涵盖桌板、键盘、跟随、设置与状态请求；静态映射时必须保留键、类型和受理语义。",
-        "function:od2_ble_protocol_start": "初始化协议静态队列、发送锁、在途/去重上下文和任务；返回前须保留失败路径可解释。",
-        "state": "帧缓冲、分片重组、序列号、在途请求与同步锁是不同寿命的数据；不能仅靠局部统计合并或压缩 RAM。",
-        "file": "连续负责兼容接入、消息映射、状态生成和发送，属已知拆分债务；不得把网络 I/O 的耗时转嫁给控制周期。"
+        "state": "协议单写者持有分片重组、事务映射、候选基线、重启期限和发送完成动作；不跨线程借用栈。",
+        "file": "保留兼容映射与生命周期的上下文；独立的有界 TX 已迁至 od2_ble_tx.c，业务续接仍在本模块。"
       }
     },
     "components/access/od2_console/src/od2_console.c": {

@@ -23,11 +23,14 @@ def unique(name: str) -> Path:
 
 jobs = unique("od2_ble_jobs.c")
 protocol = unique("od2_ble_protocol.c")
-# Exercise the exact reply function rather than duplicating its conditional logic.
-body = re.search(r"^static\s+void\s+take_ota_reply\s*\(\s*void\s*\)\s*\{.*?^}",
-                 protocol.read_text(encoding="utf-8"), re.M | re.S)
-if body is None:
-    raise RuntimeError("Cannot locate the production take_ota_reply() definition")
+# Use the three production transitions, not a copy of their timing or side effects.
+source = protocol.read_text(encoding="utf-8")
+def entry(name):
+    found = re.search(r"^static\s+void\s+" + name + r"\s*\([^;{}]*\)\s*\{.*?^}", source, re.M | re.S)
+    if not found:
+        raise RuntimeError(f"Cannot locate production {name}")
+    return found.group()
+reply_code="\n".join(entry(n) for n in ("take_ota_reply", "finish_tx", "tick_restart"))
 cc = shutil.which("gcc") or shutil.which("clang")
 if cc is None:
     raise SystemExit("Install host C11 GCC/Clang with pthread support")
@@ -48,8 +51,8 @@ static od2_work_step_t worker;
 static pthread_mutex_t sync_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sync_cv = PTHREAD_COND_INITIALIZER;
 static bool block_sdk, entered, permit, running;
-static bool sdk_active, change_in_call, fail_sdk, pause_during_delay, s_rx_leased, s_started, stopping;
-static unsigned begins, chunks, finishes, resets, confirms, acks, restarts, delays, released, kicks;
+static bool sdk_active, change_in_call, fail_sdk, reject_tx, s_rx_leased, s_started, stopping;
+static unsigned begins, chunks, finishes, resets, confirms, acks, restarts, released, kicks;
 static unsigned generation, ack_result;
 static char ack_id[128], ack_error[64];
 static int s_reassembly;
@@ -69,15 +72,28 @@ static uint32_t od2_ble_session_generation(void) { return generation; }
 static const char *esp_err_to_name(esp_err_t e) { assert(e!=ESP_OK); return "SDK_ERROR"; }
 static void desk_ble_reassembly_reset(int *p) { assert(p==&s_reassembly); ++released; }
 typedef struct {const char *request_id,*error_code;uint32_t result;} response_view_t;
-static void send_response_to_session(const response_view_t *reply,uint32_t session) {
+static esp_err_t send_response_to_session(const response_view_t *reply,uint32_t session) {
     const char *id=reply->request_id,*err=reply->error_code;uint32_t code=reply->result;
     assert(session==generation);
     observe_unlocked(); assert(!s_rx_leased); ++acks;
     assert(strlen(id)<sizeof(ack_id) && strlen(err)<sizeof(ack_error));
     strcpy(ack_id,id); strcpy(ack_error,err); ack_result=code;
+    return reject_tx?ESP_ERR_INVALID_STATE:ESP_OK;
 }
-static void vTaskDelay(unsigned ms) { observe_unlocked(); assert(ms==500); ++delays; if(pause_during_delay)s_started=false; }
-static void esp_restart(void) { observe_unlocked(); assert(delays>0); ++restarts; }
+static uint32_t clock_ms=UINT32_MAX-250, s_unpair_due_ms, s_last_delta_eval_ms, s_last_full_state_ms;
+static uint64_t s_last_full_state_seq;
+static void *s_last_state_json;
+static struct {void *snapshot; uint64_t seq; uint32_t sampled_ms,unpair_generation; bool full,unpair;} s_after_tx;
+static struct {bool waiting_tx,armed;uint32_t due;}s_restart;
+typedef enum {OD2_TX_WAIT,OD2_TX_DONE,OD2_TX_FAILED} od2_tx_result_t;
+enum {BLE_UNPAIR_DRAIN_TIMEOUT_MS=2000};
+static int64_t esp_timer_get_time(void){return (int64_t)clock_ms*1000;}
+static unsigned state_requests, deletes, unpairs, unpair_cancels;
+static void od2_ble_protocol_request_state(void){++state_requests;}
+static void cJSON_Delete(void *p){(void)p;++deletes;}
+static void od2_ble_unpair_notification_sent(uint32_t g){assert(g==77);++unpairs;}
+static void od2_ble_unpair_cancel(uint32_t g){assert(g==77);++unpair_cancels;}
+static void esp_restart(void) {observe_unlocked(); ++restarts;}
 #include "reply.inc"
 
 bool od2_work_pool_bind(od2_work_slot_t id,od2_work_step_t cb) {
@@ -124,13 +140,39 @@ esp_err_t od2_ble_ota_finish(const desk_ble_message_t *m,uint32_t *r){ ++finishe
 static void init(void) {
     assert(od2_ble_jobs_start());
     set_session(generation+1); run();
-    s_started=true; s_rx_leased=false; fail_sdk=false; pause_during_delay=false;
+    s_started=true; s_rx_leased=false; fail_sdk=false; reject_tx=false; s_restart.armed=s_restart.waiting_tx=false;
 }
 static void submit(desk_ble_message_kind_t kind) {
     desk_ble_message_t m=make_job(kind); assert(od2_ble_jobs_submit(&m,generation));
     s_rx_leased=true; assert(!od2_ble_jobs_submit(&m,generation));
 }
 static void consume(void) { take_ota_reply(); assert(!s_rx_leased); }
+static void expect_restart(bool queued, bool cancel, od2_tx_result_t outcome) {
+    unsigned before=restarts;
+    if(queued) {
+        assert(s_restart.waiting_tx && !s_restart.armed);
+        tick_restart(clock_ms+600);assert(restarts==before);
+        finish_tx(OD2_TX_WAIT,clock_ms+700);assert(!s_restart.armed);
+        clock_ms+=1000;finish_tx(outcome,clock_ms);
+    }
+    assert(s_restart.armed && !s_restart.waiting_tx);
+    tick_restart(clock_ms+499);assert(restarts==before);
+    s_started=!cancel;tick_restart(clock_ms+500);
+    assert(restarts==before+(cancel?0:1)); tick_restart(clock_ms+501);
+    assert(restarts==before+(cancel?0:1));clock_ms+=1000;
+}
+static void check_state_and_unpair(void) {
+    const unsigned n=confirms;
+    int a,b;s_after_tx.snapshot=&a;s_after_tx.sampled_ms=123;s_after_tx.seq=88;s_after_tx.full=true;
+    s_after_tx.unpair=true;s_after_tx.unpair_generation=77;
+    finish_tx(OD2_TX_WAIT,540);assert(!s_last_state_json && !s_last_full_state_ms && !unpairs && !deletes);
+    finish_tx(OD2_TX_DONE,600);assert(s_last_state_json==&a && !s_after_tx.snapshot && unpairs==1 && !unpair_cancels);
+    assert(s_last_delta_eval_ms==123 && s_last_full_state_ms==123 && s_last_full_state_seq==88);
+    assert(s_unpair_due_ms==2600);run();assert(confirms==n+1);
+    s_after_tx.snapshot=&b;s_after_tx.seq=89;s_after_tx.unpair=true;s_after_tx.sampled_ms=777;
+    finish_tx(OD2_TX_FAILED,750);run();assert(s_last_state_json==&a && !s_after_tx.snapshot && confirms==n+1);
+    assert(s_last_delta_eval_ms==123 && s_last_full_state_seq==88 && state_requests==1 && unpair_cancels==1);
+}
 static void *dispatch_thread(void *ignored) {
     (void)ignored; run();
     pthread_mutex_lock(&sync_m); running=false; pthread_cond_broadcast(&sync_cv); pthread_mutex_unlock(&sync_m);
@@ -150,6 +192,7 @@ int main(void) {
         run(); consume(); assert(acks==before+1 && released==before_rel+1);
         assert(!strcmp(ack_id,"job.1") && !ack_error[0] && ack_result==1);
         take_ota_reply(); assert(acks==before+1);  /* consume once */
+        if(k==8)expect_restart(true,false,OD2_TX_DONE);
     }
     assert(begins==1 && chunks==1 && finishes==1 && restarts==1);
     /* A queued job revoked on generation change must never enter flash. */
@@ -167,14 +210,21 @@ int main(void) {
         unsigned ack=acks, restart=restarts, rs=resets;
         if(k!=6) sdk_active=true;
         submit((desk_ble_message_kind_t)k); change_in_call=true; run(); consume(); run();
+        if(k==8)expect_restart(false,false,OD2_TX_WAIT);
         assert(acks==ack && restarts==restart+(k==8));
         assert(!sdk_active); if(k!=8) assert(resets>rs);
     }
     /* FINISH failure never requests reboot. A successful reply is not a phone ACK. */
     n=restarts; fail_sdk=true; submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH); run(); consume();
     assert(ack_result==3 && ack_error[0] && restarts==n); fail_sdk=false;
-    pause_during_delay=true; submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH); run(); consume();
-    assert(restarts==n && !s_started); pause_during_delay=false;
+    submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH);run();consume();
+    expect_restart(true,false,OD2_TX_FAILED); /* SDK already switched; transport failure does not undo. */
+    reject_tx=true;submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH);run();consume();
+    expect_restart(false,false,OD2_TX_WAIT);reject_tx=false;
+    submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH);run();consume();
+    expect_restart(true,true,OD2_TX_DONE);
+    assert(!s_started);
+    check_state_and_unpair();
     /* Queued stop releases borrowed input without executing it. */
     n=calls(); submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_CHUNK); od2_ble_jobs_stop();
     od2_ble_ota_reply_t reply;
@@ -207,7 +257,7 @@ extern _Thread_local unsigned mux_depth;
 """, encoding="utf-8")
     (t / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n"
                                  "#define ESP_ERR_INVALID_STATE 17\n#define ESP_ERR_NOT_SUPPORTED 18\n", encoding="utf-8")
-    (t / "reply.inc").write_text(body.group() + "\n", encoding="utf-8")
+    (t / "reply.inc").write_text(reply_code + "\n", encoding="utf-8")
     (t / "test.c").write_text(HOST, encoding="utf-8")
     exe = t / "ota_jobs.exe"
     subprocess.run([cc, "-std=c11", "-pthread", "-Wall", "-Wextra", "-Werror", "-I", str(t),
@@ -215,4 +265,4 @@ extern _Thread_local unsigned mux_depth;
                     "-I", str(unique("od2_work_pool.h").parent), str(jobs), str(t / "test.c"),
                     "-o", str(exe)], check=True, timeout=45)
     subprocess.run([str(exe)], check=True, timeout=20)
-print("PASS: production OTA jobs + reply boundary; normal/failure, queued/active change, stop/drain, restart and reacquire.")
+print("PASS: production OTA jobs + reply boundary; queued/active session change + stop/drain; TX outcome gates state baselines, unpair and nonblocking 500ms reboot.")

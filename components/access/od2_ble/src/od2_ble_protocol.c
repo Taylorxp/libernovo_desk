@@ -26,6 +26,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "od2_ble_jobs.h"
+#include "od2_ble_tx.h"
 #include "od2_contracts.h"
 #include "od2_control.h"
 #include "od2_desk_service.h"
@@ -104,11 +105,8 @@ static atomic_bool           s_thread_exited;
 static bool                  s_rx_leased;
 static uint32_t              s_reassembly_session;
 static unsigned              s_submit_active;
-static bool                  s_fragment_mtu_logged;
 static desk_ble_reassembly_t s_reassembly;
 static uint8_t               s_reassembly_buffer[BLE_MESSAGE_LIMIT];
-static uint8_t               s_message_buffer[BLE_MESSAGE_LIMIT];
-static uint8_t               s_encoded_buffer[BLE_MESSAGE_LIMIT];
 static uint8_t               s_legacy_buffer[BLE_MESSAGE_LIMIT];
 static uint64_t              s_message_id;
 static uint64_t              s_state_sequence;
@@ -119,10 +117,20 @@ static cJSON                *s_last_state_json;
 static pending_request_t     s_pending[BLE_PENDING_COUNT];
 static portMUX_TYPE          s_meta_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool                  s_state_send_pending;
-static StaticSemaphore_t     s_send_lock_storage;
-static SemaphoreHandle_t     s_send_lock;
-static char                  s_device_id[65];
-static char                  s_boot_id[17];
+// Direct 所有者独占：状态基线和解绑结果仅在最后一片提交后推进。
+static struct {
+    cJSON   *snapshot;
+    uint64_t seq;
+    uint32_t sampled_ms, unpair_generation;
+    bool     full, unpair;
+} s_after_tx;
+static struct {
+    bool     waiting_tx, armed;
+    uint32_t due;
+} s_restart;
+static bool s_followup_state, s_followup_full;
+static char s_device_id[65];
+static char s_boot_id[17];
 /* 通知和发送队列排空状态只由协议任务使用，不扩充已有任务栈。 */
 static uint32_t s_unpair_due_ms;
 static uint32_t s_unpair_generation;
@@ -367,8 +375,8 @@ static void tick_unpair(uint32_t now_ms)
         if (send_message_control(&message, true, od2_ble_session_generation()) != ESP_OK) {
             od2_ble_unpair_cancel(generation);
         } else {
-            od2_ble_unpair_notification_sent(generation);
-            s_unpair_due_ms = now_ms + BLE_UNPAIR_DRAIN_TIMEOUT_MS;
+            s_after_tx.unpair            = true;
+            s_after_tx.unpair_generation = generation;
         }
         return;
     }
@@ -401,81 +409,48 @@ static esp_err_t send_message(const desk_ble_message_t *message)
 /* 统一控制维护期间的新发送，仅允许本轮解绑通知进入发送队列。 */
 static esp_err_t send_message_control(const desk_ble_message_t *message, bool allow_during_unpair, uint32_t generation)
 {
-    if (message == NULL || s_send_lock == NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
     if (!allow_during_unpair && od2_ble_unpair_phase(NULL) != OD2_BLE_UNPAIR_IDLE) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (xSemaphoreTake(s_send_lock, pdMS_TO_TICKS(100U)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
-    desk_ble_message_output_t output = {
-        .data     = s_message_buffer,
-        .capacity = sizeof(s_message_buffer),
-    };
-    if (!desk_ble_message_encode(message, &output)) {
-        (void)xSemaphoreGive(s_send_lock);
-        return ESP_ERR_INVALID_SIZE;
-    }
-    const uint32_t crc               = desk_ble_crc32c(output.data, output.size);
-    const size_t   fragment_capacity = desk_ble_frame_fragment_limit(od2_ble_negotiated_mtu());
-    if (fragment_capacity == 0U) {
-        if (!s_fragment_mtu_logged) {
-            s_fragment_mtu_logged = true;
-            ESP_LOGE(TAG, "BLE MTU cannot carry fragment mtu=%u", (unsigned)od2_ble_negotiated_mtu());
-        }
-        (void)xSemaphoreGive(s_send_lock);
-        return ESP_ERR_INVALID_SIZE;
-    }
-    s_fragment_mtu_logged            = false;
-    const uint32_t count             = (uint32_t)((output.size + fragment_capacity - 1U) / fragment_capacity);
-    const uint32_t retry_deadline_ms = (uint32_t)(esp_timer_get_time() / 1000) + BLE_NOTIFY_RETRY_TIMEOUT_MS;
-    for (uint32_t index = 0U; index < count; ++index) {
-        const size_t offset = (size_t)index * fragment_capacity;
-        const size_t size   = output.size - offset > fragment_capacity ? fragment_capacity : output.size - offset;
-        const desk_ble_frame_t frame = {
-            .transfer_id    = message->message_id,
-            .fragment_index = index,
-            .fragment_count = count,
-            .message_size   = (uint32_t)output.size,
-            .message_crc32c = crc,
-            .fragment       = output.data + offset,
-            .fragment_size  = size,
-        };
-        desk_ble_frame_output_t encoded = {
-            .bytes    = s_encoded_buffer,
-            .capacity = BLE_FRAME_LIMIT,
-        };
-        if (!desk_ble_frame_encode(&frame, &encoded)) {
-            (void)xSemaphoreGive(s_send_lock);
-            return ESP_FAIL;
-        }
-        esp_err_t notify_result = ESP_ERR_NO_MEM;
-        while (notify_result == ESP_ERR_NO_MEM) {
-            notify_result         = od2_ble_notify(encoded.bytes, encoded.size, generation);
-            const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-            if (notify_result != ESP_ERR_NO_MEM || (int32_t)(now_ms - retry_deadline_ms) >= 0) {
-                break;
+    return od2_ble_tx_begin(message, generation, (uint32_t)(esp_timer_get_time() / 1000));
+}
+
+/** @brief 消费最后分片的 SDK 结果；不能在仅编码或入槽后提前确认镜像、基线或解绑。 */
+static void finish_tx(od2_tx_result_t result, uint32_t now_ms)
+{
+    if (result == OD2_TX_WAIT)
+        return;
+    if (s_after_tx.snapshot != NULL) {
+        if (result == OD2_TX_DONE) {
+            cJSON_Delete(s_last_state_json);
+            s_last_state_json    = s_after_tx.snapshot;
+            s_last_delta_eval_ms = s_after_tx.sampled_ms;
+            if (s_after_tx.full) {
+                s_last_full_state_ms  = s_after_tx.sampled_ms;
+                s_last_full_state_seq = s_after_tx.seq;
             }
-            vTaskDelay(pdMS_TO_TICKS(BLE_NOTIFY_RETRY_INTERVAL_MS));
+            (void)od2_ble_jobs_confirm();
+        } else {
+            cJSON_Delete(s_after_tx.snapshot);
+            // 半条消息不构成对端基线；下一次用全量修复，不合成已经送达的状态。
+            od2_ble_protocol_request_state();
         }
-        if (notify_result != ESP_OK) {
-            if (notify_result != ESP_ERR_INVALID_STATE) {
-                ESP_LOGW(
-                    TAG, "BLE message send failed kind=%u fragment=%u/%u result=%d", (unsigned)message->kind,
-                    (unsigned)index, (unsigned)count, notify_result);
-            }
-            (void)xSemaphoreGive(s_send_lock);
-            return notify_result == ESP_ERR_INVALID_STATE ? notify_result : ESP_FAIL;
-        }
-        // 全量状态按片发送，留出控制器排空窗口，减少连续报文拥挤。
-        if (message->kind == DESK_BLE_MESSAGE_STATE && !message->is_delta && index + 1U < count) {
-            vTaskDelay(pdMS_TO_TICKS(BLE_FULL_STATE_FRAGMENT_INTERVAL_MS));
-        }
+        s_after_tx.snapshot = NULL;
     }
-    (void)xSemaphoreGive(s_send_lock);
-    return ESP_OK;
+    if (s_after_tx.unpair) {
+        if (result == OD2_TX_DONE) {
+            od2_ble_unpair_notification_sent(s_after_tx.unpair_generation);
+            s_unpair_due_ms = now_ms + BLE_UNPAIR_DRAIN_TIMEOUT_MS;
+        } else {
+            od2_ble_unpair_cancel(s_after_tx.unpair_generation);
+        }
+        s_after_tx.unpair = false;
+    }
+    if (s_restart.waiting_tx) {
+        s_restart.waiting_tx = false;
+        s_restart.armed      = true;
+        s_restart.due        = now_ms + 500U;
+    }
 }
 
 /* 发送命令回执。 */
@@ -483,7 +458,7 @@ typedef struct {
     const char *request_id, *error_code;
     uint32_t    result;
 } response_view_t;
-static void send_response_to_session(const response_view_t *reply, uint32_t generation)
+static esp_err_t send_response_to_session(const response_view_t *reply, uint32_t generation)
 {
     const char        *request_id = reply->request_id;
     const char        *error_code = reply->error_code;
@@ -498,7 +473,7 @@ static void send_response_to_session(const response_view_t *reply, uint32_t gene
            .result     = result,
            .error_code = { (const uint8_t *)safe_error, strlen(safe_error) },
     };
-    (void)send_message_control(&message, false, generation);
+    return send_message_control(&message, false, generation);
 }
 
 static void send_command_response(const char *request_id, uint32_t result, const char *error_code)
@@ -1151,20 +1126,12 @@ static void send_state(bool force_full)
         message.base_state_seq = s_last_full_state_seq;
     }
     if (send_message(&message) == ESP_OK) {
-        cJSON *snapshot = cJSON_Duplicate(root, 1);
-        if (snapshot != NULL) {
-            cJSON_Delete(s_last_state_json);
-            s_last_state_json = snapshot;
-        }
-        s_last_delta_eval_ms = now_ms;
-        if (full) {
-            s_last_full_state_ms  = now_ms;
-            s_last_full_state_seq = message.state_seq;
-        }
-        ESP_LOGI(
-            TAG, "BLE state report mode=%s seq=%llu base=%llu", full ? "full" : "delta",
-            (unsigned long long)message.state_seq, (unsigned long long)message.base_state_seq);
-        (void)od2_ble_jobs_confirm();
+        // 候选树转交给完成处理；编码字节已独立存储。只保留一份，不需要重复分配。
+        s_after_tx.snapshot   = root;
+        s_after_tx.seq        = message.state_seq;
+        s_after_tx.full       = full;
+        s_after_tx.sampled_ms = now_ms;
+        return;
     }
     cJSON_Delete(root);
 }
@@ -1298,7 +1265,7 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
     esp_err_t    result                 = ESP_ERR_NOT_SUPPORTED;
     if (cJSON_IsString(keyboard_motion) && strcmp(keyboard_motion->valuestring, "query") == 0) {
         send_command_response(request_id, 1U, "");
-        send_state(false);
+        s_followup_state = true;
         cJSON_Delete(root);
         return true;
     }
@@ -1547,7 +1514,7 @@ static void operation_outcome_callback(const od2_operation_outcome_t *outcome)
     (void)send_message(&message);
     ESP_LOGW(TAG, "Operation outcome event code=%s request_id=%s", event_code, related_id);
     /* 终态事件后立即补发状态，adapter 无需等待 500 ms 周期上报。 */
-    send_state(false);
+    s_followup_state = true;
 }
 
 /* 组件故障通过 DeviceEvent 上报 OS。 */
@@ -1608,7 +1575,8 @@ static void process_frame(const direct_frame_item_t *item)
             memcpy(request_id, message.request_id.data, size);
         }
         send_command_response(request_id, 1U, "");
-        send_state(true);
+        s_followup_state = true;
+        s_followup_full  = true;
     } else if (message.kind == DESK_BLE_MESSAGE_COMMAND) {
         (void)dispatch_legacy(&message);
     } else if (
@@ -1639,75 +1607,119 @@ static void take_ota_reply(void)
     }
     s_rx_leased = false;
     desk_ble_reassembly_reset(&s_reassembly);
+    bool queued = false;
     if (reply.session == od2_ble_session_generation()) {
         const response_view_t response = { .request_id = reply.request_id,
                                            .result     = reply.result,
                                            .error_code = reply.error == ESP_OK ? "" : esp_err_to_name(reply.error) };
-        send_response_to_session(&response, reply.session);
+        queued                         = send_response_to_session(&response, reply.session) == ESP_OK;
     }
     if (reply.restart) {
-        vTaskDelay(pdMS_TO_TICKS(500U));
-        if (s_started) {
-            esp_restart();
-        }
+        s_restart.waiting_tx = queued;
+        s_restart.armed      = !queued;
+        s_restart.due        = (uint32_t)(esp_timer_get_time() / 1000) + 500U;
     }
 }
 
-/* 协议任务串行重组帧、周期发状态并处理结果事件。 */
+/** @brief FINISH 已切换分区才会启用此计时；停止取消应用级重启请求，不回滚 SDK 写入。 */
+static void tick_restart(uint32_t now_ms)
+{
+    if (s_started && s_restart.armed && (int32_t)(now_ms - s_restart.due) >= 0) {
+        s_restart.armed = false;
+        esp_restart();
+    }
+}
+
+/** @brief 分发至多一项固定端点通知。 */
+static void poll_notice(void)
+{
+    od2_notice_t notice;
+    if (!od2_exchange_take_notice(&notice))
+        return;
+    switch (notice.kind) {
+    case OD2_NOTICE_RESULT:
+        result_callback(&notice.data.result);
+        break;
+    case OD2_NOTICE_OUTCOME:
+        operation_outcome_callback(&notice.data.outcome);
+        break;
+    case OD2_NOTICE_STATE:
+        send_state(false);
+        break;
+    case OD2_NOTICE_FAULT:
+        fault_callback(&notice.data.fault);
+        break;
+    }
+}
+
+static uint8_t  s_phase;
+static uint32_t s_resource_logged_ms;
+
+/** @brief 到期时取状态请求；短时无发送资源时保留已明确请求的全量。 */
+static void poll_state(void)
+{
+    if (!od2_ble_can_notify())
+        return;
+    portENTER_CRITICAL(&s_meta_lock);
+    const bool requested = s_state_send_pending;
+    s_state_send_pending = false;
+    portEXIT_CRITICAL(&s_meta_lock);
+    if (requested && !od2_ble_can_queue_state()) {
+        od2_ble_protocol_request_state();
+        return;
+    }
+    send_state(requested);
+}
+
+/** @brief 一轮最多接收一帧、消费一个通知并尝试一次发送；在途期间不覆盖正文。 */
+static void protocol_step(uint32_t now_ms)
+{
+    if (!s_started)
+        return;
+    tick_restart(now_ms);
+    if (s_restart.armed)
+        return;
+    od2_ble_mtu_poll(now_ms);
+    if (now_ms - s_resource_logged_ms >= 30000U) {
+        s_resource_logged_ms = now_ms;
+        od2_ble_log_host_resources();
+    }
+    if (!od2_ble_tx_busy()) {
+        if (!s_rx_leased)
+            tick_unpair(now_ms);
+        if (!od2_ble_tx_busy() && s_followup_state) {
+            if (s_followup_full)
+                od2_ble_protocol_request_state();
+            s_followup_state = false;
+            s_followup_full  = false;
+            poll_state();
+        }
+        // 保留每轮 RX → 通知 → 状态的原仲裁；跨度多轮的发送从上次相位续接。
+        for (unsigned i = 0; i < 3U && !od2_ble_tx_busy() && !s_restart.armed; ++i) {
+            const unsigned phase = s_phase;
+            s_phase              = (s_phase + 1U) % 3U;
+            if (phase == 0U) {
+                if (s_rx_leased)
+                    take_ota_reply();
+                else if (xQueueReceive(s_rx_queue, &s_task_frame, 0U) == pdPASS)
+                    process_frame(&s_task_frame);
+            } else if (phase == 1U)
+                poll_notice();
+            else
+                poll_state();
+        }
+    }
+    const od2_tx_result_t result = od2_ble_tx_step((uint32_t)(esp_timer_get_time() / 1000));
+    finish_tx(result, (uint32_t)(esp_timer_get_time() / 1000));
+}
+
+/** @brief 迁移期由原独立任务推进有界步骤；后续由固定快速组接管此入口。 */
 static void protocol_task(void *context)
 {
     (void)context;
-    uint32_t resource_logged_ms = 0U;
     while (s_started) {
-        if (s_rx_leased) {
-            take_ota_reply();
-        }
-        if (s_rx_leased) {
-            vTaskDelay(pdMS_TO_TICKS(5U));
-        } else if (xQueueReceive(s_rx_queue, &s_task_frame, pdMS_TO_TICKS(20U)) == pdPASS) {
-            process_frame(&s_task_frame);
-        }
-        od2_notice_t notice;
-        if (od2_exchange_take_notice(&notice)) {
-            switch (notice.kind) {
-            case OD2_NOTICE_RESULT:
-                result_callback(&notice.data.result);
-                break;
-            case OD2_NOTICE_OUTCOME:
-                operation_outcome_callback(&notice.data.outcome);
-                break;
-            case OD2_NOTICE_STATE:
-                send_state(false);
-                break;
-            case OD2_NOTICE_FAULT:
-                fault_callback(&notice.data.fault);
-                break;
-            }
-        }
-        const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-        if (!s_rx_leased) {
-            tick_unpair(now_ms);
-        }
-        /* MTU 重试复用既有协议循环与 Host 事件，不增加任务栈。 */
-        od2_ble_mtu_poll(now_ms);
-        bool send_pending = false;
-        if (od2_ble_can_notify()) {
-            portENTER_CRITICAL(&s_meta_lock);
-            send_pending         = s_state_send_pending;
-            s_state_send_pending = false;
-            portEXIT_CRITICAL(&s_meta_lock);
-        }
-        if (od2_ble_can_notify()) {
-            send_state(send_pending);
-        }
-        if (now_ms - resource_logged_ms >= 30000U) {
-            resource_logged_ms = now_ms;
-            od2_ble_log_host_resources();
-            ESP_LOGD(
-                TAG, "Resources heap=%u min_heap=%u stack_hwm=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
-                (unsigned)uxTaskGetStackHighWaterMark(NULL));
-        }
+        protocol_step((uint32_t)(esp_timer_get_time() / 1000));
+        vTaskDelay(pdMS_TO_TICKS(5U));
     }
     s_thread_exited = true;
     vTaskSuspend(NULL);
@@ -1739,13 +1751,13 @@ esp_err_t od2_ble_protocol_start(void)
         .bytes    = s_reassembly_buffer,
         .capacity = sizeof(s_reassembly_buffer),
     };
-    s_send_lock = xSemaphoreCreateMutexStatic(&s_send_lock_storage);
-    if (s_send_lock == NULL) {
-        vQueueDelete(s_rx_queue);
-        s_rx_queue = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-    uint8_t mac[6] = { 0 };
+    od2_ble_tx_reset();
+    memset(&s_after_tx, 0, sizeof(s_after_tx));
+    memset(&s_restart, 0, sizeof(s_restart));
+    s_followup_state = s_followup_full = false;
+    s_phase                            = 0;
+    s_resource_logged_ms               = 0;
+    uint8_t mac[6]                     = { 0 };
     (void)esp_read_mac(mac, ESP_MAC_BT);
     (void)snprintf(
         s_device_id, sizeof(s_device_id), "liber_od2_%02X%02X%02X%02X%02X%02X", (unsigned)mac[0], (unsigned)mac[1],
@@ -1755,8 +1767,7 @@ esp_err_t od2_ble_protocol_start(void)
     if (!od2_ble_jobs_start()) {
         vQueueDelete(s_rx_queue);
         s_rx_queue = NULL;
-        vSemaphoreDelete(s_send_lock);
-        s_send_lock = NULL;
+
         return ESP_ERR_INVALID_STATE;
     }
     s_rx_leased = false;
@@ -1770,8 +1781,7 @@ esp_err_t od2_ble_protocol_start(void)
         s_started = false;
         vQueueDelete(s_rx_queue);
         s_rx_queue = NULL;
-        vSemaphoreDelete(s_send_lock);
-        s_send_lock = NULL;
+
         od2_exchange_open(OD2_ENDPOINT_DIRECT, false);
         od2_ble_jobs_stop();
         return ESP_ERR_NO_MEM;
@@ -1800,6 +1810,10 @@ void od2_ble_protocol_stop(void)
     od2_ble_jobs_stop();
     s_rx_leased          = false;
     s_state_send_pending = false;
+    od2_ble_tx_reset();
+    cJSON_Delete(s_after_tx.snapshot);
+    s_after_tx.snapshot = NULL;
+    s_restart.armed = s_restart.waiting_tx = false;
     vTaskDelete(s_task);
     s_task = NULL;
     cJSON_Delete(s_last_state_json);
@@ -1810,8 +1824,6 @@ void od2_ble_protocol_stop(void)
     od2_exchange_open(OD2_ENDPOINT_DIRECT, false);
     vQueueDelete(s_rx_queue);
     s_rx_queue = NULL;
-    vSemaphoreDelete(s_send_lock);
-    s_send_lock = NULL;
 }
 
 esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
