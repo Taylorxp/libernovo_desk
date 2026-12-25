@@ -3,7 +3,7 @@
   "review_scope": "按当前自有文件的归一化指纹和逐项职责复核；相同口径 A 基线存在 75 个候选，实际数量由 dev static 输出。",
   "files": {
     "components/application/access/ble/od2_ble_mesh.c": {
-      "sha256": "7356990ab98128583b545214a05a8411ed2b891453fefccbcbc43df449359cfc",
+      "sha256": "b64e395944e92aefb1bd23ce55792a0e41e6281c5285781df7e9aea7105e23bf",
       "findings": {
         "state": "应用独占 TID 去重和重发窗口；退网和直连时序保留原临界区。SDK 模型与配网结构均已迁入网络端口。"
       }
