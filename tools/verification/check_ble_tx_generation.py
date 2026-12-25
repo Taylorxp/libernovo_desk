@@ -21,7 +21,7 @@ def locate(name):
 
 
 def function(text, name):
-    match = re.search(r"^(?:static\s+)?(?:void|esp_err_t|bool)\s+" + name
+    match = re.search(r"^(?:static\s+)?(?:void|int|uint16_t|esp_err_t|bool)\s+" + name
                       + r"\s*\([^;{}]*\)\s*\{.*?^}", text, re.M | re.S)
     if not match:
         raise RuntimeError(f"Missing production function: {name}")
@@ -358,3 +358,75 @@ with tempfile.TemporaryDirectory(prefix="od2-async-tx-") as tmp:
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real async TX + frame/envelope codec + Host: immutable payload, one submission/step, "
       "100ms pacing, bounded ENOMEM, close/reconnect, coalesced Host work and nonblocking NPL post.")
+
+# Actual production MTU request path: logging must not control cache synchronization.
+# Test the real APP_LOG_NONE and ESP_IDF forwarding macro (RF/Host lock timing are still simulated).
+MTU = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include "app_log.h"
+#define BLE_ATT_MTU_DFLT 23U
+#define DESK_BLE_ATT_MTU_MIN_BYTES 160U
+#define BLE_HS_CONN_HANDLE_NONE 65535U
+#define BLE_HS_EALREADY 111
+#define BLE_MTU_RETRY_MS 500U
+static const char *TAG="mtu";
+static int s_unpair_lock;
+static uint16_t s_connection=7,s_mtu=23,host_mtu=23;
+static bool s_mtu_retry_pending,s_mtu_exchange_requested,encrypt=true,log_enabled=true;
+static uint32_t s_mtu_retry_due_ms;
+static unsigned reads,requests;
+static int request_result;
+#define portENTER_CRITICAL(p) do {assert(!*(p));*(p)=1;}while(0)
+#define portEXIT_CRITICAL(p) do {assert(*(p));*(p)=0;}while(0)
+static int64_t esp_timer_get_time(void){return 10000;}
+static uint16_t ble_att_mtu(uint16_t connection){assert(connection==7 && !s_unpair_lock);++reads;return host_mtu;}
+struct ble_gap_conn_desc {struct {bool encrypted;}sec_state;};
+static int ble_gap_conn_find(uint16_t conn,struct ble_gap_conn_desc *d){assert(conn==7);d->sec_state.encrypted=encrypt;return 0;}
+struct ble_gatt_error {int status;};
+static int prv_on_mtu_exchange(uint16_t conn,const struct ble_gatt_error *e,uint16_t mtu,void *arg){
+    (void)conn;(void)e;(void)mtu;(void)arg;return 0;
+}
+static int ble_gattc_exchange_mtu(uint16_t conn,int (*cb)(uint16_t,const struct ble_gatt_error *,uint16_t,void *),void *arg){
+    assert(conn==7 && cb==prv_on_mtu_exchange && !arg && !s_unpair_lock);++requests;
+    if(!request_result)host_mtu=160;return request_result;
+}
+static void log_sink(const char *tag,const char *format,...){(void)tag;(void)format;}
+#include "mtu.inc"
+static void clean(void){
+    s_mtu=host_mtu=23;reads=requests=0;s_mtu_exchange_requested=s_mtu_retry_pending=false;
+    s_mtu_retry_due_ms=0;encrypt=true;request_result=0;
+}
+int main(void){
+    for(int use_logs=0;use_logs<=1;use_logs++){
+        log_enabled=(bool)use_logs;
+        clean();prv_request_mtu_exchange(8);assert(!reads && !requests);
+        prv_request_mtu_exchange(7);
+        assert(reads==2 && requests==1 && s_mtu==160 && s_mtu_exchange_requested && !s_mtu_retry_pending);
+        prv_request_mtu_exchange(7);assert(reads==3 && requests==1);
+        clean();request_result=-1;prv_request_mtu_exchange(7);
+        assert(reads==2 && requests==1 && s_mtu==23 && !s_mtu_exchange_requested && s_mtu_retry_pending);
+        assert(s_mtu_retry_due_ms==510 && !s_unpair_lock);
+        clean();encrypt=false;prv_request_mtu_exchange(7);
+        assert(reads==1 && !requests && !s_mtu_exchange_requested);
+    }
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory(prefix="od2-log-mtu-") as tmp:
+    d=Path(tmp)
+    host=locate("od2_ble_host.c").read_text(encoding="utf-8")
+    (d/"mtu.inc").write_text("\n".join(function(host,f) for f in ("prv_sync_negotiated_mtu","prv_request_mtu_exchange")),encoding="utf-8")
+    (d/"probe.c").write_text(MTU,encoding="utf-8")
+    (d/"esp_log.h").write_text("#pragma once\n#define ESP_LOGI(...) do {if(log_enabled)log_sink(__VA_ARGS__);}while(0)\n",encoding="utf-8")
+    cc=shutil.which("gcc") or shutil.which("clang")
+    logging=locate("app_log.h").parent
+    for backend in ("NONE","ESP_IDF"):
+        exe=d/(backend+".exe")
+        subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-function",
+                        "-Wno-misleading-indentation","-DCONFIG_APP_LOG_BACKEND_"+backend+"=1",
+                        "-I",str(d),"-I",str(logging),str(d/"probe.c"),"-o",str(exe)],check=True,timeout=30)
+        subprocess.run([str(exe)],check=True,timeout=10)
+print("PASS: production MTU request synchronizes cache under NONE and ESP_IDF with runtime filtering.")

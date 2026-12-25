@@ -6,9 +6,9 @@
 
 #include <string.h>
 
+#include "app_log.h"
 #include "driver/gpio.h"
 #include "esp_err.h"
-#include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -140,7 +140,7 @@ od2_status_t od2_gn1650_start(void)
         .intr_type    = GPIO_INTR_DISABLE,
     };
     if (gpio_config(&dio_config) != ESP_OK || gpio_config(&clk_config) != ESP_OK) {
-        ESP_LOGE(TAG, "GPIO initialization failed");
+        APP_LOGE(TAG, "GPIO initialization failed");
         (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
         (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
         return ESP_FAIL;
@@ -152,7 +152,7 @@ od2_status_t od2_gn1650_start(void)
     }
     initialized = initialized && write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_ON);
     if (!initialized) {
-        ESP_LOGE(TAG, "Display initialization failed");
+        APP_LOGE(TAG, "Display initialization failed");
         (void)write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_OFF);
         (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
         (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
@@ -164,7 +164,7 @@ od2_status_t od2_gn1650_start(void)
     s_decimal_point_mask = 0U;
     s_read_failure_count = 0U;
     s_unknown_key_count  = 0U;
-    ESP_LOGI(TAG, "Keypad initialized");
+    APP_LOGI(TAG, "Keypad initialized");
     return ESP_OK;
 }
 
@@ -281,9 +281,9 @@ od2_status_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_m
         s_decimal_point_mask = point_mask;
         s_display_valid      = true;
         // 仅在画面实际变化时输出调试日志，缓存命中不会打印。
-        ESP_LOGD(TAG, "Display frame=%c%c%c dp_mask=0x%02X", text[0], text[1], text[2], (unsigned)point_mask);
+        APP_LOGD(TAG, "Display frame=%c%c%c dp_mask=0x%02X", text[0], text[1], text[2], (unsigned)point_mask);
     } else {
-        ESP_LOGE(TAG, "Display write failed");
+        APP_LOGE(TAG, "Display write failed");
     }
     return written ? ESP_OK : ESP_FAIL;
 }
@@ -302,7 +302,7 @@ od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask)
     if (!acknowledged) {
         ++s_read_failure_count;
         if (s_read_failure_count == 1U || s_read_failure_count % 100U == 0U) {
-            ESP_LOGW(TAG, "Key read failed: count=%lu", (unsigned long)s_read_failure_count);
+            APP_LOGW(TAG, "Key read failed: count=%lu", (unsigned long)s_read_failure_count);
         }
         return ESP_FAIL;
     }
@@ -334,7 +334,7 @@ od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask)
     default:
         ++s_unknown_key_count;
         if (s_unknown_key_count == 1U || s_unknown_key_count % 100U == 0U) {
-            ESP_LOGW(
+            APP_LOGW(
                 TAG, "Unknown key code: raw=0x%02X count=%lu", (unsigned)key_data, (unsigned long)s_unknown_key_count);
         }
         return ESP_ERR_INVALID_RESPONSE;

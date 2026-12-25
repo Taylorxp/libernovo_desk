@@ -365,9 +365,11 @@ static void prv_request_mtu_exchange(uint16_t connection)
         s_mtu_retry_due_ms = (uint32_t)(esp_timer_get_time() / 1000) + BLE_MTU_RETRY_MS;
     }
     portEXIT_CRITICAL(&s_unpair_lock);
+    /* 无日志或运行时过滤也须同步协商后的缓存，不能把状态更新放在日志实参。 */
+    const uint16_t negotiated_mtu = prv_sync_negotiated_mtu(connection);
     APP_LOGI(
         TAG, "BLE MTU exchange requested conn=%u status=%d mtu=%u", (unsigned)connection, status,
-        (unsigned)prv_sync_negotiated_mtu(connection));
+        (unsigned)negotiated_mtu);
 }
 
 /* 提高大状态帧的链路吞吐，避免按连接间隔逐小包积压。 */
