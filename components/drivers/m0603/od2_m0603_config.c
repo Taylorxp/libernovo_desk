@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "nvs.h"
+#include "storage_backend.h"
 
 enum {
     M0603_CONFIG_MAGIC   = 0x4D303643U,
@@ -307,22 +307,22 @@ static void upgrade_limit_release_defaults(od2_m0603_config_t *config)
     }
 }
 
-esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
+od2_status_t od2_m0603_config_load(od2_m0603_config_t *config)
 {
     if (config == NULL) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     od2_m0603_config_set_defaults(config);
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_m0603", NVS_READONLY, &handle);
-    if (error != ESP_OK) {
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_m0603", STORAGE_BACKEND_READ_ONLY);
+    if (error != OD2_OK) {
         return error;
     }
     uint8_t blob[sizeof(m0603_stored_config_t)] = { 0 };
     size_t  length                              = sizeof(blob);
-    error                                       = nvs_get_blob(handle, "config", blob, &length);
-    nvs_close(handle);
-    if (error != ESP_OK) {
+    error = storage_backend_get_blob_into(STORAGE_BACKEND_RECORD(&session, "config"), blob, &length);
+    storage_backend_close(&session);
+    if (error != OD2_OK) {
         return error;
     }
     if (length == sizeof(m0603_stored_config_t)) {
@@ -332,7 +332,7 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             stored.size == sizeof(stored.config) && stored.checksum == config_checksum(&stored.config) &&
             od2_m0603_config_validate(&stored.config)) {
             *config = stored.config;
-            return ESP_OK;
+            return OD2_OK;
         }
         if (stored.magic == M0603_CONFIG_MAGIC && stored.version == 12U && stored.size == sizeof(stored.config) &&
             stored.checksum == config_checksum(&stored.config) && od2_m0603_config_validate(&stored.config)) {
@@ -345,7 +345,7 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             }
             *config = upgraded;
             (void)od2_m0603_config_save(&upgraded);
-            return ESP_OK;
+            return OD2_OK;
         }
     }
     if (length == sizeof(m0603_stored_config_v11_t)) {
@@ -375,7 +375,7 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             if (od2_m0603_config_validate(&upgraded)) {
                 *config = upgraded;
                 (void)od2_m0603_config_save(&upgraded);
-                return ESP_OK;
+                return OD2_OK;
             }
         }
     }
@@ -389,7 +389,7 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             od2_m0603_config_validate(&upgraded)) {
             *config = upgraded;
             (void)od2_m0603_config_save(&upgraded);
-            return ESP_OK;
+            return OD2_OK;
         }
     }
     if (length == sizeof(m0603_stored_config_v2_t)) {
@@ -402,16 +402,16 @@ esp_err_t od2_m0603_config_load(od2_m0603_config_t *config)
             od2_m0603_config_validate(&upgraded)) {
             *config = upgraded;
             (void)od2_m0603_config_save(&upgraded);
-            return ESP_OK;
+            return OD2_OK;
         }
     }
-    return ESP_ERR_INVALID_VERSION;
+    return OD2_ERR_INVALID_VERSION;
 }
 
-esp_err_t od2_m0603_config_save(const od2_m0603_config_t *config)
+od2_status_t od2_m0603_config_save(const od2_m0603_config_t *config)
 {
     if (!od2_m0603_config_validate(config)) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     m0603_stored_config_t stored = {
         .magic   = M0603_CONFIG_MAGIC,
@@ -419,18 +419,16 @@ esp_err_t od2_m0603_config_save(const od2_m0603_config_t *config)
         .size    = sizeof(*config),
         .config  = *config,
     };
-    stored.checksum     = config_checksum(&stored.config);
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_m0603", NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_blob(handle, "config", &stored, sizeof(stored));
+    stored.checksum                   = config_checksum(&stored.config);
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_m0603", STORAGE_BACKEND_READ_WRITE);
+    if (error == OD2_OK) {
+        error = storage_backend_set_blob(STORAGE_BACKEND_RECORD(&session, "config"), &stored, sizeof(stored));
     }
-    if (error == ESP_OK) {
-        error = nvs_commit(handle);
+    if (error == OD2_OK) {
+        error = storage_backend_commit(&session);
     }
-    if (handle != 0U) {
-        nvs_close(handle);
-    }
+    storage_backend_close(&session);
     return error;
 }
 

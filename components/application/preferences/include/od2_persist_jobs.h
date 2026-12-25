@@ -5,6 +5,7 @@
 #ifndef OD2_PERSIST_JOBS_H
 #define OD2_PERSIST_JOBS_H
 #include "od2_contracts.h"
+#include "od2_status.h"
 
 typedef struct {
     od2_command_type_t type;
@@ -25,7 +26,7 @@ bool od2_persist_jobs_submit(const od2_persist_request_t *request);
  * @param[out] result 后端的实际返回码，不表示外设动作完成。
  * @return true 表示已交付一笔并释放槽；无完成或输出为空返回 false。
  */
-bool od2_persist_jobs_take(od2_persist_request_t *request, esp_err_t *result);
+bool od2_persist_jobs_take(od2_persist_request_t *request, od2_status_t *result);
 /** @brief 只读恢复 A 的 od2_press/delta 原始 U16；不隐式初始化、迁移或修补存储。 */
-esp_err_t od2_pressure_pref_read(uint16_t *delta);
+od2_status_t od2_pressure_pref_read(uint16_t *delta);
 #endif /* !OD2_PERSIST_JOBS_H */

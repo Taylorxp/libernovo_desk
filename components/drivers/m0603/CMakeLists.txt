@@ -6,5 +6,5 @@ idf_component_register(
         "od2_m0603_link.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
-    REQUIRES esp_common
-    PRIV_REQUIRES bsp esp_timer freertos logging nvs_flash)
+    REQUIRES contracts esp_common
+    PRIV_REQUIRES bsp esp_timer freertos logging storage)

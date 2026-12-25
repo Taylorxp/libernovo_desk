@@ -7,7 +7,7 @@
 #include <math.h>
 #include <string.h>
 
-#include "nvs.h"
+#include "storage_backend.h"
 
 enum {
     APP_STORED_MAGIC                         = 0x4F443250U,
@@ -49,57 +49,65 @@ static bool setting_is_modified(const od2_config_store_metadata_t *metadata, od2
 }
 
 /* 保存单个应用参数的修改位。 */
-static esp_err_t mark_setting_modified(od2_app_stored_setting_t setting)
+static od2_status_t mark_setting_modified(od2_app_stored_setting_t setting)
 {
     od2_config_store_metadata_t metadata = { 0 };
-    esp_err_t                   error    = od2_config_store_load("od2_prefs", &metadata);
-    if (error != ESP_OK) {
+    od2_status_t                error    = od2_config_store_load("od2_prefs", &metadata);
+    if (error != OD2_OK) {
         od2_config_store_reset(&metadata, APP_STORED_SETTINGS_VERSION);
     }
     od2_config_store_set_modified(&metadata, (uint16_t)setting, true);
     return od2_config_store_save("od2_prefs", &metadata);
 }
 
-esp_err_t od2_app_stored_load(od2_app_stored_t *app_stored)
+od2_status_t od2_app_stored_load(od2_app_stored_t *app_stored)
 {
     if (app_stored == NULL) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     set_defaults(app_stored);
-    nvs_handle_t                handle       = 0;
+    storage_backend_session_t   session      = { 0 };
     od2_config_store_metadata_t metadata     = { 0 };
-    const bool                  has_metadata = od2_config_store_load("od2_prefs", &metadata) == ESP_OK;
+    const bool                  has_metadata = od2_config_store_load("od2_prefs", &metadata) == OD2_OK;
     if (!has_metadata) {
         od2_config_store_reset(&metadata, APP_STORED_SETTINGS_VERSION);
     }
-    const bool      namespace_found = nvs_open("od2_prefs", NVS_READONLY, &handle) == ESP_OK;
-    stored_gears_t  blob            = { 0 };
-    size_t          length          = sizeof(blob);
-    const esp_err_t gear_error = namespace_found ? nvs_get_blob(handle, "gears", &blob, &length) : ESP_ERR_NOT_FOUND;
-    const bool      has_gears  = gear_error == ESP_OK && length == sizeof(blob) && blob.magic == APP_STORED_MAGIC &&
+    const bool     namespace_found = storage_backend_open(&session, "od2_prefs", STORAGE_BACKEND_READ_ONLY) == OD2_OK;
+    stored_gears_t blob            = { 0 };
+    size_t         length          = sizeof(blob);
+    const od2_status_t gear_error =
+        namespace_found ? storage_backend_get_blob_into(STORAGE_BACKEND_RECORD(&session, "gears"), &blob, &length)
+                        : OD2_ERR_NOT_FOUND;
+    const bool has_gears = gear_error == OD2_OK && length == sizeof(blob) && blob.magic == APP_STORED_MAGIC &&
                            blob.version == APP_STORED_VERSION;
-    uint16_t   saved_speed     = 0U;
-    const bool has_saved_speed = namespace_found && nvs_get_u16(handle, "tray_speed", &saved_speed) == ESP_OK &&
-                                 saved_speed >= 1U && saved_speed <= OD2_KEYBOARD_MAX_SPEED_RPM;
-    uint8_t    follow_safe_distance  = 0U;
-    const bool has_saved_follow_safe = namespace_found &&
-                                       nvs_get_u8(handle, "follow_safe", &follow_safe_distance) == ESP_OK &&
-                                       follow_safe_distance >= OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM &&
-                                       follow_safe_distance <= OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM;
-    uint16_t   follow_height_delta    = 0U;
-    const bool has_saved_follow_delta = namespace_found &&
-                                        nvs_get_u16(handle, "follow_delta", &follow_height_delta) == ESP_OK &&
-                                        follow_height_delta >= OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM &&
-                                        follow_height_delta <= OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM;
-    uint8_t       desk_speed             = 0U;
-    const bool    has_desk_speed_limit   = namespace_found && nvs_get_u8(handle, "desk_lim_spd", &desk_speed) == ESP_OK;
+    uint16_t   saved_speed = 0U;
+    const bool has_saved_speed =
+        namespace_found &&
+        storage_backend_get_u16(STORAGE_BACKEND_RECORD(&session, "tray_speed"), &saved_speed) == OD2_OK &&
+        saved_speed >= 1U && saved_speed <= OD2_KEYBOARD_MAX_SPEED_RPM;
+    uint8_t    follow_safe_distance = 0U;
+    const bool has_saved_follow_safe =
+        namespace_found &&
+        storage_backend_get_u8(STORAGE_BACKEND_RECORD(&session, "follow_safe"), &follow_safe_distance) == OD2_OK &&
+        follow_safe_distance >= OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM &&
+        follow_safe_distance <= OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM;
+    uint16_t   follow_height_delta = 0U;
+    const bool has_saved_follow_delta =
+        namespace_found &&
+        storage_backend_get_u16(STORAGE_BACKEND_RECORD(&session, "follow_delta"), &follow_height_delta) == OD2_OK &&
+        follow_height_delta >= OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM &&
+        follow_height_delta <= OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM;
+    uint8_t    desk_speed = 0U;
+    const bool has_desk_speed_limit =
+        namespace_found &&
+        storage_backend_get_u8(STORAGE_BACKEND_RECORD(&session, "desk_lim_spd"), &desk_speed) == OD2_OK;
     const uint8_t saved_desk_speed_limit = desk_speed;
     desk_speed                           = 0U;
-    const bool    has_desk_run_speed     = namespace_found && nvs_get_u8(handle, "desk_run_spd", &desk_speed) == ESP_OK;
-    const uint8_t saved_desk_run_speed   = desk_speed;
-    if (handle != 0U) {
-        nvs_close(handle);
-    }
+    const bool has_desk_run_speed =
+        namespace_found &&
+        storage_backend_get_u8(STORAGE_BACKEND_RECORD(&session, "desk_run_spd"), &desk_speed) == OD2_OK;
+    const uint8_t saved_desk_run_speed = desk_speed;
+    storage_backend_close(&session);
 
     if (has_metadata) {
         if (setting_is_modified(&metadata, OD2_APP_SETTING_GEAR_TABLE) && has_gears) {
@@ -172,14 +180,14 @@ esp_err_t od2_app_stored_load(od2_app_stored_t *app_stored)
     if (app_stored->keyboard_speed_rpm < 1U || app_stored->keyboard_speed_rpm > OD2_KEYBOARD_MAX_SPEED_RPM) {
         app_stored->keyboard_speed_rpm = OD2_KEYBOARD_DEFAULT_SPEED_RPM;
     }
-    return (has_gears || namespace_found) ? ESP_OK : ESP_ERR_NOT_FOUND;
+    return (has_gears || namespace_found) ? OD2_OK : OD2_ERR_NOT_FOUND;
 }
 
-esp_err_t
+od2_status_t
 od2_app_stored_save_gears(const uint16_t heights_mm[OD2_GEAR_COUNT], const float keyboard_positions_mm[OD2_GEAR_COUNT])
 {
     if (heights_mm == NULL || keyboard_positions_mm == NULL) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     stored_gears_t stored = {
         .magic              = APP_STORED_MAGIC,
@@ -189,133 +197,121 @@ od2_app_stored_save_gears(const uint16_t heights_mm[OD2_GEAR_COUNT], const float
     for (size_t index = 0U; index < OD2_GEAR_COUNT; ++index) {
         if (heights_mm[index] < 630U || heights_mm[index] > 1221U || !isfinite(keyboard_positions_mm[index]) ||
             keyboard_positions_mm[index] < 0.0F || keyboard_positions_mm[index] > 225.0F) {
-            return ESP_ERR_INVALID_ARG;
+            return OD2_ERR_INVALID_ARG;
         }
         stored.heights_mm[index]        = heights_mm[index];
         stored.keyboard_tenth_mm[index] = (uint16_t)lroundf(keyboard_positions_mm[index] * 10.0F);
     }
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_prefs", NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_blob(handle, "gears", &stored, sizeof(stored));
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_prefs", STORAGE_BACKEND_READ_WRITE);
+    if (error == OD2_OK) {
+        error = storage_backend_set_blob(STORAGE_BACKEND_RECORD(&session, "gears"), &stored, sizeof(stored));
     }
-    if (error == ESP_OK) {
-        error = nvs_commit(handle);
+    if (error == OD2_OK) {
+        error = storage_backend_commit(&session);
     }
-    if (handle != 0U) {
-        nvs_close(handle);
-    }
-    if (error == ESP_OK) {
+    storage_backend_close(&session);
+    if (error == OD2_OK) {
         error = mark_setting_modified(OD2_APP_SETTING_GEAR_TABLE);
     }
     return error;
 }
 
-esp_err_t od2_app_stored_save_speed(uint16_t speed_rpm)
+od2_status_t od2_app_stored_save_speed(uint16_t speed_rpm)
 {
     if (speed_rpm < 1U || speed_rpm > OD2_KEYBOARD_MAX_SPEED_RPM) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_prefs", NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_u16(handle, "tray_speed", speed_rpm);
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_prefs", STORAGE_BACKEND_READ_WRITE);
+    if (error == OD2_OK) {
+        error = storage_backend_set_u16(STORAGE_BACKEND_RECORD(&session, "tray_speed"), speed_rpm);
     }
-    if (error == ESP_OK) {
-        error = nvs_commit(handle);
+    if (error == OD2_OK) {
+        error = storage_backend_commit(&session);
     }
-    if (handle != 0U) {
-        nvs_close(handle);
-    }
-    if (error == ESP_OK) {
+    storage_backend_close(&session);
+    if (error == OD2_OK) {
         error = mark_setting_modified(OD2_APP_SETTING_KEYBOARD_SPEED);
     }
     return error;
 }
 
 /* 保存随动最终保持的安全距离。 */
-esp_err_t od2_app_stored_save_follow_safe_distance(uint8_t distance_mm)
+od2_status_t od2_app_stored_save_follow_safe_distance(uint8_t distance_mm)
 {
     if (distance_mm < OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MIN_MM ||
         distance_mm > OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_MAX_MM) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_prefs", NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_u8(handle, "follow_safe", distance_mm);
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_prefs", STORAGE_BACKEND_READ_WRITE);
+    if (error == OD2_OK) {
+        error = storage_backend_set_u8(STORAGE_BACKEND_RECORD(&session, "follow_safe"), distance_mm);
     }
-    if (error == ESP_OK) {
-        error = nvs_commit(handle);
+    if (error == OD2_OK) {
+        error = storage_backend_commit(&session);
     }
-    if (handle != 0U) {
-        nvs_close(handle);
-    }
-    if (error == ESP_OK) {
+    storage_backend_close(&session);
+    if (error == OD2_OK) {
         error = mark_setting_modified(OD2_APP_SETTING_FOLLOW_SAFE_DISTANCE);
     }
     return error;
 }
 
 /* 保存触发随动所需的桌高变化阈值，单位毫米。 */
-esp_err_t od2_app_stored_save_follow_height_delta(uint16_t height_delta_mm)
+od2_status_t od2_app_stored_save_follow_height_delta(uint16_t height_delta_mm)
 {
     if (height_delta_mm < OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM ||
         height_delta_mm > OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_prefs", NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_u16(handle, "follow_delta", height_delta_mm);
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_prefs", STORAGE_BACKEND_READ_WRITE);
+    if (error == OD2_OK) {
+        error = storage_backend_set_u16(STORAGE_BACKEND_RECORD(&session, "follow_delta"), height_delta_mm);
     }
-    if (error == ESP_OK) {
-        error = nvs_commit(handle);
+    if (error == OD2_OK) {
+        error = storage_backend_commit(&session);
     }
-    if (handle != 0U) {
-        nvs_close(handle);
-    }
-    if (error == ESP_OK) {
+    storage_backend_close(&session);
+    if (error == OD2_OK) {
         error = mark_setting_modified(OD2_APP_SETTING_FOLLOW_HEIGHT_DELTA);
     }
     return error;
 }
 
 /* 保存桌面速度上限 Type 原始值。 */
-esp_err_t od2_app_stored_save_desk_speed_limit(uint8_t speed_type)
+od2_status_t od2_app_stored_save_desk_speed_limit(uint8_t speed_type)
 {
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_prefs", NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_u8(handle, "desk_lim_spd", speed_type);
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_prefs", STORAGE_BACKEND_READ_WRITE);
+    if (error == OD2_OK) {
+        error = storage_backend_set_u8(STORAGE_BACKEND_RECORD(&session, "desk_lim_spd"), speed_type);
     }
-    if (error == ESP_OK) {
-        error = nvs_commit(handle);
+    if (error == OD2_OK) {
+        error = storage_backend_commit(&session);
     }
-    if (handle != 0U) {
-        nvs_close(handle);
-    }
-    if (error == ESP_OK) {
+    storage_backend_close(&session);
+    if (error == OD2_OK) {
         error = mark_setting_modified(OD2_APP_SETTING_DESK_SPEED_LIMIT);
     }
     return error;
 }
 
 /* 保存桌面运行速度 Type 原始值。 */
-esp_err_t od2_app_stored_save_desk_run_speed(uint8_t speed_type)
+od2_status_t od2_app_stored_save_desk_run_speed(uint8_t speed_type)
 {
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_prefs", NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_u8(handle, "desk_run_spd", speed_type);
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_prefs", STORAGE_BACKEND_READ_WRITE);
+    if (error == OD2_OK) {
+        error = storage_backend_set_u8(STORAGE_BACKEND_RECORD(&session, "desk_run_spd"), speed_type);
     }
-    if (error == ESP_OK) {
-        error = nvs_commit(handle);
+    if (error == OD2_OK) {
+        error = storage_backend_commit(&session);
     }
-    if (handle != 0U) {
-        nvs_close(handle);
-    }
-    if (error == ESP_OK) {
+    storage_backend_close(&session);
+    if (error == OD2_OK) {
         error = mark_setting_modified(OD2_APP_SETTING_DESK_RUN_SPEED);
     }
     return error;
