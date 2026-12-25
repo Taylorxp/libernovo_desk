@@ -20,11 +20,9 @@
 #include "od2_exchange.h"
 #include "od2_follow_service.h"
 #include "od2_gn1650.h"
+#include "od2_work_pool.h"
 
 enum {
-    HAND_TASK_STACK_BYTES         = 3072U,
-    HAND_TASK_PRIORITY            = 4U,
-    HAND_TICK_MS                  = 10U,
     HAND_DEBOUNCE_MS              = 35U,
     HAND_LONG_PRESS_MS            = 3000U,
     HAND_DIRECTION_REFRESH_MS     = 200U,
@@ -46,35 +44,32 @@ enum {
     HAND_CHILD_LOCK_CHORD_MASK = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3,
 };
 
-static const char  *TAG = "hand_ctrl";
-static StaticTask_t s_task_control;
-static StackType_t  s_task_stack[HAND_TASK_STACK_BYTES / sizeof(StackType_t)];
-static TaskHandle_t s_task;
-static bool         s_started;
-static uint8_t      s_stable_mask;
-static uint8_t      s_last_raw_mask;
-static uint8_t      s_last_reported_mask;
-static uint32_t     s_raw_changed_ms;
-static uint32_t     s_direction_refresh_ms;
-static uint32_t     s_combo_started_ms;
-static bool         s_child_locked;
-static bool         s_combo_handled;
-static bool         s_wait_all_released;
-static uint8_t      s_gear_press_key;
-static uint32_t     s_gear_press_started_ms;
-static bool         s_gear_long_handled;
-static uint32_t     s_gear_save_sequence;
-static uint32_t     s_gear_save_flash_started_ms;
-static uint8_t      s_gear_save_display_gear;
-static uint32_t     s_down_at_bottom_since_ms;
-static uint32_t     s_reset_display_sample_ms;
-static bool         s_reset_display_active;
-static bool         s_reset_reported_for_press;
-static uint32_t     s_follow_display_until_ms;
-static bool         s_follow_display_valid;
-static bool         s_follow_toggle_armed;
-static bool         s_child_lock_display_active;
-static uint32_t     s_child_lock_display_until_ms;
+static const char *TAG = "hand_ctrl";
+static bool        s_started;
+static uint8_t     s_stable_mask;
+static uint8_t     s_last_raw_mask;
+static uint8_t     s_last_reported_mask;
+static uint32_t    s_raw_changed_ms;
+static uint32_t    s_direction_refresh_ms;
+static uint32_t    s_combo_started_ms;
+static bool        s_child_locked;
+static bool        s_combo_handled;
+static bool        s_wait_all_released;
+static uint8_t     s_gear_press_key;
+static uint32_t    s_gear_press_started_ms;
+static bool        s_gear_long_handled;
+static uint32_t    s_gear_save_sequence;
+static uint32_t    s_gear_save_flash_started_ms;
+static uint8_t     s_gear_save_display_gear;
+static uint32_t    s_down_at_bottom_since_ms;
+static uint32_t    s_reset_display_sample_ms;
+static bool        s_reset_display_active;
+static bool        s_reset_reported_for_press;
+static uint32_t    s_follow_display_until_ms;
+static bool        s_follow_display_valid;
+static bool        s_follow_toggle_armed;
+static bool        s_child_lock_display_active;
+static uint32_t    s_child_lock_display_until_ms;
 /* SW5 手势只由手控器任务推进，不在按键路径执行 BLE 编码或 NVS 操作。 */
 static struct {
     uint32_t pressed_ms;
@@ -585,63 +580,57 @@ static void tick_gestures(uint32_t now_ms)
 }
 
 /* 手控器任务完成按键采样、门限和显示刷新。 */
-static void hand_task(void *context)
+static uint32_t s_resource_logged_ms;
+/** @brief 手控器单写者步骤；10ms 到期由快池负责，不在成员内睡眠。 */
+static void hand_step(uint32_t now_ms)
 {
-    (void)context;
-    uint32_t resource_logged_ms = 0U;
-    while (s_started) {
-        const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-        poll_gear_save_result(now_ms);
-        uint8_t raw_mask = 0U;
-        (void)od2_gn1650_read_keys(&raw_mask);
-        if (raw_mask != s_last_raw_mask) {
-            s_last_raw_mask  = raw_mask;
-            s_raw_changed_ms = now_ms;
-        }
-        if (now_ms - s_raw_changed_ms >= HAND_DEBOUNCE_MS && raw_mask != s_stable_mask) {
-            const uint8_t pressed  = (uint8_t)(raw_mask & (uint8_t)~s_stable_mask);
-            const uint8_t released = (uint8_t)(s_stable_mask & (uint8_t)~raw_mask);
-            s_stable_mask          = raw_mask;
-            if (pressed != 0U) {
-                handle_press(pressed, now_ms);
-            }
-            if (released != 0U) {
-                handle_release(released, now_ms);
-            }
-        }
-        tick_gestures(now_ms);
-        refresh_direction_hold(now_ms);
-        tick_gear_press(now_ms);
-        tick_follow_press(now_ms);
-        /* 仅在直连绑定清理和 Mesh 退网都确认完成后开始 bLE 闪烁。 */
-        if (od2_ble_take_unpair_success() != 0U) {
-            s_unpair_gesture.direct_cleared = true;
-            APP_LOGI(TAG, "BLE direct bindings cleared");
-        }
-        if (od2_ble_take_mesh_reset_success() != 0U) {
-            s_unpair_gesture.mesh_left = true;
-            APP_LOGI(TAG, "BLE Mesh network left");
-        }
-        if (s_unpair_gesture.handled && !s_unpair_gesture.flashing && s_unpair_gesture.direct_cleared &&
-            s_unpair_gesture.mesh_left) {
-            s_unpair_gesture.direct_cleared   = false;
-            s_unpair_gesture.mesh_left        = false;
-            s_unpair_gesture.flashing         = true;
-            s_unpair_gesture.flash_started_ms = now_ms;
-            APP_LOGI(TAG, "BLE bindings cleared; display success");
-        }
-        update_display(now_ms);
-        /* 复用现有任务栈，调试时观察两次以上资源统计确认最深路径余量。 */
-        if (now_ms - resource_logged_ms >= 30000U) {
-            resource_logged_ms = now_ms;
-            APP_LOGD(
-                TAG, "Resources heap=%u min_heap=%u stack_hwm=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
-                (unsigned)uxTaskGetStackHighWaterMark(NULL));
-        }
-        vTaskDelay(pdMS_TO_TICKS(HAND_TICK_MS));
+    poll_gear_save_result(now_ms);
+    uint8_t raw_mask = 0U;
+    (void)od2_gn1650_read_keys(&raw_mask);
+    if (raw_mask != s_last_raw_mask) {
+        s_last_raw_mask  = raw_mask;
+        s_raw_changed_ms = now_ms;
     }
-    vTaskSuspend(NULL);
+    if (now_ms - s_raw_changed_ms >= HAND_DEBOUNCE_MS && raw_mask != s_stable_mask) {
+        const uint8_t pressed  = (uint8_t)(raw_mask & (uint8_t)~s_stable_mask);
+        const uint8_t released = (uint8_t)(s_stable_mask & (uint8_t)~raw_mask);
+        s_stable_mask          = raw_mask;
+        if (pressed != 0U) {
+            handle_press(pressed, now_ms);
+        }
+        if (released != 0U) {
+            handle_release(released, now_ms);
+        }
+    }
+    tick_gestures(now_ms);
+    refresh_direction_hold(now_ms);
+    tick_gear_press(now_ms);
+    tick_follow_press(now_ms);
+    /* 仅在直连绑定清理和 Mesh 退网都确认完成后开始 bLE 闪烁。 */
+    if (od2_ble_take_unpair_success() != 0U) {
+        s_unpair_gesture.direct_cleared = true;
+        APP_LOGI(TAG, "BLE direct bindings cleared");
+    }
+    if (od2_ble_take_mesh_reset_success() != 0U) {
+        s_unpair_gesture.mesh_left = true;
+        APP_LOGI(TAG, "BLE Mesh network left");
+    }
+    if (s_unpair_gesture.handled && !s_unpair_gesture.flashing && s_unpair_gesture.direct_cleared &&
+        s_unpair_gesture.mesh_left) {
+        s_unpair_gesture.direct_cleared   = false;
+        s_unpair_gesture.mesh_left        = false;
+        s_unpair_gesture.flashing         = true;
+        s_unpair_gesture.flash_started_ms = now_ms;
+        APP_LOGI(TAG, "BLE bindings cleared; display success");
+    }
+    update_display(now_ms);
+    /* 复用现有任务栈，调试时观察两次以上资源统计确认最深路径余量。 */
+    if (now_ms - s_resource_logged_ms >= 30000U) {
+        s_resource_logged_ms = now_ms;
+        APP_LOGD(
+            TAG, "Resources heap=%u min_heap=%u stack_hwm=%u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT), (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    }
 }
 
 esp_err_t od2_hand_controller_start(void)
@@ -678,10 +667,9 @@ esp_err_t od2_hand_controller_start(void)
     uint8_t saved_gear = 0U;
     (void)od2_control_get_hand_gear_save(&saved_gear, &s_gear_save_sequence);
     s_gear_save_display_gear = 0U;
-    s_task                   = xTaskCreateStatic(
-        hand_task, "hand_ctrl", HAND_TASK_STACK_BYTES / sizeof(StackType_t), NULL, HAND_TASK_PRIORITY, s_task_stack,
-        &s_task_control);
-    if (s_task == NULL) {
+    s_resource_logged_ms     = 0U;
+
+    if (!od2_work_pool_bind(OD2_WORK_HAND, hand_step)) {
         s_started = false;
         od2_gn1650_stop();
         return ESP_ERR_NO_MEM;
@@ -694,9 +682,8 @@ void od2_hand_controller_stop(void)
     if (!s_started) {
         return;
     }
-    s_started = false;
-    vTaskDelete(s_task);
-    s_task                   = NULL;
+    od2_work_pool_unbind(OD2_WORK_HAND);
+    s_started                = false;
     s_gear_press_key         = 0U;
     s_gear_long_handled      = false;
     s_direction_refresh_ms   = 0U;

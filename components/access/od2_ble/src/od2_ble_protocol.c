@@ -36,6 +36,7 @@
 #include "od2_keyboard.h"
 #include "od2_supervisor.h"
 #include "od2_tof_service.h"
+#include "od2_work_pool.h"
 #include <stdatomic.h>
 
 enum {
@@ -46,8 +47,6 @@ enum {
     BLE_PENDING_LIFETIME_MS             = 180000U,
     BLE_NOTIFY_RETRY_TIMEOUT_MS         = 100U,
     BLE_NOTIFY_RETRY_INTERVAL_MS        = 5U,
-    BLE_PROTOCOL_STACK_BYTES            = 8192U,
-    BLE_PROTOCOL_PRIORITY               = 5U,
     BLE_FULL_STATE_PERIOD_MS            = 3000U,
     BLE_STATE_DELTA_DEBOUNCE_MS         = 200U,
     BLE_FULL_STATE_FRAGMENT_INTERVAL_MS = 100U,
@@ -97,11 +96,7 @@ static uint8_t               s_rx_queue_storage[BLE_RX_QUEUE_LENGTH * sizeof(dir
 static QueueHandle_t         s_rx_queue;
 static direct_frame_item_t   s_task_frame;
 static direct_frame_item_t   s_submit_frame;
-static StaticTask_t          s_task_control;
-static StackType_t           s_task_stack[BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t)];
-static TaskHandle_t          s_task;
 static atomic_bool           s_started;
-static atomic_bool           s_thread_exited;
 static bool                  s_rx_leased;
 static uint32_t              s_reassembly_session;
 static unsigned              s_submit_active;
@@ -381,9 +376,9 @@ static void tick_unpair(uint32_t now_ms)
         return;
     }
     if (phase == OD2_BLE_UNPAIR_DRAINING) {
-        if (od2_ble_unpair_tx_idle()) {
-            od2_ble_unpair_tx_drained(generation);
-        } else if ((int32_t)(now_ms - s_unpair_due_ms) >= 0) {
+        if ((int32_t)(now_ms - s_unpair_due_ms) < 0) {
+            od2_ble_unpair_check_drain();
+        } else {
             od2_ble_unpair_cancel(generation);
         }
         return;
@@ -1713,18 +1708,6 @@ static void protocol_step(uint32_t now_ms)
     finish_tx(result, (uint32_t)(esp_timer_get_time() / 1000));
 }
 
-/** @brief 迁移期由原独立任务推进有界步骤；后续由固定快速组接管此入口。 */
-static void protocol_task(void *context)
-{
-    (void)context;
-    while (s_started) {
-        protocol_step((uint32_t)(esp_timer_get_time() / 1000));
-        vTaskDelay(pdMS_TO_TICKS(5U));
-    }
-    s_thread_exited = true;
-    vTaskSuspend(NULL);
-}
-
 esp_err_t od2_ble_protocol_start(void)
 {
     if (s_started) {
@@ -1772,12 +1755,8 @@ esp_err_t od2_ble_protocol_start(void)
     }
     s_rx_leased = false;
     od2_exchange_open(OD2_ENDPOINT_DIRECT, true);
-    s_thread_exited = false;
-    s_started       = true;
-    s_task          = xTaskCreateStatic(
-        protocol_task, "ble_protocol", BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t), NULL, BLE_PROTOCOL_PRIORITY,
-        s_task_stack, &s_task_control);
-    if (s_task == NULL) {
+    s_started = true;
+    if (!od2_work_pool_bind(OD2_WORK_DIRECT, protocol_step)) {
         s_started = false;
         vQueueDelete(s_rx_queue);
         s_rx_queue = NULL;
@@ -1797,12 +1776,13 @@ void od2_ble_protocol_stop(void)
     portENTER_CRITICAL(&s_meta_lock);
     s_started = false;
     portEXIT_CRITICAL(&s_meta_lock);
+    od2_work_pool_unbind(OD2_WORK_DIRECT);
     /* 等待协议步骤退出以及 Host 的已准入入队写结束，才可以回收静态队列。 */
     for (;;) {
         portENTER_CRITICAL(&s_meta_lock);
         const bool no_producer = s_submit_active == 0U;
         portEXIT_CRITICAL(&s_meta_lock);
-        if (no_producer && s_thread_exited && eTaskGetState(s_task) == eSuspended) {
+        if (no_producer) {
             break;
         }
         vTaskDelay(1);
@@ -1814,8 +1794,6 @@ void od2_ble_protocol_stop(void)
     cJSON_Delete(s_after_tx.snapshot);
     s_after_tx.snapshot = NULL;
     s_restart.armed = s_restart.waiting_tx = false;
-    vTaskDelete(s_task);
-    s_task = NULL;
     cJSON_Delete(s_last_state_json);
     s_last_state_json     = NULL;
     s_last_full_state_seq = 0U;
@@ -1851,5 +1829,7 @@ esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
     portENTER_CRITICAL(&s_meta_lock);
     --s_submit_active;
     portEXIT_CRITICAL(&s_meta_lock);
+    if (accepted)
+        od2_work_pool_fast_kick();
     return accepted ? ESP_OK : ESP_ERR_NO_MEM;
 }

@@ -21,7 +21,7 @@ def locate(name):
 
 
 def function(text, name):
-    match = re.search(r"^(?:static\s+)?(?:void|esp_err_t)\s+" + name
+    match = re.search(r"^(?:static\s+)?(?:void|esp_err_t|bool)\s+" + name
                       + r"\s*\([^;{}]*\)\s*\{.*?^}", text, re.M | re.S)
     if not match:
         raise RuntimeError(f"Missing production function: {name}")
@@ -30,6 +30,7 @@ def function(text, name):
 
 HOST = r'''
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 #include "od2_ble_host.h"
@@ -47,6 +48,7 @@ static enum mode mode;
 static uint32_t clock_ms, sdk_duration;
 int64_t esp_timer_get_time(void){return (int64_t)clock_ms*1000;}
 static int session_lock_;
+static bool host_turn;
 static unsigned allocs,frees,sdk_calls,attempts,success,generation;
 static uint16_t s_connection,s_response_handle=3,mtu;
 static bool s_response_subscribed,s_notify_exhaustion_logged;
@@ -60,6 +62,7 @@ uint32_t od2_ble_session_generation(void){return generation;}
 uint16_t od2_ble_negotiated_mtu(void){return mtu;}
 static uint16_t prv_sync_negotiated_mtu(uint16_t h){
     assert(!session_lock_ && h==7);
+    assert(host_turn);
     if(mode==MTU_CHANGE)change();
     return mtu;
 }
@@ -83,7 +86,102 @@ static int ble_gatts_notify_custom(uint16_t handle,uint16_t attribute,struct os_
     if(mode==AFTER_ONE && success==1)change();
     return 0;
 }
+
+enum {pdPASS=1,pdTRUE=1,BLE_FRAME_LIMIT=509};
+struct ble_npl_event_freertos {bool queued;};
+struct ble_npl_event {void *event;};
+struct ble_npl_eventq_freertos {void *q;};
+struct ble_npl_eventq {void *eventq;};
+static struct ble_npl_event_freertos se;
+static struct ble_npl_event s_unpair_event={&se};
+static int queue_storage,sync_storage;
+static void *npl_eventq_sync=&sync_storage;
+static struct ble_npl_eventq_freertos sq={&queue_storage};
+static struct ble_npl_eventq eq={&sq};
+static struct ble_npl_eventq *nimble_port_get_dflt_eventq(void){return &eq;}
+static bool full,lock_busy,locked,draining,wire_idle,interleave;
+static unsigned posts,maintenances,drains,unlocks;
+static void io_host_event(struct ble_npl_event *ev);
+static bool in_isr(void){return false;}
+static int xSemaphoreTakeRecursive(void *m,unsigned wait){assert(m==npl_eventq_sync && !wait && !locked);locked=!lock_busy;return locked;}
+static bool npl_eventq_queued_claim(struct ble_npl_event_freertos *ev){assert(locked);bool prev=ev->queued;ev->queued=true;return prev;}
+static void npl_eventq_queued_set_task(struct ble_npl_event_freertos *ev,bool value){assert(locked && !value);ev->queued=value;}
+static int xQueueSendToBack(void *q,struct ble_npl_event **e,unsigned wait){
+    assert(locked && !wait && q==&queue_storage && e && *e==&s_unpair_event); ++posts;return !full;
+}
+static void npl_eventq_unlock(bool yes){assert(locked && yes);locked=false;++unlocks;
+    /* Instrument the real normal-race recovery when a different event wins the claim on another core. */
+    if(interleave){interleave=false;host_turn=true;io_host_event(&s_unpair_event);host_turn=false;}
+}
+#include "try_put.inc"
+static void unpair_host_event(struct ble_npl_event *ev){assert(host_turn && ev==&s_unpair_event);++maintenances;}
+static bool host_tx_idle(void){assert(host_turn);return wire_idle;}
+static void host_tx_drained(uint32_t g){assert(host_turn && g==generation);++drains;}
+od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *g){
+    assert(g);*g=generation;return draining?OD2_BLE_UNPAIR_DRAINING:OD2_BLE_UNPAIR_IDLE;
+}
 #include "notify.inc"
+#include <stdio.h>
+static const od2_ble_host_hooks_t *hooks_;
+static unsigned host_inits,port_stops,event_creates,event_frees,port_frees,direct_creates,direct_frees;
+static bool fail_stop,sync_fails,advertise_fails,s_started,s_stop_pending,online,live_event;
+static bool s_advertising_configured,s_mtu_exchange_requested,s_mtu_retry_pending,s_unpair_success_pending;
+static int s_unpair_lock,s_sync_storage,*s_sync_signal,s_services;
+static uint16_t s_mtu;
+static char s_device_name[32];
+#define BLE_ATT_MTU_DFLT 23
+#define ESP_MAC_BT 7
+#define BLE_SM_PAIR_KEY_DIST_ENC 1
+#define BLE_SM_PAIR_KEY_DIST_ID 2
+#define BLE_HOST_SYNC_TIMEOUT_MS 2000
+#define pdMS_TO_TICKS(t) (t)
+static struct {void (*sync_cb)(void),(*reset_cb)(void),(*store_status_cb)(void);
+    int sm_bonding,sm_sc,sm_our_key_dist,sm_their_key_dist;} ble_hs_cfg;
+static void host_sync(void){}
+static void host_reset(void){}
+static void ble_store_util_status_rr(void){}
+static int esp_read_mac(uint8_t *b,int type){assert(type==ESP_MAC_BT);memset(b,7,6);return ESP_OK;}
+static void set_unpair_phase(od2_ble_unpair_phase_t phase){assert(phase==OD2_BLE_UNPAIR_IDLE);}
+static void advance_session(uint16_t h){assert(!online && h==BLE_HS_CONN_HANDLE_NONE);s_connection=h;++generation;}
+static int *xSemaphoreCreateBinaryStatic(int *s){return s;}
+static int nimble_port_init(void){assert(!online && !live_event);++host_inits;return ESP_OK;}
+static void ble_svc_gap_init(void){}
+static void ble_svc_gatt_init(void){}
+static int ble_svc_gap_device_name_set(const char *s){return !*s;}
+static int ble_att_set_preferred_mtu(unsigned n){assert(n==512);return 0;}
+static int ble_gatts_count_cfg(int service){(void)service;return 0;}
+static int ble_gatts_add_svcs(int service){(void)service;return 0;}
+static void ble_store_config_init(void){}
+static void host_task(void *p){(void)p;}
+static void ble_npl_event_init(struct ble_npl_event *e,void (*cb)(struct ble_npl_event *),void *arg){
+    assert(!live_event && e==&s_unpair_event && cb==io_host_event && arg==NULL);se.queued=false;live_event=true;++event_creates;
+}
+static void nimble_port_freertos_init(void (*cb)(void*)){assert(cb==host_task && live_event);online=true;}
+static int xSemaphoreTake(int *s,unsigned t){assert(s==s_sync_signal && t==BLE_HOST_SYNC_TIMEOUT_MS);return !sync_fails;}
+static int start_advertising(void){return advertise_fails;}
+static int nimble_port_stop(void){++port_stops;assert(!io_.open && live_event && online);if(fail_stop)return 17;
+    /* stop succeeds only once the target Host queue is no longer running. */
+    if(se.queued){se.queued=false;host_turn=true;io_host_event(&s_unpair_event);host_turn=false;}
+    online=false;return 0;
+}
+static void ble_npl_event_deinit(struct ble_npl_event *e){assert(e==&s_unpair_event && !online && live_event);++event_frees;live_event=false;}
+static void nimble_port_deinit(void){assert(!online && !live_event);++port_frees;}
+static void session_hook(uint32_t s){(void)s;}
+static esp_err_t identity_hook(uint8_t *a,size_t b,size_t *c){(void)a;(void)b;(void)c;return ESP_OK;}
+static esp_err_t receive_hook(const uint8_t *p,size_t n){(void)p;(void)n;return ESP_OK;}
+static void nop_hook(void){}
+static void link_hook(bool b){(void)b;}
+static void status_hook(esp_err_t e){(void)e;}
+static esp_err_t direct_start_hook(void){assert(io_.open);++direct_creates;return ESP_OK;}
+static void direct_stop_hook(void){assert(!io_.open);++direct_frees;od2_ble_tx_reset();}
+static od2_ble_host_hooks_t hooks={.session_changed=session_hook,.identity=identity_hook,.receive=receive_hook,
+    .request_state=nop_hook,.direct_start=direct_start_hook,.direct_stop=direct_stop_hook,.mesh_start=direct_start_hook,
+    .mesh_stop=nop_hook,.mesh_link=link_hook,.mesh_status=status_hook};
+#include "lifecycle.inc"
+static void dispatch(void){
+    assert(se.queued && !locked);se.queued=false;host_turn=true;io_host_event(&s_unpair_event);host_turn=false;
+}
+
 
 static desk_ble_message_t make_msg(bool full){
     memset(body_bytes,42,sizeof(body_bytes)); ++message_id;
@@ -102,6 +200,9 @@ static void clean(void){
     od2_ble_tx_reset();assert(!od2_ble_tx_busy());
     allocs=frees=attempts=success=sdk_calls=0;delivered=0;sdk_duration=clock_ms=0;generation=42;s_connection=7;
     s_response_subscribed=true;reconnected=false;mtu=160;mode=NORMAL;
+    atomic_store(&io_.state,IO_IDLE);atomic_store(&io_.open,true);atomic_store(&io_.maintenance,false);
+    atomic_store(&io_.drain,false);full=lock_busy=locked=draining=wire_idle=host_turn=interleave=se.queued=false;
+    posts=maintenances=drains=unlocks=0;
 }
 static void begin(bool full,uint32_t now){
     desk_ble_message_t m=make_msg(full);
@@ -114,9 +215,12 @@ static void begin(bool full,uint32_t now){
     m.message_id++;
     assert(od2_ble_tx_begin(&m,generation,now)!=ESP_OK && od2_ble_tx_busy());
 }
+static int fast(uint32_t ms){
+    unsigned prior=sdk_calls;bool injected=interleave;clock_ms=ms;int r=od2_ble_tx_step(ms);assert(!host_turn && (injected || prior==sdk_calls));return r;
+}
 static int step(uint32_t ms){
     unsigned before=attempts, prev_sdk=sdk_calls;
-    clock_ms=ms;int r=od2_ble_tx_step(ms);
+    int r=fast(ms);if(se.queued){assert(r==OD2_TX_WAIT);dispatch();r=fast(clock_ms);}
     assert(attempts-before<=1 && sdk_calls-prev_sdk<=1);
     assert(allocs==frees+sdk_calls);  /* NimBLE owns even an SDK-rejected mbuf. */
     return r;
@@ -164,6 +268,59 @@ int main(void){
 
     clean();begin(true,0);assert(step(0)==OD2_TX_WAIT && success==1);od2_ble_tx_reset();
     (void)step(500);assert(!od2_ble_tx_busy() && success==1);
+
+    /* A claimed Host frame cannot be replaced, resumed or grown by later P5 turns. */
+    clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT && !attempts && se.queued && io_.state==IO_QUEUED);
+    for(unsigned n=1;n<75;n++)assert(fast(n)==OD2_TX_WAIT && !sdk_calls);
+    const uint8_t replacement[1]={0xff};
+    assert(od2_ble_host_submit_notify(replacement,1,generation)==ESP_ERR_NO_MEM);
+    change();assert(fast(80)==OD2_TX_WAIT && od2_ble_tx_busy());dispatch();
+    assert(!sdk_calls && fast(81)==OD2_TX_FAILED && !od2_ble_tx_busy() && io_.state==IO_IDLE);
+    /* Pending cursor only reaches DONE after consuming a real Host result, not just enqueue. */
+    clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT);dispatch();
+    assert(fast(1)==OD2_TX_WAIT && success==1 && od2_ble_tx_busy());
+    assert(fast(1)==OD2_TX_WAIT && se.queued);dispatch();
+    while(delivered<expected_size){assert(od2_ble_tx_busy() && fast(1)==OD2_TX_WAIT && !se.queued);
+        assert(fast(1)==OD2_TX_WAIT && se.queued);dispatch();}
+    assert(od2_ble_tx_busy() && fast(1)==OD2_TX_DONE && delivered==expected_size);
+    clean();begin(false,0);full=true;assert(fast(0)==OD2_TX_WAIT && !se.queued && io_.state==IO_IDLE && !sdk_calls);
+    full=false;lock_busy=true;assert(fast(5)==OD2_TX_WAIT && !se.queued && io_.state==IO_IDLE);
+    lock_busy=false;assert(fast(10)==OD2_TX_WAIT && se.queued);dispatch();assert(fast(12)==OD2_TX_WAIT && success==1);
+    /* Fake a competing maintenance event that claims the slot during a rejected post; no duplicate fragment. */
+    clean();begin(false,0);full=true;interleave=true;assert(fast(0)==OD2_TX_WAIT && !se.queued && success==1 && io_.state==IO_DONE);
+    full=false;assert(fast(1)==OD2_TX_WAIT && success==1 && io_.state==IO_IDLE);
+    /* TX, unpair drain and maintenance can share an event but not payloads. */
+    clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT && se.queued);
+    schedule_maintenance();od2_ble_unpair_check_drain();draining=true;wire_idle=false;
+    assert(posts==1 && !maintenances && !drains);dispatch();assert(maintenances==1 && success==1 && drains==0);
+    od2_ble_unpair_check_drain();wire_idle=true;dispatch();assert(drains==1 && maintenances==1);
+    clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT);atomic_store(&io_.open,false);
+    dispatch();assert(!success && !attempts && od2_ble_host_submit_notify(replacement,1,generation)==ESP_ERR_INVALID_STATE);
+    /* Stop drains the owner outside P5 and resets the cursor; closed queued callback never notifies. */
+    od2_ble_tx_reset();assert(!od2_ble_tx_busy());assert(fast(100)==OD2_TX_WAIT);
+
+    /* Public lifecycle: a failing SDK stop cannot recycle the event, even on startup rollback. */
+    for(unsigned test=0;test<3;test++){
+        clean();atomic_store(&io_.open,false);
+        unsigned frees0=event_frees,creates0=event_creates,h=host_inits,c=direct_creates,d=direct_frees,ps=port_stops;
+        fail_stop=true;sync_fails=test==1;advertise_fails=test==2;
+        esp_err_t initial=od2_ble_host_start(&hooks);
+        if(!test){assert(initial==ESP_OK);begin(false,1);assert(fast(1)==OD2_TX_WAIT && se.queued);
+            od2_ble_host_stop();
+        } else assert(initial==(test==1?ESP_ERR_TIMEOUT:ESP_FAIL));
+        assert(s_stop_pending && !s_started && !io_.open && live_event && online && event_frees==frees0);
+        assert(od2_ble_host_start(&hooks)==ESP_ERR_INVALID_STATE && host_inits==h+1 && event_creates==creates0+1);
+        assert(direct_frees==d+1 && direct_creates==c+1);od2_ble_host_stop();
+        assert(s_stop_pending && port_stops==ps+2 && event_frees==frees0 && !success);
+        fail_stop=false;od2_ble_host_stop();assert(!live_event && !online && !s_stop_pending && event_frees==frees0+1);
+        assert(port_stops==ps+3 && direct_frees==d+1 && !success);
+        sync_fails=advertise_fails=false;assert(od2_ble_host_start(&hooks)==ESP_OK && io_.state==IO_IDLE && io_.open);
+        esp_err_t old;uint32_t old_ms;assert(!od2_ble_host_take_notify(&old,&old_ms));
+        s_connection=7;s_response_subscribed=true;mtu=160;
+        begin(false,100);for(unsigned i=0;i<20 && od2_ble_tx_busy();i++)step(100+i);
+        assert(success>=2 && delivered==expected_size);od2_ble_host_stop();
+        assert(!online && !live_event && !s_stop_pending && event_frees==frees0+2 && port_frees==event_frees);
+    }
     clean();desk_ble_message_t m=make_msg(true);mtu=23;
     assert(od2_ble_tx_begin(&m,generation,0)!=ESP_OK && !od2_ble_tx_busy());
     return 0;
@@ -177,18 +334,24 @@ with tempfile.TemporaryDirectory(prefix="od2-async-tx-") as tmp:
         "ESP_ERR_INVALID_SIZE,ESP_ERR_NO_MEM,ESP_ERR_TIMEOUT,ESP_FAIL};\n", encoding="utf-8")
     (d/"esp_timer.h").write_text("#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n", encoding="utf-8")
     (d/"esp_log.h").write_text(
-        "#pragma once\n#define ESP_LOGD(...) ((void)0)\n#define ESP_LOGE(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n", encoding="utf-8")
-    (d/"notify.inc").write_text(function(locate("od2_ble_host.c").read_text(encoding="utf-8"),"od2_ble_notify"),
-                                encoding="utf-8")
+        "#pragma once\n#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGD(...) ((void)0)\n#define ESP_LOGE(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n", encoding="utf-8")
+    host=locate("od2_ble_host.c").read_text(encoding="utf-8")
+    box=re.search(r"^enum\s*\{\s*IO_IDLE.*?^\}\s*io_;",host,re.M|re.S)
+    if not box: raise RuntimeError("Missing production Host IO mailbox")
+    (d/"try_put.inc").write_text((ROOT/"cmake"/"od2_npl_try_post.inc").read_text(encoding="utf-8"),encoding="utf-8")
+    funcs=("wake_host","schedule_maintenance","od2_ble_notify","od2_ble_host_submit_notify","io_host_event",
+           "od2_ble_host_take_notify","od2_ble_unpair_check_drain")
+    (d/"notify.inc").write_text(box.group()+"\n"+"\n".join(function(host,f) for f in funcs),encoding="utf-8")
+    (d/"lifecycle.inc").write_text("\n".join(function(host,f) for f in ("stop_host_port","od2_ble_host_start","od2_ble_host_stop")),encoding="utf-8")
     (d/"probe.c").write_text(HOST,encoding="utf-8")
     tx=locate("od2_ble_tx.c"); frame=locate("desk_ble_frame.c"); msg=locate("desk_ble_message.c")
     cc=shutil.which("gcc") or shutil.which("clang")
     if not cc: raise SystemExit("Install a C11 host compiler")
     exe=d/"test.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-const-variable",
-                    "-Wno-misleading-indentation","-I",str(d),"-I",str(tx.parent),"-I",str(frame.parent),
+                    "-Wno-misleading-indentation","-Wno-unused-variable","-I",str(d),"-I",str(tx.parent),"-I",str(frame.parent),
                     "-I",str(locate("od2_ble_host.h").parent),str(tx),str(frame),str(msg),str(d/"probe.c"),
                     "-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real async TX + frame/envelope codec + Host: immutable payload, one submission/step, "
-      "100ms pacing, bounded ENOMEM, wrap, reset, and generation fencing.")
+      "100ms pacing, bounded ENOMEM, close/reconnect, coalesced Host work and nonblocking NPL post.")

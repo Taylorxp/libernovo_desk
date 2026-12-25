@@ -49,6 +49,10 @@ void app_main(void)
     if (!exchange_ready) {
         APP_LOGE(TAG, "Static exchange initialization failed; continuing in degraded mode");
     }
+    if (!od2_work_pool_fast_start()) {
+        APP_LOGE(TAG, "Fast work pool unavailable; hand/direct steps cannot start");
+        od2_supervisor_record(OD2_COMPONENT_SYSTEM, ESP_ERR_NO_MEM);
+    }
     const bool pool_ready = od2_work_pool_start();
     if (!pool_ready) {
         APP_LOGE(TAG, "Background work pool unavailable; network jobs disabled");

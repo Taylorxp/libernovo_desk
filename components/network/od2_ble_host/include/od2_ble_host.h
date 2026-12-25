@@ -28,7 +28,8 @@ enum {
     OD2_BLE_MESH_ADDRESS_LENGTH = 6U,
 };
 
-esp_err_t od2_ble_notify(const uint8_t *bytes, size_t length, uint32_t generation);
+esp_err_t od2_ble_host_submit_notify(const uint8_t *bytes, size_t length, uint32_t generation);
+bool      od2_ble_host_take_notify(esp_err_t *result, uint32_t *completed);
 uint16_t  od2_ble_negotiated_mtu(void);
 bool      od2_ble_can_notify(void);
 /** 周期状态仅在通知缓冲余量充足时入队，避免占满关键回执所需内存。 */
@@ -47,9 +48,7 @@ od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *generation);
 /** 单次通知入队后进入发送队列排空阶段。 */
 void od2_ble_unpair_notification_sent(uint32_t generation);
 /** 查询当前连接是否已无待发送或控制器未完成的数据包。 */
-bool od2_ble_unpair_tx_idle(void);
-/** 发送队列清空后进入断线和本地删除阶段。 */
-void od2_ble_unpair_tx_drained(uint32_t generation);
+void od2_ble_unpair_check_drain(void);
 /** 配对清理后的静默窗口结束后恢复直连广播。 */
 void od2_ble_unpair_advertising_resume(uint32_t generation);
 /** 仅协议任务投递 Host 维护事件，用于准备广播和断线删除重试。 */

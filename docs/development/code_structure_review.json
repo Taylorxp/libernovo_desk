@@ -9,12 +9,12 @@
       }
     },
     "components/access/od2_ble/src/od2_ble_protocol.c": {
-      "sha256": "0e1535dd916eb6f5b8354920b5235ee9880e3433c72a715851f77aa13d7301b9",
+      "sha256": "feaebb1e571a50dc3d2e1ff51cfbcab31fc70e7228c986dda1eeff183faf9b5c",
       "findings": {
-        "function:tick_unpair": "解绑事件单次入槽，只有本代整条发送成功才能进入排空；失败撤销，超时不宣称送达。",
+        "function:tick_unpair": "仅为当前代次提交解绑或请求 Host 检查排空，超时报取消；不在快速执行域进入 SDK 锁。",
         "function:send_state": "以各域兼容投影构造候选树，仅最后分片成功才替换基线并允许镜像确认；失败释放候选。",
         "function:dispatch_legacy": "LegacyObject 兼容命令选择器涵盖桌板、键盘、跟随、设置与状态请求；静态映射时必须保留键、类型和受理语义。",
-        "state": "协议单写者持有分片重组、事务映射、候选基线、重启期限和发送完成动作；不跨线程借用栈。",
+        "state": "协议与重组/状态基线单写；成员解绑且已入场的 GATT 写者退出后再销毁静态队列。",
         "file": "保留兼容映射与生命周期的上下文；独立的有界 TX 已迁至 od2_ble_tx.c，业务续接仍在本模块。"
       }
     },
@@ -25,17 +25,17 @@
       }
     },
     "components/access/od2_diagnostics/od2_control_console.c": {
-      "sha256": "07781d6386ea1caa48084ef9f8f338b0e09b51380405f17864aa71308dec803f",
+      "sha256": "bb22f8d2073d5e0ee538aa220ba887b1ea9dd3d1baa6eb11924a45e0f7bb6cb5",
       "findings": {
         "function:handle_keyboard_command": "文本命令解析位置/速度/加速度/回零等子命令，再提交到控制入口；保留用户命令拼写及参数含义。",
-        "function:handle_status_command": "USB 状态命令依次读取桌/键盘/压力/随动/控制与资源统计并打印带单位的诊断行。不写控制状态；这些分开读的快照非同一全局时间点。若增加独立输出格式，可拆只读打印单元，不引入业务状态。"
+        "function:handle_status_command": "USB 诊断列出五个固定成员的实际步耗时与间隙，两条池线程栈分别读取，测量不在控制环执行。"
       }
     },
     "components/access/od2_hand_controller/src/od2_hand_controller.c": {
-      "sha256": "2848fe4b3a714e345931c605159134a7bb8f821cf75a1639c0bdc03c76efddaa",
+      "sha256": "b56b32ee2dc92da1197706bdd9395e6753728853da4142de60666f75e115595b",
       "findings": {
         "function:update_display": "同一个 GN1650 画面的优先顺序：故障/复位/档位提示/桌高，不在此写运动状态；若拆分，应先固定提示抢占顺序。",
-        "state": "消抖、长按/组合键、显示闪烁等状态共同属于手控器扫描周期；输出命令通过交换区。需保留时序测试，不把扫描锁当业务锁。",
+        "state": "手控状态只由到期快成员推进；启动准备好后绑定，结束等已进入步骤退出再关闭设备，不再拥有线程栈。",
         "file": "输入手势与其即时显示反馈由一个设备接入管理；若拆出显示器策略，须保证复位、童锁、档位闪烁优先级。"
       }
     },
@@ -186,11 +186,11 @@
       }
     },
     "components/network/od2_ble_host/od2_ble_host.c": {
-      "sha256": "ddba00f5fa15807201a7bfa9ca5567b3ee98c2cd5ce7315b0fd32c66ce132abc",
+      "sha256": "7b76da93cfeb5de065c9d6bde63532936ee5285692c0a12ab5af9eb9a407dfb7",
       "findings": {
         "function:gap_event": "NimBLE 平台回调按事件类型更新链路/订阅、MTU/重连和退网门控；平台执行上下文不是业务单写者。",
-        "function:od2_ble_host_start": "按既定顺序注册 GATT、启动共享 Host、准备 Mesh/直连并回滚创建失败；严禁重复初始化共享栈。",
-        "state": "连接/MTU/CCC、静态包缓存、Host 同步与解绑代次属于 transport；应用动作结果不能由该状态替代。",
+        "function:od2_ble_host_start": "SDK 生命周期统一串行，静态事件初始化后才开放 Direct；回滚等 SDK 停机确认才释放，失败保留并禁止复用。",
+        "state": "NimBLE 持有 BLE 句柄、维护阶段和一帧固定信箱。原子槽在 Host 真正完成后再归还，关闭等 Host 退出，不在快组等待 NPL 内锁。",
         "file": "保留 A NimBLE Direct 与 Mesh 共 Host 的接入回调及生命周期；按协议拆分后仍须验证连接顺序与解绑。"
       }
     },
@@ -198,6 +198,12 @@
       "sha256": "fa8e32211d1e4ad144dd12d04964c03f8be9d99d239b04b5435851ede4769cf1",
       "findings": {
         "function:od2_app_stored_load": "加载默认值、历史 NVS 记录和用户修改位后作迁移；保留未配置与显式修改的区分，不能因布局重构而覆盖用户设置。"
+      }
+    },
+    "components/runtime/od2_work_pool/od2_work_pool.c": {
+      "sha256": "a20a2a67149e9d2dc35e6f70e1f3e986ccb0a77577d2cb482889150a744b4297",
+      "findings": {
+        "state": "两条常驻静态线程各有自己的 TCB、栈和唤醒；五个固定成员在短临界区绑定/退出/采样，不持锁执行业务。"
       }
     }
   }

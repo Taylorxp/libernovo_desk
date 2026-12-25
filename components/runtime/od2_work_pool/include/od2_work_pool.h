@@ -11,6 +11,8 @@ typedef enum {
     OD2_WORK_OTA,
     OD2_WORK_MESH,
     OD2_WORK_PREFS,
+    OD2_WORK_HAND,
+    OD2_WORK_DIRECT,
     OD2_WORK_COUNT
 } od2_work_slot_t;
 /** @brief 时间戳为单调时钟低 32 位毫秒；成员应执行一个有界工作步骤后交回执行权。 */
@@ -21,14 +23,19 @@ typedef struct {
 
 /** @brief 组合根启动唯一后台任务，静态栈、固定优先级；重复调用返回已启动状态。 */
 bool od2_work_pool_start(void);
+/** @brief 独立启动 P5 快组，不等待慢组 SDK。 */
+bool od2_work_pool_fast_start(void);
 /** @brief 单一生命周期所有者安装一个固定成员；槽位忙、关闭中或执行器缺失则返回 false。 */
 bool od2_work_pool_bind(od2_work_slot_t slot, od2_work_step_t step);
 /** @brief 由生命周期线程解绑并等待该成员退出；不得在后台步骤内自我解绑。 */
 void od2_work_pool_unbind(od2_work_slot_t slot);
 /** @brief 非 ISR 的唤醒提示；合并唤醒，不代表有业务消息被丢弃。 */
 void od2_work_pool_kick(void);
+/** @brief 快组独立唤醒；不能让 BLE 流量改变手控到期时刻。 */
+void od2_work_pool_fast_kick(void);
 /** @brief 读取单成员调用次数、最长步骤和相邻调度间隔，不包含 RF 时延。 */
 void od2_work_pool_statistics(od2_work_slot_t slot, od2_work_stats_t *stats);
 /** @brief 返回后台任务的栈历史最低余量字节；未启动返回 0。 */
 uint32_t od2_work_pool_stack_free(void);
+uint32_t od2_work_pool_fast_stack_free(void);
 #endif /* !OD2_WORK_POOL_H */

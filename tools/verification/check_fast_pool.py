@@ -1,0 +1,274 @@
+"""Exercise actual static workers, hand-controller debounce/release, typed Control route, and BLE TX cursor.
+A synthetic clock, GPIO and list of RTOS entrypoints replace hardware. A 1ms wake storm is not
+a schedulability proof; the target SDK may spend longer inside a BLE or GPIO operation.
+"""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+COMP = Path(__file__).resolve().parents[2] / "components"
+
+
+def locate(name):
+    items=list(COMP.rglob(name))
+    if len(items)!=1: raise RuntimeError(f"Expected one {name}: {items}")
+    return items[0]
+
+
+HEADERS={
+"esp_err.h": """#pragma once
+typedef int esp_err_t;
+enum {ESP_OK,ESP_ERR_INVALID_STATE,ESP_ERR_INVALID_ARG,ESP_ERR_INVALID_SIZE,ESP_ERR_NO_MEM,
+      ESP_ERR_TIMEOUT,ESP_ERR_NOT_SUPPORTED,ESP_FAIL};
+const char *esp_err_to_name(esp_err_t);
+""",
+"esp_log.h": """#pragma once
+#define ESP_LOGD(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+""",
+"app_log.h": """#pragma once
+#define APP_LOGD(...) ((void)0)
+#define APP_LOGI(...) ((void)0)
+#define APP_LOGW(...) ((void)0)
+#define APP_LOGE(...) ((void)0)
+""",
+"esp_heap_caps.h": "#pragma once\n",
+"esp_timer.h": "#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n",
+"freertos/FreeRTOS.h": """#pragma once
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef uint32_t TickType_t;
+typedef uint8_t StackType_t;
+typedef int StaticTask_t;
+typedef void *TaskHandle_t;
+typedef unsigned UBaseType_t;
+#include <pthread.h>
+typedef pthread_mutex_t portMUX_TYPE;
+#define pdTRUE 1
+#define configASSERT assert
+#define pdMS_TO_TICKS(t) (t)
+#define pdTICKS_TO_MS(t) (t)
+#define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
+#define portENTER_CRITICAL(p) do {int r=pthread_mutex_lock(p);assert(!r);}while(0)
+#define portEXIT_CRITICAL(p) do {int r=pthread_mutex_unlock(p);assert(!r);}while(0)
+""",
+"freertos/task.h": """#pragma once
+#include "FreeRTOS.h"
+typedef void (*TaskFunction_t)(void *);
+TaskHandle_t xTaskCreateStatic(TaskFunction_t,const char *,unsigned,void *,unsigned,StackType_t *,StaticTask_t *);
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+uint32_t xTaskNotifyGive(TaskHandle_t);
+uint32_t ulTaskNotifyTake(int,TickType_t);
+void vTaskDelay(TickType_t);
+uint32_t uxTaskGetStackHighWaterMark(TaskHandle_t);
+TickType_t xTaskGetTickCount(void);
+""",
+"freertos/semphr.h": """#pragma once
+#include "FreeRTOS.h"
+typedef unsigned StaticSemaphore_t;
+typedef unsigned *SemaphoreHandle_t;
+static inline SemaphoreHandle_t xSemaphoreCreateBinaryStatic(unsigned *s){*s=0;return s;}
+static inline int xSemaphoreGive(unsigned *s){*s=1;return 1;}
+static inline int xSemaphoreTake(unsigned *s,TickType_t t){assert(!t);unsigned n=*s;*s=0;return !!n;}
+""",
+}
+HARNESS=r'''
+#include <assert.h>
+#include <setjmp.h>
+#include <stdint.h>
+#include <string.h>
+#include "freertos/task.h"
+#include "esp_timer.h"
+#include "od2_exchange.h"
+#include "od2_ble_host.h"
+#include "od2_ble_tx.h"
+#include "od2_ble.h"
+#include "od2_hand_controller.h"
+#include "od2_control.h"
+#include "od2_desk_service.h"
+#include "od2_follow_service.h"
+#include "od2_gn1650.h"
+#include "od2_work_pool.h"
+
+typedef struct {TaskFunction_t fn; void *arg; unsigned prio;} recorded_task_t;
+static recorded_task_t tasks[2]; static _Thread_local recorded_task_t *here;
+static pthread_mutex_t gate=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t signal_ready=PTHREAD_COND_INITIALIZER;
+static bool entered,allow_exit,drain_mode;
+static unsigned release_waits,returns;
+static void block_direct(uint32_t n);
+static _Thread_local jmp_buf escaped;
+static _Thread_local unsigned until;
+static bool slow_entered,slow_leave;
+static unsigned created,kicks,waits,t,scan_count,seen_up,seen_stop,ble_steps,ota_steps,mesh_steps,pref_steps;
+static uint32_t scans[128], fragment_times[16],start_ms;
+static unsigned fragments, device_starts,device_stops;
+static bool hand_running, active_scan, jump_gap, replay;
+static uint8_t raw_key(void){return t>=10 && t<70 ? OD2_HAND_KEY_SW1:0;}
+int64_t esp_timer_get_time(void){return ((int64_t)start_ms+t)*1000;}
+TickType_t xTaskGetTickCount(void){return (TickType_t)((uint32_t)start_ms+t);}
+TaskHandle_t xTaskCreateStatic(TaskFunction_t f,const char*n,unsigned stack,void*a,unsigned prio,
+                                StackType_t*buf, StaticTask_t*ctl){
+    assert(f&&n&&stack&&buf&&ctl&&created<2); tasks[created]=(recorded_task_t){f,a,prio};return &tasks[created++];
+}
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return here;}
+uint32_t uxTaskGetStackHighWaterMark(TaskHandle_t x){(void)x;return 0;}
+uint32_t xTaskNotifyGive(TaskHandle_t h){assert(h);return ++kicks;}
+void vTaskDelay(TickType_t n){
+    /* Lifecycle caller must wait outside the slot/worker critical section. Release the instrumented
+       callback only after we observe that unbind has really closed the slot and entered its wait. */
+    assert(drain_mode && !here && n>0);
+    pthread_mutex_lock(&gate);
+    assert(entered && !od2_work_pool_bind(OD2_WORK_DIRECT,block_direct));
+    ++release_waits;allow_exit=true;pthread_cond_broadcast(&signal_ready);
+    pthread_mutex_unlock(&gate);
+}
+static void check_control(void){
+    if(!active_scan || replay)return;
+    if (!seen_up) {
+        od2_delivery_t d;
+        if (od2_exchange_take_command(&d,0)) {
+            assert(!d.canceled && d.command.source==OD2_SOURCE_HAND_CONTROLLER && d.command.type==OD2_CMD_DESK_UP);
+            assert(d.command.bool_value && t>=45 && t<=60);seen_up=t;
+            /* Fill every ordinary slot. The release must still enter its dedicated STOP allocation. */
+            od2_command_t noise={.type=OD2_CMD_STATE_QUERY}; for(int i=0;i<8;++i)assert(od2_exchange_command(&noise));
+            assert(!od2_exchange_command(&noise));
+        }
+    }else if(!seen_stop){
+        od2_command_t y;if(od2_exchange_take_stop(&y)){
+            assert(y.type==OD2_CMD_DESK_STOP && y.source==OD2_SOURCE_HAND_CONTROLLER && t>=105 && t<=120);
+            od2_exchange_finish_stop(true);seen_stop=t;
+            od2_delivery_t d;for(int i=0;i<8;++i){assert(od2_exchange_take_command(&d,0));
+                assert(!d.canceled && d.command.type==OD2_CMD_STATE_QUERY);}
+        }
+    }
+}
+uint32_t ulTaskNotifyTake(int clear, TickType_t ticks){
+    assert(clear && here); (void)ticks;
+    ++waits;check_control();
+    if(t>=until)longjmp(escaped,1);
+    t+=(jump_gap && t==145)?43:1;return 1; /* wake earlier than requested on every pass */
+}
+static void execute(unsigned prio,unsigned length){
+    here=NULL;for(unsigned i=0;i<created;i++)if(tasks[i].prio==prio)here=&tasks[i];
+    assert(here && here->fn);until=t+length;
+    if(setjmp(escaped)==0){here->fn(here->arg); assert(!"worker returned");}
+    here=NULL;
+}
+static void block_direct(uint32_t n){
+    (void)n;assert(here && here->prio==5);pthread_mutex_lock(&gate);entered=true;
+    pthread_cond_broadcast(&signal_ready);while(!allow_exit)pthread_cond_wait(&signal_ready,&gate);
+    ++returns;pthread_mutex_unlock(&gate);
+}
+static void *run_blocked(void *x){(void)x;execute(5,0);return NULL;}
+static void hold_ota(uint32_t n){
+    (void)n;assert(here && here->prio==3);pthread_mutex_lock(&gate);slow_entered=true;
+    pthread_cond_broadcast(&signal_ready);while(!slow_leave)pthread_cond_wait(&signal_ready,&gate);
+    pthread_mutex_unlock(&gate);
+}
+static void *run_held_ota(void *x){(void)x;execute(3,0);return NULL;}
+esp_err_t od2_gn1650_start(void){assert(!hand_running);hand_running=true;++device_starts;return ESP_OK;}
+void od2_gn1650_stop(void){assert(hand_running);hand_running=false;++device_stops;}
+esp_err_t od2_gn1650_read_keys(uint8_t *v){
+    assert(hand_running && here && here->prio==5);*v=raw_key();
+    if(scan_count)assert(t>scans[scan_count-1]); assert(scan_count<128);scans[scan_count++]=t;return ESP_OK;
+}
+esp_err_t od2_gn1650_display_text(const char text[3],uint8_t dots){(void)dots;assert(text);return ESP_OK;}
+bool od2_desk_service_snapshot(od2_desk_snapshot_t*v){memset(v,0,sizeof(*v));return false;}
+bool od2_follow_service_get_status(od2_follow_status_t*v){memset(v,0,sizeof(*v));return false;}
+bool od2_control_get_hand_gear_save(uint8_t*g,uint32_t*s){*g=0;*s=0;return false;}
+uint32_t od2_ble_take_unpair_success(void){return 0;}
+uint32_t od2_ble_take_mesh_reset_success(void){return 0;}
+esp_err_t od2_ble_request_unpair(void){return ESP_OK;}
+esp_err_t od2_ble_request_mesh_reset(void){return ESP_OK;}
+uint32_t od2_ble_session_generation(void){return 17;}
+uint16_t od2_ble_negotiated_mtu(void){return 160;}
+static bool slot_busy;static uint32_t slot_due;
+esp_err_t od2_ble_host_submit_notify(const uint8_t *bytes,size_t len,uint32_t g){
+    assert(bytes && len && g==17 && here && here->prio==5);
+    assert(!slot_busy && fragments<16);slot_busy=true;slot_due=xTaskGetTickCount()+17;fragment_times[fragments++]=t;return ESP_OK;
+}
+bool od2_ble_host_take_notify(esp_err_t *err,uint32_t *ms){
+    if(!slot_busy || (int32_t)(xTaskGetTickCount()-slot_due)<0)return false;
+    *ms=slot_due;*err=ESP_OK;slot_busy=false;return true;
+}
+static void direct(uint32_t now_ms){
+    assert(here && here->prio==5 && now_ms==xTaskGetTickCount()); ++ble_steps;
+    if(!od2_ble_tx_busy() && !fragments){
+        static const uint8_t blob[480]={1};desk_ble_bytes_t id={(const uint8_t*)"x",1};
+        desk_ble_message_t m={.kind=DESK_BLE_MESSAGE_STATE,.message_id=7,.device_id=id,.boot_id=id,
+                              .legacy_object={blob,sizeof(blob)}};
+        assert(od2_ble_tx_begin(&m,17,now_ms)==ESP_OK);
+    }
+    (void)od2_ble_tx_step(now_ms);
+}
+static void ota(uint32_t n){(void)n;assert(here&&here->prio==3);++ota_steps;}
+static void mesh(uint32_t n){(void)n;assert(here&&here->prio==3);++mesh_steps;}
+static void prefs(uint32_t n){(void)n;assert(here&&here->prio==3);++pref_steps;}
+int main(void){
+    start_ms=UINT32_MAX-65; /* cross 32-bit millisecond rollover between press and release */
+    assert(od2_work_pool_start() && od2_work_pool_start());
+    assert(od2_work_pool_fast_start() && od2_work_pool_fast_start() && created==2);
+    assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);
+    assert(od2_work_pool_bind(OD2_WORK_OTA,ota));
+    assert(od2_work_pool_bind(OD2_WORK_MESH,mesh));
+    assert(od2_work_pool_bind(OD2_WORK_PREFS,prefs));
+    assert(od2_hand_controller_start()==ESP_OK && device_starts==1);
+    assert(od2_hand_controller_start()==ESP_OK && device_starts==1);
+    assert(od2_work_pool_bind(OD2_WORK_DIRECT,direct));
+    assert(!od2_work_pool_bind(OD2_WORK_DIRECT,direct));
+    active_scan=true;jump_gap=true;execute(5,330);
+    assert(seen_up && seen_stop && !ota_steps && !mesh_steps && !pref_steps);
+    assert(fragments>=3 && fragment_times[0]<seen_up && fragment_times[2]>seen_stop);
+    for(unsigned i=1;i<fragments;++i)assert(fragment_times[i]-fragment_times[i-1]>=100);
+    assert(scan_count>20 && scan_count<=34 && ble_steps>=scan_count);
+    for(unsigned i=1;i<scan_count;i++){
+        assert(scans[i]-scans[i-1]>=10);if(scans[i]<145)assert(scans[i]-scans[i-1]==10);
+    }
+    od2_work_stats_t hs={0},ds={0};od2_work_pool_statistics(OD2_WORK_HAND,&hs);
+    od2_work_pool_statistics(OD2_WORK_DIRECT,&ds);
+    assert(hs.calls==scan_count && hs.max_gap_ms>=40 && ds.calls==ble_steps);
+    unsigned h=scan_count, b=ble_steps;
+    active_scan=false;execute(3,30);assert(ota_steps>0 && mesh_steps>0 && pref_steps>0 && h==scan_count && b==ble_steps);
+    od2_work_pool_unbind(OD2_WORK_OTA);assert(od2_work_pool_bind(OD2_WORK_OTA,hold_ota));
+    pthread_t slow;assert(!pthread_create(&slow,NULL,run_held_ota,NULL));
+    pthread_mutex_lock(&gate);while(!slow_entered)pthread_cond_wait(&signal_ready,&gate);pthread_mutex_unlock(&gate);
+    execute(5,35);assert(scan_count>h && ble_steps>b); /* real P3 callback still parked */
+    pthread_mutex_lock(&gate);slow_leave=true;pthread_cond_broadcast(&signal_ready);pthread_mutex_unlock(&gate);
+    assert(!pthread_join(slow,NULL));h=scan_count;b=ble_steps;
+    od2_hand_controller_stop();od2_work_pool_unbind(OD2_WORK_DIRECT);
+    assert(device_stops==1);execute(5,20);assert(scan_count==h && ble_steps==b);
+    assert(od2_hand_controller_start()==ESP_OK);execute(5,30);assert(scan_count>h);
+    od2_hand_controller_stop();assert(device_starts==2 && device_stops==2);
+    /* Scheduler counters are not target wall-clock latency measurements. */
+    assert(kicks && waits>100);
+    drain_mode=true;assert(od2_work_pool_bind(OD2_WORK_DIRECT,block_direct));
+    pthread_t worker;assert(!pthread_create(&worker,NULL,run_blocked,NULL));
+    pthread_mutex_lock(&gate);while(!entered)pthread_cond_wait(&signal_ready,&gate);pthread_mutex_unlock(&gate);
+    od2_work_pool_unbind(OD2_WORK_DIRECT);assert(!pthread_join(worker,NULL) && returns==1 && release_waits>0);
+    drain_mode=false;execute(5,10);assert(returns==1);
+    assert(od2_work_pool_bind(OD2_WORK_DIRECT,direct));od2_work_pool_unbind(OD2_WORK_DIRECT);
+    return 0;
+}
+'''
+with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
+    d=Path(td)
+    for name,content in HEADERS.items():
+        p=d/name;p.parent.mkdir(exist_ok=True);p.write_text(content,encoding="utf-8")
+    (d/"harness.c").write_text(HARNESS,encoding="utf-8")
+    names=("od2_work_pool.c","od2_hand_controller.c","od2_exchange.c","od2_ble_tx.c","desk_ble_frame.c","desk_ble_message.c")
+    headers=("od2_work_pool.h","od2_hand_controller.h","od2_exchange.h","od2_contracts.h","od2_ble_host.h",
+             "od2_ble_tx.h","desk_ble_message.h","desk_ble_frame.h","od2_desk_service.h","od2_control.h",
+             "od2_follow_service.h","od2_ble.h","od2_gn1650.h")
+    cc=shutil.which("gcc") or shutil.which("clang")
+    if not cc: raise SystemExit("Install a C11 host compiler")
+    args=[cc,"-std=c11","-pthread","-Wall","-Wextra","-Werror","-Wno-unused-const-variable","-Wno-misleading-indentation",
+          "-Wno-unused-function","-Wno-unused-variable","-I",str(d)]
+    for inc in sorted({locate(n).parent for n in headers}):args+=["-I",str(inc)]
+    exe=d/"fast-hand.exe"
+    subprocess.run(args+[str(locate(n)) for n in names]+[str(d/"harness.c"),"-o",str(exe)],check=True,timeout=45)
+    subprocess.run([str(exe)],check=True,timeout=15)
+print("PASS: real dual-pool workers + hand scan + exchange + paced BLE cursor: isolated lanes, wrap, "
+      "wake storm, debounced release with full normal queue, no catch-up burst and in-flight drain/rebind.")

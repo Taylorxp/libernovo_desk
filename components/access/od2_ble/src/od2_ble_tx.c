@@ -16,7 +16,7 @@ enum {
     TX_FULL_INTERVAL_MS = 100U
 };
 static struct {
-    bool     busy, paced;
+    bool     busy, paced, submitted;
     uint64_t transfer;
     size_t   size, capacity;
     uint32_t generation, crc, count, index, due, retry_deadline;
@@ -32,7 +32,8 @@ bool od2_ble_tx_busy(void)
 /** @brief 放弃在途消息；缓冲区仍为静态所有。 */
 void od2_ble_tx_reset(void)
 {
-    tx_.busy = false;
+    tx_.submitted = false;
+    tx_.busy      = false;
 }
 
 /** @brief 先编码为独立字节串再占用游标，避免保存调用方栈或 cJSON 指针。 */
@@ -60,17 +61,9 @@ esp_err_t od2_ble_tx_begin(const desk_ble_message_t *message, uint32_t generatio
     return ESP_OK;
 }
 
-/** @brief 最多提交当前一片。资源不足让出 CPU；满窗口后仍失败则只作废本消息。 */
-od2_tx_result_t od2_ble_tx_step(uint32_t now_ms)
+/** @brief 构造游标当前一片；Host 只领取独立副本，不借用此暂存。 */
+static esp_err_t submit_fragment(void)
 {
-    if (!tx_.busy)
-        return OD2_TX_WAIT;
-    if (tx_.generation != od2_ble_session_generation()) {
-        od2_ble_tx_reset();
-        return OD2_TX_FAILED;
-    }
-    if ((int32_t)(now_ms - tx_.due) < 0)
-        return OD2_TX_WAIT;
     const size_t            offset    = tx_.index * tx_.capacity;
     const size_t            remaining = tx_.size - offset;
     const desk_ble_frame_t  frame     = { .transfer_id    = tx_.transfer,
@@ -81,11 +74,35 @@ od2_tx_result_t od2_ble_tx_step(uint32_t now_ms)
                                           .fragment       = tx_.message + offset,
                                           .fragment_size  = remaining > tx_.capacity ? tx_.capacity : remaining };
     desk_ble_frame_output_t encoded   = { .bytes = tx_.frame, .capacity = sizeof(tx_.frame) };
-    const esp_err_t         err       = desk_ble_frame_encode(&frame, &encoded)
-                                            ? od2_ble_notify(encoded.bytes, encoded.size, tx_.generation)
-                                            : ESP_FAIL;
-    // 以 SDK 调用返回时刻计算间隔，不能把 Host 争用耗时计入发片后的间隔。
-    const uint32_t completed = (uint32_t)(esp_timer_get_time() / 1000);
+    return desk_ble_frame_encode(&frame, &encoded)
+               ? od2_ble_host_submit_notify(encoded.bytes, encoded.size, tx_.generation)
+               : ESP_FAIL;
+}
+
+/** @brief 每次最多尝试一片。提交成功仍是 WAIT；只能消费 Host 的真实 SDK 回执走到 DONE。 */
+od2_tx_result_t od2_ble_tx_step(uint32_t now_ms)
+{
+    if (!tx_.busy)
+        return OD2_TX_WAIT;
+    esp_err_t err;
+    uint32_t  completed = now_ms;
+    if (tx_.submitted) {
+        if (!od2_ble_host_take_notify(&err, &completed))
+            return OD2_TX_WAIT;
+        tx_.submitted = false;
+    } else {
+        if (tx_.generation != od2_ble_session_generation()) {
+            od2_ble_tx_reset();
+            return OD2_TX_FAILED;
+        }
+        if ((int32_t)(now_ms - tx_.due) < 0)
+            return OD2_TX_WAIT;
+        err = submit_fragment();
+        if (err == ESP_OK) {
+            tx_.submitted = true;
+            return OD2_TX_WAIT;
+        }
+    }
     if (err == ESP_ERR_NO_MEM && (int32_t)(completed - tx_.retry_deadline) < 0) {
         tx_.due = completed + TX_RETRY_MS;
         return OD2_TX_WAIT;

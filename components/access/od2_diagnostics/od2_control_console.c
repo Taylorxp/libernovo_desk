@@ -304,14 +304,16 @@ static void handle_status_command(char *line)
             (unsigned long)route.closed, (unsigned long)route.discarded, (unsigned long)route.peak,
             (unsigned long)route.max_wait_ms);
     }
-    static const char *const workers[] = { "ota", "mesh", "prefs" };
+    static const char *const workers[] = { "ota", "mesh", "prefs", "hand", "direct" };
     for (unsigned i = 0U; i < OD2_WORK_COUNT; i++) {
         od2_work_stats_t member;
         od2_work_pool_statistics((od2_work_slot_t)i, &member);
         printf(
-            "od2_bg.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu\r\n", workers[i], (unsigned long)member.calls,
-            (unsigned long)member.max_step_us, (unsigned long)member.max_gap_ms);
+            "%s.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu\r\n", i >= OD2_WORK_HAND ? "od2_fast" : "od2_bg",
+            workers[i], (unsigned long)member.calls, (unsigned long)member.max_step_us,
+            (unsigned long)member.max_gap_ms);
     }
+    printf("od2_fast.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_fast_stack_free());
     printf("od2_bg.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_stack_free());
     printf(
         "resource: heap=%lu min_heap=%lu stack_free=%u\r\n", (unsigned long)esp_get_free_heap_size(),
