@@ -8,7 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "esp_err.h"
+#include "od2_status.h"
 
 #define OD2_M0603_SPEED_PI_SEGMENTS          8U
 #define OD2_M0603_USER_MODIFIED_SPEED_P_BASE 16U
@@ -72,10 +72,10 @@ void od2_m0603_config_set_defaults(od2_m0603_config_t *config);
 bool od2_m0603_config_validate(const od2_m0603_config_t *config);
 
 /** @brief 从 ESP32 NVS 加载参数表，失败时保留默认值。 */
-esp_err_t od2_m0603_config_load(od2_m0603_config_t *config);
+od2_status_t od2_m0603_config_load(od2_m0603_config_t *config);
 
 /** @brief 将完整参数表保存到 ESP32 NVS。 */
-esp_err_t od2_m0603_config_save(const od2_m0603_config_t *config);
+od2_status_t od2_m0603_config_save(const od2_m0603_config_t *config);
 
 /** @brief 修改单个参数并检查结果是否合法。 */
 bool od2_m0603_config_set_param(od2_m0603_config_t *config, od2_m0603_config_param_t param, int32_t value);

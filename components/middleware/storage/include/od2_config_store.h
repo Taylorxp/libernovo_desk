@@ -8,7 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "esp_err.h"
+#include "od2_status.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,10 +25,10 @@ typedef struct od2_config_store_metadata {
 } od2_config_store_metadata_t;
 
 /** @brief 从指定 NVS 命名空间加载配置域元数据。 */
-esp_err_t od2_config_store_load(const char *namespace_name, od2_config_store_metadata_t *metadata);
+od2_status_t od2_config_store_load(const char *namespace_name, od2_config_store_metadata_t *metadata);
 
 /** @brief 将配置域元数据保存到指定 NVS 命名空间。 */
-esp_err_t od2_config_store_save(const char *namespace_name, const od2_config_store_metadata_t *metadata);
+od2_status_t od2_config_store_save(const char *namespace_name, const od2_config_store_metadata_t *metadata);
 
 /** @brief 判断指定参数位是否被用户修改。 */
 bool od2_config_store_is_modified(const od2_config_store_metadata_t *metadata, uint16_t bit_index);

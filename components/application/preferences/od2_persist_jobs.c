@@ -3,10 +3,11 @@
  * @brief Control 提交不可变持久化意图，后台执行一笔原 A NVS 写，再由 Control 消费结果。
  */
 #include "od2_persist_jobs.h"
-#include "freertos/FreeRTOS.h"
-#include "nvs.h"
 #include "od2_app_stored.h"
 #include "od2_work_pool.h"
+#include "osal_api.h"
+#include "storage_backend.h"
+#include <assert.h>
 
 typedef enum {
     PERSIST_IDLE,
@@ -14,45 +15,45 @@ typedef enum {
     PERSIST_WRITING,
     PERSIST_DONE
 } persist_phase_t;
+static osal_critical_t runtime_lock_ = OSAL_CRITICAL_INITIALIZER;
 static struct {
-    portMUX_TYPE          lock;
     bool                  open;
     persist_phase_t       phase;
     od2_persist_request_t request;
-    esp_err_t             result;
-} runtime_ = { .lock = portMUX_INITIALIZER_UNLOCKED };
+    od2_status_t          result;
+} runtime_;
 
-esp_err_t od2_pressure_pref_read(uint16_t *delta)
+od2_status_t od2_pressure_pref_read(uint16_t *delta)
 {
     if (!delta) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_press", NVS_READONLY, &handle);
-    if (error == ESP_OK) {
-        error = nvs_get_u16(handle, "delta", delta);
-        nvs_close(handle);
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_press", STORAGE_BACKEND_READ_ONLY);
+    if (error == OD2_OK) {
+        error = storage_backend_get_u16(STORAGE_BACKEND_RECORD(&session, "delta"), delta);
+        storage_backend_close(&session);
     }
     return error;
 }
 
 /** @brief 按 A 原有 U16 键提交压力阈值；保留打开、写入或提交阶段的首个错误。 */
-static esp_err_t write_pressure(uint16_t delta)
+static od2_status_t write_pressure(uint16_t delta)
 {
-    nvs_handle_t handle = 0;
-    esp_err_t    error  = nvs_open("od2_press", NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_u16(handle, "delta", delta);
-        if (error == ESP_OK) {
-            error = nvs_commit(handle);
+    storage_backend_session_t session = { 0 };
+    od2_status_t              error   = storage_backend_open(&session, "od2_press", STORAGE_BACKEND_READ_WRITE);
+    if (error == OD2_OK) {
+        error = storage_backend_set_u16(STORAGE_BACKEND_RECORD(&session, "delta"), delta);
+        if (error == OD2_OK) {
+            error = storage_backend_commit(&session);
         }
-        nvs_close(handle);
+        storage_backend_close(&session);
     }
     return error;
 }
 
 /** @brief 将七类写入路由给各自的存储实现；不在工作线程修改控制域配置。 */
-static esp_err_t write_request(const od2_persist_request_t *r)
+static od2_status_t write_request(const od2_persist_request_t *r)
 {
     switch (r->type) {
     case OD2_CMD_KEYBOARD_SPEED:
@@ -70,7 +71,7 @@ static esp_err_t write_request(const od2_persist_request_t *r)
     case OD2_CMD_PRESSURE_LEVEL:
         return write_pressure(r->value);
     default:
-        return ESP_ERR_NOT_SUPPORTED;
+        return OD2_ERR_NOT_SUPPORTED;
     }
 }
 
@@ -78,18 +79,18 @@ static esp_err_t write_request(const od2_persist_request_t *r)
 static void work_step(uint32_t now_ms)
 {
     (void)now_ms;
-    portENTER_CRITICAL(&runtime_.lock);
+    osal_critical_enter(&runtime_lock_);
     bool claimed = runtime_.phase == PERSIST_QUEUED;
     if (claimed) {
         runtime_.phase = PERSIST_WRITING;
     }
-    portEXIT_CRITICAL(&runtime_.lock);
+    osal_critical_exit(&runtime_lock_);
     if (claimed) {
-        const esp_err_t result = write_request(&runtime_.request);
-        portENTER_CRITICAL(&runtime_.lock);
+        const od2_status_t result = write_request(&runtime_.request);
+        osal_critical_enter(&runtime_lock_);
         runtime_.result = result;
         runtime_.phase  = PERSIST_DONE;
-        portEXIT_CRITICAL(&runtime_.lock);
+        osal_critical_exit(&runtime_lock_);
     }
 }
 
@@ -98,22 +99,22 @@ bool od2_persist_jobs_start(void)
     if (!od2_work_pool_bind(OD2_WORK_PREFS, work_step)) {
         return false;
     }
-    portENTER_CRITICAL(&runtime_.lock);
+    osal_critical_enter(&runtime_lock_);
     runtime_.open = true;
-    portEXIT_CRITICAL(&runtime_.lock);
+    osal_critical_exit(&runtime_lock_);
     return true;
 }
 
 void od2_persist_jobs_stop(void)
 {
     /* 生命周期调用者先停生产并收完已受理事务的完成结果。 */
-    portENTER_CRITICAL(&runtime_.lock);
+    osal_critical_enter(&runtime_lock_);
     runtime_.open = false;
-    portEXIT_CRITICAL(&runtime_.lock);
+    osal_critical_exit(&runtime_lock_);
     od2_work_pool_unbind(OD2_WORK_PREFS);
-    portENTER_CRITICAL(&runtime_.lock);
-    configASSERT(runtime_.phase == PERSIST_IDLE);
-    portEXIT_CRITICAL(&runtime_.lock);
+    osal_critical_enter(&runtime_lock_);
+    assert(runtime_.phase == PERSIST_IDLE);
+    osal_critical_exit(&runtime_lock_);
 }
 
 bool od2_persist_jobs_submit(const od2_persist_request_t *request)
@@ -121,31 +122,31 @@ bool od2_persist_jobs_submit(const od2_persist_request_t *request)
     if (!request) {
         return false;
     }
-    portENTER_CRITICAL(&runtime_.lock);
+    osal_critical_enter(&runtime_lock_);
     const bool ok = runtime_.open && runtime_.phase == PERSIST_IDLE;
     if (ok) {
         runtime_.request = *request;
         runtime_.phase   = PERSIST_QUEUED;
     }
-    portEXIT_CRITICAL(&runtime_.lock);
+    osal_critical_exit(&runtime_lock_);
     if (ok) {
         od2_work_pool_kick();
     }
     return ok;
 }
 
-bool od2_persist_jobs_take(od2_persist_request_t *request, esp_err_t *result)
+bool od2_persist_jobs_take(od2_persist_request_t *request, od2_status_t *result)
 {
     if (!request || !result) {
         return false;
     }
-    portENTER_CRITICAL(&runtime_.lock);
+    osal_critical_enter(&runtime_lock_);
     const bool done = runtime_.phase == PERSIST_DONE;
     if (done) {
         *request       = runtime_.request;
         *result        = runtime_.result;
         runtime_.phase = PERSIST_IDLE;
     }
-    portEXIT_CRITICAL(&runtime_.lock);
+    osal_critical_exit(&runtime_lock_);
     return done;
 }
