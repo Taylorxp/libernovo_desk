@@ -8,9 +8,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "esp_err.h"
 #include "od2_config_store.h"
 #include "od2_contracts.h"
+#include "od2_status.h"
 
 /** 应用配置域的修改位。 */
 typedef enum od2_app_stored_setting {
@@ -39,14 +39,14 @@ typedef struct od2_app_stored {
     od2_config_store_metadata_t metadata;                         /**< 应用配置版本和用户修改位。 */
 } od2_app_stored_t;
 
-esp_err_t od2_app_stored_load(od2_app_stored_t *stored);
-esp_err_t
+od2_status_t od2_app_stored_load(od2_app_stored_t *stored);
+od2_status_t
 od2_app_stored_save_gears(const uint16_t heights_mm[OD2_GEAR_COUNT], const float keyboard_positions_mm[OD2_GEAR_COUNT]);
-esp_err_t od2_app_stored_save_speed(uint16_t speed_rpm);
-esp_err_t od2_app_stored_save_follow_safe_distance(uint8_t distance_mm);
+od2_status_t od2_app_stored_save_speed(uint16_t speed_rpm);
+od2_status_t od2_app_stored_save_follow_safe_distance(uint8_t distance_mm);
 /** @brief 保存随动触发高度差，单位毫米。 */
-esp_err_t od2_app_stored_save_follow_height_delta(uint16_t height_delta_mm);
-esp_err_t od2_app_stored_save_desk_speed_limit(uint8_t speed_type);
-esp_err_t od2_app_stored_save_desk_run_speed(uint8_t speed_type);
+od2_status_t od2_app_stored_save_follow_height_delta(uint16_t height_delta_mm);
+od2_status_t od2_app_stored_save_desk_speed_limit(uint8_t speed_type);
+od2_status_t od2_app_stored_save_desk_run_speed(uint8_t speed_type);
 
 #endif /* !OD2_APP_STORED_H */

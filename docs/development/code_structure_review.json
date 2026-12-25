@@ -131,9 +131,9 @@
       }
     },
     "components/drivers/m0603/od2_m0603_config.c": {
-      "sha256": "3ec92aeb9a11ebaf662853bb9c61ce384c370e9278d6a1c57ee43596eae27690",
+      "sha256": "7b21f950f4267cd90cf839f166c2533fda009be2e6e99e8321b2431c874e8573",
       "findings": {
-        "function:od2_m0603_config_load": "读取不同 NVS 历史版本，根据校验与标记迁移同一驱动配置；不可批量改 key、默认值覆盖顺序或结构布局。",
+        "function:od2_m0603_config_load": "按同一可变长读取恢复历史格式。保留 v2～v13 的校验、升级、写回和失败语义；不要用精确等长读取代替。已用 A 的原实现差分。",
         "function:od2_m0603_config_set_param": "一个参数枚举对应一个范围/位掩码，修改后统验配置；保留兼容参数和单位。"
       }
     },
@@ -195,9 +195,9 @@
       }
     },
     "components/application/preferences/od2_app_stored.c": {
-      "sha256": "fa8e32211d1e4ad144dd12d04964c03f8be9d99d239b04b5435851ede4769cf1",
+      "sha256": "508fc71a572fdbd3142b659a96c09773478ab8b140def5ea8c0b8a1bd5af4e25",
       "findings": {
-        "function:od2_app_stored_load": "加载默认值、历史 NVS 记录和用户修改位后作迁移；保留未配置与显式修改的区分，不能因布局重构而覆盖用户设置。"
+        "function:od2_app_stored_load": "默认值、旧记录、修改掩码及两笔提交语义均属于 OD2 参数域。会话后端只隔离 I/O，不接管这些迁移决策。"
       }
     },
     "components/application/tasks/od2_work_pool.c": {
