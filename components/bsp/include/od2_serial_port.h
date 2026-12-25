@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "esp_err.h"
+#include "od2_status.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,9 +17,9 @@ extern "C" {
 /**
  * @brief 启动 USB Serial/JTAG 驱动并把 stdout VFS 切到驱动发送路径。
  *
- * @return 成功或已启动返回 `ESP_OK`，驱动安装失败返回 `ESP_FAIL`。
+ * @return 成功或已启动返回 `OD2_OK`，驱动安装失败返回 `OD2_FAIL`。
  */
-esp_err_t od2_serial_port_start(void);
+od2_status_t od2_serial_port_start(void);
 
 /** @brief 停止串口通道，恢复 VFS 非驱动模式并卸载由本模块安装的驱动。 */
 void od2_serial_port_stop(void);
@@ -40,10 +40,10 @@ int od2_serial_port_read_bytes(void *buffer, uint32_t length, uint32_t ticks_to_
  * @param[in] data 待发送的完整数据，不能为空。
  * @param[in] length 数据长度，必须大于 0 且不超过内部 TX 缓冲容量。
  * @param[in] ticks_to_wait 等待 TX 缓冲空间的超时时间，单位 FreeRTOS tick。
- * @return 全部入队返回 `ESP_OK`；参数无效返回 `ESP_ERR_INVALID_ARG`；未启动返回 `ESP_ERR_INVALID_STATE`；
- *         超时未写入返回 `ESP_ERR_TIMEOUT`。
+ * @return 全部入队返回 `OD2_OK`；参数无效返回 `OD2_ERR_INVALID_ARG`；未启动返回 `OD2_ERR_INVALID_STATE`；
+ *         超时未写入返回 `OD2_ERR_TIMEOUT`。
  */
-esp_err_t od2_serial_port_write_binary(const uint8_t *data, size_t length, uint32_t ticks_to_wait);
+od2_status_t od2_serial_port_write_binary(const uint8_t *data, size_t length, uint32_t ticks_to_wait);
 
 #ifdef __cplusplus
 }

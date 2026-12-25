@@ -10,6 +10,7 @@
 
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
+#include "esp_err.h"
 
 #include "app_log.h"
 
@@ -23,7 +24,7 @@ static bool        s_started;
 static bool        s_installed;
 
 /* 安装驱动并启用驱动发送模式；重复调用保持幂等，供 console 启动时调用。 */
-esp_err_t od2_serial_port_start(void)
+od2_status_t od2_serial_port_start(void)
 {
     if (s_started) {
         return ESP_OK;
@@ -77,7 +78,7 @@ int od2_serial_port_read_bytes(void *buffer, uint32_t length, uint32_t ticks_to_
 }
 
 /* 通过驱动环形缓冲整块发送；写入长度不足表示超时未写入，不拆出半帧。 */
-esp_err_t od2_serial_port_write_binary(const uint8_t *data, size_t length, uint32_t ticks_to_wait)
+od2_status_t od2_serial_port_write_binary(const uint8_t *data, size_t length, uint32_t ticks_to_wait)
 {
     if (data == NULL || length == 0U || length > (size_t)SERIAL_PORT_TX_BUFFER_BYTES) {
         return ESP_ERR_INVALID_ARG;

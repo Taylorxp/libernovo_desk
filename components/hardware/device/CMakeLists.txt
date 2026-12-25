@@ -3,5 +3,5 @@ idf_component_register(
         "od2_m0603_driver_adapter.c"
         "od2_tof_service.c"
     INCLUDE_DIRS "include"
-    REQUIRES contracts esp_common
+    REQUIRES contracts
     PRIV_REQUIRES osal bsp gp2ap04vt logging m0603)

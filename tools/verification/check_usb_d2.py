@@ -10,7 +10,7 @@ if not CC:
     raise SystemExit("A C11 compiler with pthread support is required")
 
 HEADERS = {
-    "esp_err.h": "#pragma once\ntypedef int esp_err_t; enum {ESP_OK,ESP_FAIL,ESP_ERR_INVALID_ARG,ESP_ERR_INVALID_STATE,ESP_ERR_NO_MEM};",
+
     "esp_timer.h": "#include <stdint.h>\nint64_t esp_timer_get_time(void);",
     "esp_app_desc.h": "typedef struct {const char *version;} esp_app_desc_t; const esp_app_desc_t *esp_app_get_description(void);",
     "esp_log.h": "#define ESP_LOGI(tag, ...) ((void)(tag))",
@@ -50,6 +50,7 @@ int xSemaphoreGive(SemaphoreHandle_t);
 
 HARNESS = r"""
 #include <assert.h>
+#include "od2_status.h"
 #include <pthread.h>
 #include <sched.h>
 #include <stdarg.h>
@@ -119,7 +120,7 @@ void osal_critical_exit(osal_critical_t *p){__atomic_store_n(&p->state,0,__ATOMI
 bool platform_fw_identity(platform_fw_identity_t *out){out->version_str="test";return true;}
 void platform_restart(void){assert(0);}
 int64_t esp_timer_get_time(void){return now_us;}
-esp_err_t od2_serial_port_start(void){assert(!installed);opens++;installed=true;return ESP_OK;}
+od2_status_t od2_serial_port_start(void){assert(!installed);opens++;installed=true;return OD2_OK;}
 void od2_serial_port_stop(void){assert(installed && joins==opens);installed=false;closes++;}
 int od2_serial_port_read_bytes(void *buf,uint32_t len,uint32_t wait){
     assert(installed && in_worker && len==1 && wait>=1 && wait<=100 && head<tail);
@@ -129,7 +130,7 @@ int od2_serial_port_read_bytes(void *buf,uint32_t len,uint32_t wait){
     if(ev[head].at>now_us)now_us=ev[head].at;
     unsigned code=ev[head++].code;
     switch(code){
-    case ENABLE:assert(od2_serial_protocol_start()==ESP_OK);return 0;
+    case ENABLE:assert(od2_serial_protocol_start()==OD2_OK);return 0;
     case DISABLE:od2_serial_protocol_stop();return 0;
     case QUEUE_FULL:allow_cmd=false;return 0;
     case QUEUE_OK:allow_cmd=true;return 0;
@@ -144,7 +145,7 @@ bool od2_desk_service_snapshot(od2_desk_snapshot_t *s){s->height_valid=true;s->h
 bool od2_keyboard_snapshot(od2_keyboard_snapshot_t *s){s->position_mm=1.25f;return true;}
 bool od2_tof_service_get_status(od2_tof_status_t *s){(void)s;return true;}
 void od2_pressure_guard_snapshot(od2_pressure_guard_snapshot_t *s){s->delta_raw=400;}
-esp_err_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t timeout){
+od2_status_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t timeout){
     assert(installed && in_worker && timeout==10 && n_sent<128);
     assert(p[0]==13 && p[1]==10 && p[2]==0xaa && p[3]==0x55 && n==(size_t)(p[4]+7));
     assert((p[n-2] | (unsigned)p[n-1]<<8)==crc(p+4,n-6));
@@ -157,18 +158,18 @@ esp_err_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t timeou
     }else{
         assert((p[5]==0x81||p[5]==0x82)&&n==10);sent[i].id=p[6];sent[i].error=p[7];
     }
-    if(fail_next){fail_next=false;now_us+=10000;return ESP_FAIL;}
-    return ESP_OK;
+    if(fail_next){fail_next=false;now_us+=10000;return OD2_FAIL;}
+    return OD2_OK;
 }
 static void run_session(void){
-    atomic_store(&waiting,false);assert(od2_console_start(&od2_task_table[OD2_TASK_USB])==ESP_OK && installed);
+    atomic_store(&waiting,false);assert(od2_console_start(&od2_task_table[OD2_TASK_USB])==OD2_OK && installed);
     while(!atomic_load(&waiting))sched_yield();
     od2_console_stop();assert(!installed && head==tail);
     od2_console_stop();assert(joins==creates && closes==opens);
 }
 int main(void){
-    const od2_console_command_t cmd={"probe","test",probe};assert(od2_console_register_command(&cmd)==ESP_OK);
-    assert(od2_serial_protocol_register()==ESP_OK);
+    const od2_console_command_t cmd={"probe","test",probe};assert(od2_console_register_command(&cmd)==OD2_OK);
+    assert(od2_serial_protocol_register()==OD2_OK);
     text(1000,"probe 1\r\n");text(2000,"proto on\r\n");frame(4000,0x0b,false);
     add(5000,QUEUE_FULL);frame(5500,0x0b,false);add(6000,QUEUE_OK);
     frame(7000,0x0b,true);frame(8000,0x0e,false);

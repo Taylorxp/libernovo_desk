@@ -42,14 +42,14 @@ typedef struct od2_command_result {
     od2_command_source_t source;
     uint32_t             request_id;
     od2_command_type_t   command_type;
-    esp_err_t            error;
+    od2_status_t         error;
     uint32_t             os_error;
 } od2_command_result_t;
 
 /** 组件初始化失败事件。 */
 typedef struct od2_component_fault_event {
     od2_component_t component;
-    esp_err_t       esp_error;
+    od2_status_t    esp_error;
     uint32_t        os_error;
 } od2_component_fault_event_t;
 
@@ -69,7 +69,7 @@ typedef struct od2_operation_outcome {
     od2_command_source_t  source;
     uint32_t              request_id;
     od2_command_type_t    command_type;
-    esp_err_t             error;
+    od2_status_t          error;
     uint32_t              os_error;
     od2_command_outcome_t outcome;
     char                  action_id[OD2_REQUEST_ID_BYTES];
