@@ -19,7 +19,24 @@
 
 源码：[固定路由](../components/application/exchange/)、[执行组](../components/application/tasks/)、[BLE 产品接入](../components/application/access/ble/)、[Host](../components/services/network/)、[偏好事务](../components/application/preferences/)及 [Control](../components/application/core/)。软实时改进先看阻塞隔离与可诊断性，不能据此宣称延迟已降低或 RAM 已节省。
 
-## 目录治理前后：同一产品配置及执行拓扑
+- 基础机制归属：[OSAL](../components/middleware/osal/) 持有 FreeRTOS 适配；调用者拥有静态执行资源，[IPC](../components/middleware/ipc/) 封装短临界区/最新值邮箱而不新建通用 broker；[storage](../components/middleware/storage/) 仅拥有访问会话机制与本地 NVS 后端，业务数据由其原有模块拥有；原生 Mesh/OTA 句柄和 SHA-256 上下文在 [services/network](../components/services/network/)。适配模块数量不是新增任务数量。日志后端选择见 [features.cmake](../features.cmake)。
+
+## 平台与任务表迁移后的构建实数
+
+默认 ESP32-S3 / ESP-IDF 6.0.3，比较平台迁移前同产品 `7508f23` 与本轮**最终生产源码 `8a6f877`**。数值取应用 BIN、Xtensa ELF 符号/section 与已生成分区；不是现场峰值。
+
+| 指标 | 迁移前 | 迁移后 |
+|---|---:|---:|
+| 应用镜像 | 911,424 B | 913,952 B（+2,528） |
+| 单 OTA 槽剩余（0x3C0000 B） | 3,020,736 B | 3,018,208 B |
+| 静态 DRAM（data + bss） | 115,551 B | 24,135 + 91,536 = 115,671 B（+120） |
+| IRAM（vectors + text） | 83,839 B | 83,839 B |
+| 应用 worker / 总栈预算 | 6 / 34,816 B | 6 / 34,816 B |
+| 本地自有组件 / 直接依赖边（含 main、不计 cJSON） | 18 / 51 | 21 / 78 |
+
+任务表 144 B（只读数据），六行运行态合计 672 B（含原有 TCB、句柄及回收状态），六栈数组仍为 34,816 B，各栈起点满足本端口 16 B 对齐。通用入口在当前编译结果中的 Xtensa 固定帧为 32 B，**已包含在各自的栈预算内**。运行时可用余量和最坏阻塞仍需上板读取，不能用模拟值替代。实际生效 SDK 配置 1,842 项与 A 构建逐键一致；分区表二进制也一致。与 A/B 数据兼容不意味着可以用 B 的镜像交叉升级。
+
+## 目录治理前后：同一产品配置及执行拓扑（历史快照 55f613f）
 
 对照目标仓治理前 `6d632c1` 和治理后 `55f613f` 源码的标准默认 `build/` 目录 ESP-IDF 6.0.3 / ESP32-S3 构建。同一分区表、默认 6 个应用工作者；手控和 Direct 仍共用快组，OTA/Mesh/偏好共用慢组。下列是构建产物和源树统计，**不是现场 RAM 或时延优化结果**。
 

@@ -20,6 +20,7 @@ B `f84945a8`：Control 仲裁、固定类型路由和只读状态投影，快/�
 | 组件物理边界 | [根构建入口](../CMakeLists.txt)按层发现组件；设备私有协议和键盘电机适配器已按下节的实际路径归属。不再将“一组目录”当作一条线程 |
 | 编码与构建 | B 风格纳入目标工程，参见 [编码风格](development/coding_style.md)。本仓构建结果、资源及验证范围单独登记，不使用源仓的通过结论 |
 | 固定入口、事件和执行组 | 见下文“交付态路由与执行组”。判断依据是生产调用点、消费路径和停止顺序，而不是声明了某 API、建了目录、或 B 有同名 worker |
+| 平台适配 | 复用 B 的 Platform、OSAL、IPC、日志和 storage 接口形态；移植 SDK 绑定至后端。在网络服务隔离 SDK 对象，产品身份、策略和会话继续由 OD2 所有者决定。不是已支持其他 SoC 或 RTOS 的证明 |
 | 上板验收 | 本次未烧录、不产生实机结论；硬件相应项见[待测矩阵](VERIFICATION.md) |
 
 ## 2. 从目录找到唯一责任方
@@ -33,8 +34,8 @@ B `f84945a8`：Control 仲裁、固定类型路由和只读状态投影，快/�
 | [bsp](../components/bsp/) | 板级 GPIO/UART/I²C/ADC/USB 资源及 IDF 适配 | 不拥有动作事务，不把其他板的接线当作本板配置 |
 | [drivers](../components/drivers/) | 具体器件状态和通信所有权；[JCB35N](../components/drivers/jcb35n/) 和 [M0603](../components/drivers/m0603/) 各自维护[桌轴帧](../components/drivers/jcb35n/protocol.md)和[小桌板帧](../components/drivers/m0603/protocol.md)；桌轴只将[反馈值类型](../components/drivers/jcb35n/include/drv_jcb35n_status.h)公开。GN1650、GP2AP04VT 同样对自己的通信负责 | 不把电机私有协议升级为产品通用中间件；不同驱动不释放对方资源 |
 | [hardware/device](../components/hardware/device/) | 把具体小桌板驱动适配为领域接口，组织 TOF 设备采样 | 不解析 BLE/USB 命令，不替 Control 选择运动目标 |
-| [middleware](../components/middleware/) | 可复用的日志、存储机制与 DeskMessage 编解码；[BLE 线上编解码](../components/middleware/desk_ble_protocol/)独立于产品请求映射 | 不决定接不接受某个档位，不持有电机私有协议，不以入队冒充已持久化 |
-| [services/network](../components/services/network/) | 唯一 NimBLE Host 边界：GATT/GAP、广播、连接代、SDK 资源与固定 hooks | 不把回调借来的内存交给异步工作者；SDK 接收一帧不代表电机已执行 |
+| [middleware](../components/middleware/) | 可复用的 Platform、OSAL、IPC、日志、存储机制与 DeskMessage 编解码；[BLE 线上编解码](../components/middleware/desk_ble_protocol/)独立于产品请求映射 | 不决定接不接受某个档位，不持有电机私有协议，不以入队冒充已持久化 |
+| [services/network](../components/services/network/) | 唯一 NimBLE Host 边界及 Mesh、OOB、OTA 的原生端口：GATT/GAP、广播、连接代、SDK 资源、模型/分区句柄及固定 hooks | 不把回调借来的内存交给异步工作者；SDK 接收一帧不代表电机已执行 |
 | [third_party](../components/third_party/) | 冻结的外部库及其出处；随具体器件交付的原厂 API 可就近保留在驱动下 | 不承载产品修补，不格式化或删除供应商声明 |
 
 **application 内的六个职责：**
@@ -49,6 +50,20 @@ B `f84945a8`：Control 仲裁、固定类型路由和只读状态投影，快/�
 | [tasks](../components/application/tasks/) | 快/慢共享执行组和运行监督；成员仍由其领域所有者提供，执行组不成为设备或业务状态所有者 |
 
 新增模块时先确认状态/资源的唯一写者，再选目录及公开契约：新型号放在 drivers，经 hardware 适配；新增 BLE 产品请求从 access 经 exchange 进入 Control，而不是让 Host 反向依赖 Core。例外依赖应能在组件 CMake 与真实 include 中定位并说明原因。
+
+### 2.1 平台边界（机制可替换，产品契约不重定义）
+
+| 基础模块 | 负责与契约 |
+|---|---|
+| [Platform](../components/middleware/platform/include/platform.h) | 固件版本与 ELF 摘要、启动随机数、蓝牙基址和系统重启。ESP-IDF/Host 后端分开；命名格式、UUID、OOB 输入、何时重启由产品策略决定 |
+| [OSAL](../components/middleware/osal/include/osal_api.h) | 静态任务/队列/同步、单调时钟、节拍换算、诊断堆及栈；生产后端为 IDF FreeRTOS。资源仍由调用者分配和管理，不引入任意后台调度或动态创建任务 |
+| [IPC](../components/middleware/ipc/include/) | 使用 OSAL 临界区保护短操作、提供最新值邮箱；Exchange 固定路由和 STOP/急停例外保持 OD2 语义。邮箱可覆盖旧样本，不适用于必须逐项受理的运动命令 |
+| [公共结果](../components/common/contracts/include/od2_status.h)与[日志](../components/middleware/logging/include/app_log.h) | `od2_status_t` 以原始数值表达失败，常用结果值与既有 ABI 对齐；平台专有存储/SDK 错误不压扁为通用失败。日志后端可选，诊断文本不能用于动作判定 |
+| [Storage](../components/middleware/storage/include/storage_backend.h) | 同步会话与指定键操作，显式提交/关闭；保留 U8/U16、blob、字符串的原生类型、旧 blob 实际长度与错误值。偏好、压感、电机配置各自持有迁移和键定义，不是统一数据库或事务协调器 |
+| [Mesh 原生端口](../components/services/network/include/mesh_port.h)、[OOB 端口](../components/services/network/include/mesh_oob_port.h) | 服务层实现模型、SDK 事件、配网动作、同步回复、广播和 OOB 计算。Access 决定地址命名、密钥输入选择、载荷、去重、来源去环、重发和业务受理；入站 context/data 借用只在回调内有效 |
+| [OTA 原生端口](../components/services/network/include/ble_ota_port.h) | 服务层持有原生分区选择/容量、擦写句柄与 SHA-256 上下文及镜像确认接口。Access 仍负责块协议、会话、输入租约、校验判定、启动分区切换策略与结果时序 |
+
+异步执行与平台抽象是两件事：如 storage 会话、Flash/分区 API 仍为同步机制，须从原定慢组执行，不得因换了接口就挪进 Control 或快组。低层 BSP、驱动、NimBLE、Mesh/OTA 和 NVS 后端可以直接调用其 SDK；通用/业务 API 不以厂商句柄充当公共契约。Host 替身可验证调用边界与确定性状态变化，不能证明 ESP32 的并发、时延或物理安全，也不等于整机可在任意主机运行。
 
 ## 3. 三条真实业务链路
 
@@ -71,7 +86,7 @@ TOF 服务和板级输入提供采样值与时间；Control 在业务节拍内�
 
 ### 4.1 已落地：固定端点、按值交付
 
-见 [公开契约](../components/application/exchange/include/od2_exchange.h) 与 [实际槽位/实现](../components/application/exchange/od2_exchange.c)。原 A 的通用 broker 任务、动态订阅/扇出已退出这些生产链路；没有为 Exchange 再建一个消息分发线程。固定数组保存值与入队 tick，短临界区内进行有界复制，二值信号量只用于唤醒 Control，不作为消息计数。
+见 [公开契约](../components/application/exchange/include/od2_exchange.h) 与 [实际槽位/实现](../components/application/exchange/od2_exchange.c)。原 A 的通用 broker 任务、动态订阅/扇出已退出这些生产链路；没有为 Exchange 再建一个消息分发线程。固定数组保存值与入队 tick，使用 IPC/OSAL 临界区进行有界复制；OSAL 静态二值信号量只用于唤醒 Control，不作为消息计数。
 
 | 端点 | 生产者 → 唯一消费者 | 实际策略 |
 |---|---|---|
@@ -79,13 +94,13 @@ TOF 服务和板级输入提供采样值与时间；Control 在业务节拍内�
 | `OD2_ENDPOINT_DIRECT` | Control 的受理/终态/状态、监督故障 → BLE 接入 owner | 共 8 个按序通知槽。只有 Direct 来源且请求号非零的受理/终态需要进入此端点；其余来源不分配 Direct 回复槽。四类共用容量，满后新通知可能丢；最新快照不等于历史事件可补发 |
 | `OD2_ENDPOINT_MESH` | 本地可广播档位 → Mesh 消费路径 | 4 个档位通知槽；值只表达发起的档位，不是远端执行确认。按 A 的去环和 TID 重发策略发包；从 Mesh 进入 Control 的意图仍走 Control 端点 |
 
-此外，**手控童锁是 latest 样本，不是第四个 FIFO**：手控器写入其最新本地锁值，Control 通过 `od2_exchange_take_hand_lock()` 消费后自己更新业务快照；中间变化可覆盖，不占普通运动命令队列。童锁仍只限制本地手势，不为远程命令增加门禁。
+此外，**手控童锁是 latest 样本，不是第四个 FIFO**：手控器经 IPC 最新值邮箱写入其本地锁值，Control 通过 `od2_exchange_take_hand_lock()` 消费后自己更新业务快照；中间变化可覆盖，不占普通运动命令队列。童锁仍只限制本地手势，不为远程命令增加门禁。
 
 三路均可分别关闭：已排队未取件的数据清空，统计 `discarded`；关闭期间新投递统计 `closed`。容量/配额不足计 `full`，尝试/取件数分别是 `offered/delivered`，`peak` 为该端点项数最高值，`max_wait_ms` 是已取件从入队 tick 到出队 tick 的最大等待，不包括无线/驱动/机械执行时间。投递失败不应被宣称为动作已受理，统计也不是可靠告警送达协议。设备高频反馈、USB 字节、GATT 分片和芯片 SDK 回调**不是**这三条应用 FIFO；不能用路由数代替所有通路或内存用量。
 
 ### 4.2 已落地：两个固定共享执行池，四个独立工作者
 
-本版默认 **6 个应用工作者**，不计入 app_main、FreeRTOS Idle 和由 ESP-IDF/NimBLE 创建的系统任务。无额外 broker、Direct、Hand 或 D2 专属线程。共享池并非通用任务队列，也不是多个不确定 worker 并发执行同一业务；每组一个常驻工作者，固定成员各自保持状态所有权。
+本版默认 **6 个应用工作者**，[main/od2_task_table.c](../main/od2_task_table.c) 是任务配置的单一来源：由六行生成静态栈、TCB、入口和配置。组合根按启动阶段将对应工作者注入所属模块；设备准备成功才启动该行，单项失败独立降级。统计不计入 app_main、FreeRTOS Idle 和由 ESP-IDF/NimBLE 创建的系统任务。无额外 broker、Direct、Hand 或 D2 专属线程。共享池并非通用任务队列，也不是多个不确定 worker 并发执行同一业务；每组一个常驻工作者，固定成员各自保持状态所有权。
 
 |工作者|优先级|执行职责|隔离理由|
 |---|---:|---|---|
@@ -95,6 +110,8 @@ TOF 服务和板级输入提供采样值与时间；Control 在业务节拍内�
 |`usb_console`|5|USB 文本、D2 分包/ACK/周期状态|长 CLI 或 USB 背压隔离，不进入快/慢池|
 |`tof_service`|4|独立传感器 I²C 和采样|可能超时或等待外设，不能挤占快组|
 |`od2_bg`|3|OTA / Mesh / Prefs 三个固定成员|可能等待 Flash/SDK，不挤占业务仲裁和手控扫描|
+
+[osal_worker](../components/middleware/osal/include/osal_worker.h) 管理静态 worker 的创建、唤醒、状态、栈查询与等待退出；状态查询/通知对正在关闭的句柄使用借用保护。回收必须等该行的业务入口主动返回、借出句柄归零，并由后端确认线程已挂起且不再是任何核的当前线程，之后才删除并释放设备，不强删运行中的线程。这个生命周期等待没有硬期限，不能替代 Control 的运动 STOP 契约。USB 的 `status` 按单表查询六行运行状态、优先级、静态栈与历史剩余栈，未启动行也可见。
 
 [od2_work_pool](../components/application/tasks/od2_work_pool.c) 是固定槽调度机制。组合根在开放客户端前独立启动快组与慢组，失败会记录降级；两个池栈各 8,192 字节。快组名义 Hand 10 ms、Direct 5 ms，Direct 可由 RX 通知提前唤醒，避免同一毫秒反复运行。到期 Hand 优先，单轮每成员最多推进一步，Hand 按实际开始时间安排下一拍，不积压或补扫过期输入。慢组按 OTA → Mesh → Prefs 顺序每轮各推进一步，任务通知可提前唤醒，空闲时最多等待名义 10 ms 再轮询。各成员分别记录调用数、最长步耗时（微秒）和最长相邻开始间隔（毫秒，包含成员之间的调度与执行等待），`status` 可查看 `od2_fast.hand/direct`、`od2_bg.ota/mesh/prefs` 的调度统计与两池的 `stack_free_bytes`。解除绑定要在池外调用；先禁止新回调，再等待当前步结束，不在调度锁内运行成员。名义周期不是硬截止：CPU 执行、日志、锁争用及 Flash/SDK 调用可拉长同组间隔；无超时的解绑等待不构成确定的停机时限。
 

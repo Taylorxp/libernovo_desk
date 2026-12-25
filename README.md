@@ -2,7 +2,9 @@
 
 面向 OD2 新板的 ESP32-S3 / ESP-IDF **6.0.3** C 固件。产品来自 `od2_ble`：保留 JCB35N 升降、M0603 小桌板独立通信、双轴档位/随动、GN1650 手控器、GP2AP04VT、双路压力膜、BLE Direct/Mesh/OTA 和 USB 诊断。架构采用单写者、事件驱动的分层控制；**不是另一款桌控 B 的固件或 OTA 兼容包**。
 
-默认六个应用工作者：M0603 link、Control、TOF、USB 诊断独立，快共享池 `od2_fast` 推进手控和 BLE Direct，慢共享池 `od2_bg` 推进 OTA/Mesh/偏好。没有通用 broker 中转线程：固定类型路由和独立 owner 保留命令、受理、终态与通知语义。NimBLE Host 仍是 SDK 自有线程；D2 开启不额外创建线程。
+默认六个应用工作者：M0603 link、Control、TOF、USB 诊断独立，快共享池 `od2_fast` 推进手控和 BLE Direct，慢共享池 `od2_bg` 推进 OTA/Mesh/偏好。没有通用 broker 中转线程：固定类型路由和独立 owner 保留命令、受理、终态与通知语义。NimBLE Host 仍是 SDK 自有线程；D2 开启不额外创建线程。六个应用任务的名字、入口、优先级、静态栈/TCB 和句柄由 [main 单表](main/od2_task_table.c)定义，模块只拥有其实际生命周期及业务步骤。
+
+底层吸收 B 的可移植接口：[Platform](components/middleware/platform/)、[OSAL](components/middleware/osal/)、[IPC](components/middleware/ipc/)、[日志](components/middleware/logging/)、[存储](components/middleware/storage/)和[网络端口](components/services/network/)。它们隔离平台机制，但不改 OD2 产品命令或迁移已有 NVS 值；硬件驱动和 SDK 后端仍需针对目标芯片实现。
 
 ## 阅读顺序
 
@@ -24,7 +26,7 @@ Windows 在仓库根目录运行；使用已经安装的 ESP-IDF 6.0.3 工具链
 .\tools\windows\dev.cmd host
 ```
 
-`check` 针对本仓运行静态、格式与固件构建检查；`host` 运行八套真实 C 路径的主机边界检查，两者均不烧录、不监视串口或驱动实物。GitLab CI 仅手动验证，不发布；本次未触发。环境、单项入口和参数见[开发与交付门禁](docs/development/BUILD.md)及 [dev.ps1](tools/windows/dev.ps1)。`build/od2_new.bin` 是应用分区镜像，`build/factory.bin` 是包含多个区域的合并镜像，两者不可互换，也不能拿 B 的镜像交叉升级。布局见 [partitions.csv](partitions.csv)。
+`check` 针对本仓运行静态、格式与固件构建检查；`host` 运行主机回归（本轮 13 套），包含真实 C 路径和无 SDK 的上层编译门禁，两者均不烧录、不监视串口或驱动实物。GitLab CI 仅手动验证，不发布；本次未触发。环境、单项入口和参数见[开发与交付门禁](docs/development/BUILD.md)及 [dev.ps1](tools/windows/dev.ps1)。`build/od2_new.bin` 是应用分区镜像，`build/factory.bin` 是包含多个区域的合并镜像，两者不可互换，也不能拿 B 的镜像交叉升级。布局见 [partitions.csv](partitions.csv)。
 
 ## 代码入口
 
@@ -32,7 +34,7 @@ Windows 在仓库根目录运行；使用已经安装的 ESP-IDF 6.0.3 工具链
 
 - 追一条按键或远端命令：[接入](components/application/access/) → [固定路由](components/application/exchange/) → [控制仲裁](components/application/core/) → [领域动作](components/application/domain_services/)。
 - 查电机帧或传感器：[器件驱动](components/drivers/)；JCB35N、M0603 的私有协议随各自驱动维护，不在通用中间件。
-- 查 BLE 字节与会话：[schema](proto/desk_ble_v1.proto) → [DeskMessage 编解码](components/middleware/desk_ble_protocol/) → [产品映射](components/application/access/ble/)；[Host](components/services/network/)拥有 SDK 资源。查 USB 工装见 [D2 协议](docs/protocol/od2_binary_protocol_v2.zh.md)。
+- 查 BLE 字节与会话：[schema](proto/desk_ble_v1.proto) → [DeskMessage 编解码](components/middleware/desk_ble_protocol/) → [产品映射](components/application/access/ble/)；[网络服务](components/services/network/)拥有 Host、Mesh 原生模型及 OTA 分区/摘要操作。查 USB 工装见 [D2 协议](docs/protocol/od2_binary_protocol_v2.zh.md)。
 - 查线程：[任务和共享执行组](components/application/tasks/)；查引脚、栈和槽位见[资源登记表](docs/RESOURCES.md)。
 
 当前产品默认一路 TOF，配置见 [features.cmake](features.cmake)；小桌板普通命令上限 225 mm 与机械结构 230 mm 端值不可混用。编译通过不等于运动保护、回滚和射频并发已经本机实测。

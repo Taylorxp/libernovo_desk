@@ -1,6 +1,6 @@
 # Windows 开发与交付门禁
 
-本项目固件使用 **ESP-IDF 6.0.3、ESP32-S3，A 的 sdkconfig.defaults、features.cmake 和 partitions.csv**。不要复制 B 的 sdkconfig、Flash 布局或工厂镜像。Git 管理源码与默认配置；本机生成的 `build/`、`sdkconfig` 不提交。保留旧的 sdkconfig 会覆盖默认值；比较基线时要记录实际生效的 `build/config/sdkconfig.json`，不要仅比较 defaults。
+本项目使用 **ESP-IDF 6.0.3、ESP32-S3**，沿用 A 的 `sdkconfig.defaults` 和 `partitions.csv`；`features.cmake` 负责本产品的构建开关。不要复制 B 的 sdkconfig、Flash 布局或工厂镜像。Git 管理源码与默认配置；本机生成的 `build/`、`sdkconfig` 不提交。保留旧的 sdkconfig 会覆盖默认值；比较基线时要记录实际生效的 `build/config/sdkconfig.json`，不要仅比较 defaults。
 
 ```bat
 tools\windows\dev.cmd -IdfVer 6.0.3 build
@@ -21,6 +21,13 @@ tools\windows\dev.cmd -IdfVer 6.0.3 check
 - 编译和静态通过只能证明构建/静态约束；BLE 互操作、Mesh、OTA 回滚、真实电机/压力膜/测距安全、时间抖动和历史最低堆必须另记验证条件。没有 host/实机实测时不得写成“测试全部通过”。
 
 排版和通用语言规范从 B `f84945a8` 引入；结构量化与条件尾注算法基于其同名工具，组件图、板级边界、源码枚举与启动脚本为此仓适配。不依赖 A/B 的绝对源码路径。
+
+## 平台适配配置与验收边界
+
+- 默认固件为 ESP32-S3 / ESP-IDF 6.0.3，OSAL 生产组件选择 `CONFIG_OSAL_BACKEND_FREERTOS`。Host 合同中使用独立后端类型或受控替身，不允许把 Host 的无阻塞时钟/队列替身当作目标运行时。
+- [features.cmake](../../features.cmake) 中 `CONFIG_APP_LOG_BACKEND` 默认 `ESP_IDF`，可由独立 CMake 构建目录的 cache 指定 `NONE`（例如 `-DCONFIG_APP_LOG_BACKEND=NONE`）；非法值配置即失败。NONE 只关闭本仓统一日志；USB 协议/控制台输出、SDK 自身的日志和保护逻辑不由此开关控制，默认交付仍使用 ESP_IDF 后端。
+- [无 SDK 编译门禁](../../tools/verification/check_portable_modules.py)：用已安装 GCC/Clang，按真实组件公开/私有 include 路径，在没有 SDK 和 SDK 桩的情况下编译每个上层 C 文件与独立公开头，分别检查 Mesh 开关；同时拒绝隐藏在条件编译内的 SDK 头、裸接口和直接 CMake 平台依赖。这是语法/类型可移植性，不是另一款板卡的整机链接。
+- 迁移模块时核对真实依赖与 include，不把 SDK native 类型/句柄放入公共 OD2 契约；NVS 键名、类型、旧记录读入长度、提交次序和原始失败值须使用生产接口与替身差分。无线/OTA Port 仍要核对会话、生存期、原生错误和真实设备回归。主机合同无法替代无线互操作、Flash 断电或实机时延。
 
 ## 可选 GitLab Runner
 

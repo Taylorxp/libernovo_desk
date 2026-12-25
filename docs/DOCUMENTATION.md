@@ -37,6 +37,7 @@
 | A `.gitlab-ci.yml` | 不继承旧 tag 自动发布 | 目标仅可手动运行 Windows Runner 的 ESP-IDF 6.0.3 `check` 与 `host`，无发布或上传。本次只做本地验证，未触发 CI。 |
 | B `docs/development/coding_style.md`、`.clang-format` | 选作新仓编码和格式规范 | 完整风格规则见[编码风格](development/coding_style.md)，实际自动排版以根 `.clang-format` 为准。迁移工具应发现本仓的自有 C/H、排除冻结第三方和生成物，不靠复制 B 的目录白名单通过 |
 | B `docs/requirement/基于代码实现的功能需求文档.zh.md`、`docs/architecture/board_pins.zh.md` | 仅借用清单组织方法 | 本仓用 A 的触发方式、引脚、门禁、反馈与范围重新编目；B 自有板配置、历史 HA 波形及旧硬件不作依据 |
+| B Platform/OSAL/IPC、日志、Storage、BLE OTA 适配 | 复用实际基础接口；OD2 扩展有界队列、通知、能力堆与原始存储类型 | [平台适配契约](ARCHITECTURE.md)描述当前边界；保留 A 的数据布局、模型/消息、保护与执行拓扑，不把 B 底层实现等同于 B 产品行为 |
 | B `docs/protocol/ota.zh.md`、部分 `docs/integration/`、`docs/analysis/`、`docs/design/` 与 `docs/superpowers/` | 不导入旧设计树 | 旧 MQTT/Zenoh/HA、旧多电机/键盘/点云、历史迁移与拟议方案不是本固件现行能力。BLE OTA 需按 A 的实际 GATT 消息及 SDK 状态验证，不从旧 NovOS 流程推断 |
 
 ## 外部资料：去重，不偷换料号

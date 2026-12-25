@@ -10,6 +10,8 @@
 - **耗时业务在后台执行。** 固定慢组承载 OTA、Mesh 和偏好写入；同一执行机制还提供独立快组，承载手控和 BLE Direct。档位保存与压力灵敏度先提交不可变数据，写成功后由 Control 发布变更；其他已受理设置的“运行时生效”和“写入成功”分开记录，不能仅凭 ACK 当作断电保存。OTA 作业借用输入至完成，断连后的旧回复不送新会话，已经进行的 Flash 调用不假装可以回滚。
 - **维护入口有归属。** 板级 UART/I²C/ADC 在 BSP，M0603/JCB35N 协议在[各自驱动](../components/drivers/)；GATT/Host 在 [services/network](../components/services/network/)，Direct/Mesh/OTA 产品接入在 [application/access/ble](../components/application/access/ble/)；控制和电机的终端命令由 [application/access/diagnostics](../components/application/access/diagnostics/) 提供、main 注册。
 
+- **跨平台基础机制可替换。** 身份、时钟、任务与同步、日志、原生存储和无线/升级端口具有显式边界；本轮不新增命令，也不改产品 UUID 生成策略、Mesh 七字节载荷、OTA 块顺序或偏好/NVS 键/类型/记录版本。日志可关闭不等于保护或协议执行可关闭。所有机型仍按 OD2 的板级、机械和安全边界工作。
+
 ## 1. 用户可见命令：一项一个入口契约
 
 表中标识省略 `OD2_CMD_`。Desk＝升降桌，Keyboard＝电动小桌板。各入口只开放自己的子集，存在内部命令不表示手机或 USB 均能调用。传输接收、排队、控制受理、动作完成是四种不同承诺。
