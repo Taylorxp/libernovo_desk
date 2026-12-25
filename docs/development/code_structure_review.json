@@ -112,9 +112,9 @@
       }
     },
     "components/drivers/gn1650/od2_gn1650.c": {
-      "sha256": "15ab7fdfd1b1204bb3cd678d300408d138dd446ea9b1eadb2450139cf047311f",
+      "sha256": "f4bea9cbcde4f4d882129617d907b58bf5a313b771439ed82b552945545772a6",
       "findings": {
-        "state": "显示缓冲、按键采样和 ACK/错误计数由 GN1650 接口拥有；GPIO 时序不可与其他调用任意交错。 公共错误类型已独立，收发位序、引脚、电气时序和静态状态未变。"
+        "state": "显示缓冲、按键采样和 ACK/错误计数由 GN1650 接口拥有；GPIO 时序不可与其他调用任意交错。 公共错误类型已独立，收发位序、引脚、电气时序和静态状态未变。 日志调用改为 APP_LOG，所有计数、状态写入、GPIO 操作均在日志实参外执行。"
       }
     },
     "components/drivers/m0603/drv_m0603b223_motor.c": {
@@ -186,11 +186,11 @@
       }
     },
     "components/services/network/od2_ble_host.c": {
-      "sha256": "335a43c9bc67307572a5a156726a0a0a5f8fbf40244b831afacff4f508af4f72",
+      "sha256": "026b03b3c6ac5e4ad27e9a92ed1d833f2835fbb3203c474be72c440ec0d0ce8f",
       "findings": {
         "function:gap_event": "NimBLE 平台回调按事件类型更新链路/订阅、MTU/重连和退网门控；平台执行上下文不是业务单写者。",
         "function:od2_ble_host_start": "SDK 生命周期统一串行，静态事件初始化后才开放 Direct；回滚等 SDK 停机确认才释放，失败保留并禁止复用。",
-        "state": "NimBLE 持有 BLE 句柄、维护阶段和一帧固定信箱。原子槽在 Host 真正完成后再归还，关闭等 Host 退出，不在快组等待 NPL 内锁。",
+        "state": "NimBLE 持有 BLE 句柄、维护阶段和一帧固定信箱。原子槽在 Host 真正完成后再归还，关闭等 Host 退出，不在快组等待 NPL 内锁。 MTU 重新同步显式独立于日志级别，仍在原回调上下文；缓存与重试锁未改变。",
         "file": "保留 A NimBLE Direct 与 Mesh 共 Host 的接入回调及生命周期；按协议拆分后仍须验证连接顺序与解绑。"
       }
     },
