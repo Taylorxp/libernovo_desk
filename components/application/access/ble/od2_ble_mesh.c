@@ -41,6 +41,12 @@ uint32_t od2_ble_mesh_take_reset_success(void)
     return 0U;
 }
 
+/** @brief Direct 保留统一 Host 回调，关闭 Mesh 时不操作任何配网资源。 */
+void od2_ble_mesh_set_direct_connection(bool connected)
+{
+    (void)connected;
+}
+
 void od2_ble_mesh_tick(uint32_t now_ms)
 {
     (void)now_ms;
