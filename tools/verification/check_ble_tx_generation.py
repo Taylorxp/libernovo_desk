@@ -349,7 +349,7 @@ with tempfile.TemporaryDirectory(prefix="od2-async-tx-") as tmp:
     if not cc: raise SystemExit("Install a C11 host compiler")
     exe=d/"test.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-const-variable",
-                    "-Wno-misleading-indentation","-Wno-unused-variable","-I",str(d),"-I",str(tx.parent),"-I",str(frame.parent),
+                    "-Wno-misleading-indentation","-Wno-unused-variable","-I",str(d),"-I",str(tx.parent),"-I",str(locate("desk_ble_frame.h").parent),
                     "-I",str(locate("od2_ble_host.h").parent),str(tx),str(frame),str(msg),str(d/"probe.c"),
                     "-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)

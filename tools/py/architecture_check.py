@@ -15,36 +15,75 @@ FORBIDDEN = {
     "exchange": {"core", "domain", "device", "driver", "access", "network", "runtime", "preferences"},
     "preferences": {"core", "domain", "device", "driver", "access", "network", "runtime"},
 }
-CODECS = {"m0603b223_proto.h": "components/driver/od2_m0603/",
-          "jcb35n_proto.h": "components/driver/od2_jcb35n/"}
+GROUPS = {"application", "bsp", "common", "drivers", "hardware", "middleware", "services", "third_party"}
+APPLICATION = {"access", "core", "domain_services", "exchange", "preferences", "tasks"}
+PRIVATE = {"m0603b223_proto.h": "m0603", "app_contracts.h": "m0603",
+           "jcb35n_proto.h": "jcb35n", "gp2ap04vt_logic.h": "gp2ap04vt",
+           "gp2ap04vt_api.h": "gp2ap04vt", "gp2ap04vt_firmware.h": "gp2ap04vt",
+           "ble_mesh_protocol.h": "access"}
+FORBIDDEN["common"] = set(FORBIDDEN) | {"third_party"}
+ROLES = {"bsp": "bsp", "common": "common", "drivers": "driver", "hardware": "device",
+         "middleware": "middleware", "services": "network", "third_party": "third_party",
+         "tasks": "runtime", "domain_services": "domain"}
 
 
 def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
-    """Check literal local REQUIRES/PRIV_REQUIRES and codec includes; SDK transitive edges are not inferred."""
-    files = sorted(p for p in (root / "components").glob("*/*/CMakeLists.txt"))
-    files += [root / "main/CMakeLists.txt"]
-    owners = {p.parent.name: p for p in files}
+    """Check the active registry, direction of declared dependencies and actual public/private includes."""
+    registry = root / "cmake/od2_component_paths.cmake"
+    root_cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+    if not registry.is_file() or "cmake/od2_component_paths.cmake" not in root_cmake:
+        return ["Missing active component registry"]
+    listed = re.findall(r"^\s*(components/[a-z0-9_/]+)\s*$", registry.read_text(encoding="utf-8"), re.M)
+    directories = {p.parent.relative_to(root).as_posix() for p in (root / "components").rglob("CMakeLists.txt")}
     errors = []
-    if len(owners) != len(files):
+    if len(listed) != len(set(listed)) or set(listed) != directories:
+        errors.append("Component registry differs from on-disk CMake roots: " + str(sorted(set(listed) ^ directories)))
+    if {d.split("/")[1] for d in directories} != GROUPS:
+        errors.append("Unexpected or missing top-level source group")
+    if {d.split("/")[-1] for d in directories if d.startswith("components/application/")} != APPLICATION:
+        errors.append("Unexpected or missing application owner")
+    roots = sorted((root / d for d in directories), key=lambda d: -len(d.parts)) + [root / "main"]
+    owners = {d.name: d / "CMakeLists.txt" for d in roots}
+    if len(owners) != len(roots):
         errors.append("Component basenames must be unique")
-    layers = {name: (p.parent.parent.name if name != "main" else "main") for name, p in owners.items()}
-    header_layer = {}
-    for p in paths:
-        if p.suffix == ".h":
-            rel = p.relative_to(root).parts
-            header_layer.setdefault(p.name, set()).add(rel[1] if rel[0] == "components" else "main")
+    layers = {}
+    for d in roots:
+        parts = d.relative_to(root).parts
+        group = parts[1] if len(parts) > 1 else "main"
+        key = d.name if group == "application" else group
+        layers[d.name] = ROLES.get(key, key)
+    def owner(path):
+        return next((d for d in roots if path.is_relative_to(d)), None)
+    all_headers = {}
+    for d in roots:
+        for h in d.rglob("*.h"):
+            if h.name in all_headers and all_headers[h.name] != h:
+                errors.append(f"Ambiguous project header: {h.name}")
+            all_headers[h.name] = h
+    required = set()
     for path in paths:
-        rel = path.relative_to(root).as_posix()
-        layer = rel.split("/")[1] if rel.startswith("components/") else "main"
-        for m in re.finditer(r'^\s*#\s*include\s*["<]([^">]+)[">]', path.read_text(encoding="utf-8"), re.M):
-            inc = m.group(1).rsplit("/", 1)[-1]
-            if inc in CODECS and not rel.startswith(CODECS[inc]):
-                errors.append(f"{rel}: device-private protocol {inc} belongs to {CODECS[inc]}")
-            found = header_layer.get(inc, set())
-            pool_port = layer == "preferences" and found == {"runtime"} and inc == "od2_work_pool.h"
-            if found and not pool_port and found.issubset(FORBIDDEN.get(layer, set())):
-                errors.append(f"{rel}: reverse-layer include of {inc} ({','.join(sorted(found))})")
+        src = owner(path)
+        if not src:
+            errors.append(f"Source outside registered component: {path.relative_to(root)}")
+            continue
+        for inc in re.findall(r'^\s*#\s*include\s*["<]([^">]+)[">]', path.read_text(encoding="utf-8"), re.M):
+            name = inc.rsplit("/", 1)[-1]
+            if name not in all_headers:
+                continue
+            dest = all_headers[name]
+            target = owner(dest)
+            if name in PRIVATE and (target.name != PRIVATE[name] or dest.is_relative_to(target / "include")):
+                errors.append(f"Misplaced device/product-private header {name}: {dest.relative_to(root)}")
+            if target == src:
+                continue
+            required.add((src.name, target.name, path.is_relative_to(src / "include")))
+            if not dest.is_relative_to(target / "include") and target.name != "cjson":
+                errors.append(f"{path.relative_to(root)}: private header {name} from {target.name}")
+            pool_port = src.name == "preferences" and target.name == "tasks" and name == "od2_work_pool.h"
+            if not pool_port and layers[target.name] in FORBIDDEN.get(layers[src.name], set()):
+                errors.append(f"{path.relative_to(root)}: reverse-layer include of {name}")
     edges = {name: set() for name in owners}
+    published = {name: set() for name in owners}
     for name, path in owners.items():
         body = re.sub(r"#[^\n]*", "", path.read_text(encoding="utf-8"))
         match = re.search(r"\bidf_component_register\s*\(([^)]*)\)", body, re.S)
@@ -59,9 +98,16 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
                 if dep not in owners:
                     continue
                 edges[name].add(dep)
-                pool_port = layers[name] == "preferences" and dep == "od2_work_pool"
+                if key == "REQUIRES":
+                    published[name].add(dep)
+                pool_port = layers[name] == "preferences" and dep == "tasks"
                 if not pool_port and layers[dep] in FORBIDDEN.get(layers[name], set()):
                     errors.append(f"{name} -> {dep}: forbidden layer dependency")
+    for source, dest, public in sorted(required):
+        allowed = published if public else edges
+        if dest not in allowed[source]:
+            kind = "public header" if public else "source"
+            errors.append(f"{source} -> {dest}: missing direct {kind} dependency")
     pending = {k: set(v) for k, v in edges.items()}
     while pending:
         ready = {n for n, v in pending.items() if not v}

@@ -105,9 +105,9 @@ int main(void) {
     src = tmp / "test.c"
     src.write_text(test, encoding="utf-8")
     exe = tmp / "routes.exe"
-    ex = ROOT / "components/exchange"
+    ex = ROOT / "components"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-misleading-indentation",
-                    "-I", str(tmp), "-I", str(ex / "od2_contracts/include"), "-I", str(ex / "od2_exchange/include"),
-                    str(ex / "od2_exchange/od2_exchange.c"), str(src), "-o", str(exe)], check=True)
+                    "-I", str(tmp), "-I", str(ex / "common/contracts/include"), "-I", str(ex / "application/exchange/include"),
+                    str(ex / "application/exchange/od2_exchange.c"), str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 print("OD2 production exchange host contract PASS: capacity, FIFO, isolation, ownership, stats and replay.")

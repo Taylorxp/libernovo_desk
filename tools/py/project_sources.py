@@ -7,7 +7,7 @@ VENDOR_SOURCES = {
     "components/third_party/cjson/cJSON.c": "298581a04a36c0165da4b0aade235c23088cb2faa58651d720ea2f3706ed0b0d",
     "components/third_party/cjson/cJSON.h": "25b0145150d500498e4d209cec69c18c42cf818bffcc54690be3b895a2a16dee",
 }
-SENSOR_VENDOR_DIR = "components/driver/od2_tof/gp2ap04vt_api/"
+SENSOR_VENDOR_DIR = "components/drivers/gp2ap04vt/gp2ap04vt_api/"
 VENDOR_SOURCES.update({SENSOR_VENDOR_DIR + name: digest for name, digest in {
     "gp2ap04vt_api.c": "f337b7b287f28243c21713b3a54e1dd547a64a0afadd4a8cfa1911a183c05640",
     "gp2ap04vt_api.h": "f344590c2aa7eba1eeae25a1b1183ee9fe59f039236d25d85ada22a6e484d486",

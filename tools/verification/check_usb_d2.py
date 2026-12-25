@@ -203,16 +203,15 @@ with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
         file.write_text(content, encoding="utf-8")
     (tmp / "test.c").write_text(HARNESS, encoding="utf-8")
     sources = ROOT / "components"
-    includes = [tmp, sources / "access/od2_console/src", sources / "access/od2_console/include",
-                sources / "access/od2_serial_protocol/include", sources / "bsp/od2_serial_port/include",
-                sources / "domain/od2_pressure_guard/include", sources / "domain/od2_keyboard/include",
-                sources / "domain/od2_desk_service/include", sources / "device/od2_tof_service/include",
-                sources / "exchange/od2_contracts/include", sources / "exchange/od2_exchange/include"]
+    includes = [tmp, sources / "application/access/diagnostics", sources / "application/access/include",
+                sources / "bsp/include", sources / "application/domain_services/include",
+                sources / "hardware/device/include", sources / "common/contracts/include",
+                sources / "application/exchange/include"]
     exe = tmp / "test.exe"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-pthread",
                     *[f"-I{d}" for d in includes], str(tmp / "test.c"),
-                    str(sources / "access/od2_serial_protocol/src/od2_serial_protocol.c"),
-                    str(sources / "exchange/od2_contracts/src/od2_contracts.c"), "-o", str(exe)], check=True)
+                    str(sources / "application/access/diagnostics/od2_serial_protocol.c"),
+                    str(sources / "common/contracts/od2_contracts.c"), "-o", str(exe)], check=True)
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
     if result.returncode:
         raise SystemExit(result.stderr or f"USB/D2 host fixture exited {result.returncode}")
