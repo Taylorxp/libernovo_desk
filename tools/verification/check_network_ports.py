@@ -231,3 +231,23 @@ with tempfile.TemporaryDirectory(prefix="od2-network-ports-") as tmp:
     exe=t/"probe.exe"
     subprocess.run(args+list(map(str,map(one,names)))+[str(t/"probe.c"),"-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=10)
+
+    # The common Direct Host always links mesh_link, including a product without Mesh.
+    (t/"disabled.c").write_text("""#include <assert.h>
+#include "od2_ble_internal.h"
+int main(void) {
+    assert(od2_ble_mesh_start()==OD2_ERR_NOT_SUPPORTED);
+    od2_ble_mesh_set_direct_connection(true);
+    od2_ble_mesh_set_direct_connection(false);
+    od2_ble_mesh_tick(25);
+    assert(od2_ble_mesh_request_reset()==OD2_ERR_NOT_SUPPORTED);
+    assert(!od2_ble_mesh_take_reset_success());
+    od2_ble_mesh_stop();
+    return 0;
+}
+""",encoding="utf-8")
+    off=t/"mesh-off.exe"
+    off_args=["-DCONFIG_APP_ENABLE_BLE_MESH=0" if x=="-DCONFIG_APP_ENABLE_BLE_MESH=1" else x for x in args]
+    subprocess.run(off_args+[str(one("od2_ble_mesh.c")),str(t/"disabled.c"),"-o",str(off)],check=True,timeout=45)
+    subprocess.run([str(off)],check=True,timeout=10)
+    print("PASS: Mesh-disabled build links all common Direct hooks (no Mesh resources).")
