@@ -1,0 +1,140 @@
+/**
+ * @file osal_worker.c
+ * @brief 通用静态任务生命周期管理，不依赖产品角色或具体 SDK。
+ */
+#include "osal_worker.h"
+
+#include <assert.h>
+
+static osal_critical_t lock_ = OSAL_CRITICAL_INITIALIZER;
+
+/** @brief 借用已发布句柄。 @param worker 静态描述。 @return 已计数的句柄，关闭中或无效时为空；锁内不调用后端。 */
+static osal_task_handle_t borrow(const osal_worker_t *worker)
+{
+    if (!worker || !worker->state)
+        return NULL;
+    osal_critical_enter(&lock_);
+    osal_worker_state_t *state  = worker->state;
+    osal_task_handle_t   handle = state->changing ? NULL : state->handle;
+    if (handle)
+        ++state->readers;
+    osal_critical_exit(&lock_);
+    return handle;
+}
+
+/** @brief 归还一次成功借用。 @param worker 先前借用的任务槽。 */
+static void release(const osal_worker_t *worker)
+{
+    osal_critical_enter(&lock_);
+    --worker->state->readers;
+    osal_critical_exit(&lock_);
+}
+
+/** @copydoc osal_worker_start */
+bool osal_worker_start(const osal_worker_t *worker, osal_task_entry_t expected)
+{
+    if (!worker || !worker->name || !expected || worker->entry != expected || !worker->state || !worker->stack ||
+        !worker->stack_bytes || worker->stack_bytes % sizeof(osal_stack_word_t))
+        return false;
+    osal_worker_state_t *state = worker->state;
+    osal_critical_enter(&lock_);
+    if (state->changing || state->handle) {
+        const bool running = !state->changing && state->handle;
+        osal_critical_exit(&lock_);
+        return running;
+    }
+    state->changing = true;
+    osal_critical_exit(&lock_);
+    const osal_task_config_t config = { .entry            = worker->entry,
+                                        .name             = worker->name,
+                                        .priority         = worker->priority,
+                                        .stack_size_bytes = worker->stack_bytes,
+                                        .stack_buffer     = worker->stack,
+                                        .task_storage     = &state->storage };
+    const osal_task_handle_t handle = osal_task_create_static(&config);
+    osal_critical_enter(&lock_);
+    state->handle   = handle;
+    state->changing = false;
+    osal_critical_exit(&lock_);
+    return handle != NULL;
+}
+
+/** @copydoc osal_worker_running */
+bool osal_worker_running(const osal_worker_t *worker)
+{
+    if (!borrow(worker))
+        return false;
+    release(worker);
+    return true;
+}
+
+/** @copydoc osal_worker_is_current */
+bool osal_worker_is_current(const osal_worker_t *worker)
+{
+    const osal_task_handle_t h = borrow(worker);
+    if (!h)
+        return false;
+    const bool result = h == osal_task_current();
+    release(worker);
+    return result;
+}
+
+/** @copydoc osal_worker_kick */
+void osal_worker_kick(const osal_worker_t *worker)
+{
+    const osal_task_handle_t h = borrow(worker);
+    if (h) {
+        osal_task_notify_give(h);
+        release(worker);
+    }
+}
+
+/** @copydoc osal_worker_measure */
+bool osal_worker_measure(const osal_worker_t *worker, uint32_t *free_bytes)
+{
+    if (!free_bytes)
+        return false;
+    const osal_task_handle_t h = borrow(worker);
+    *free_bytes                = h ? osal_task_stack_high_water_mark(h) : 0U;
+    if (h)
+        release(worker);
+    return h != NULL;
+}
+
+/** @copydoc osal_worker_stack_free */
+uint32_t osal_worker_stack_free(const osal_worker_t *worker)
+{
+    uint32_t bytes;
+    (void)osal_worker_measure(worker, &bytes);
+    return bytes;
+}
+
+/** @copydoc osal_worker_join */
+void osal_worker_join(const osal_worker_t *worker)
+{
+    if (!worker || !worker->state)
+        return;
+    osal_worker_state_t *state = worker->state;
+    osal_critical_enter(&lock_);
+    const osal_task_handle_t h = state->handle;
+    if (!h || state->changing) {
+        osal_critical_exit(&lock_);
+        return;
+    }
+    state->changing = true;
+    osal_critical_exit(&lock_);
+    assert(h != osal_task_current());
+    for (;;) {
+        osal_critical_enter(&lock_);
+        const bool unused = state->readers == 0U;
+        osal_critical_exit(&lock_);
+        if (unused && osal_task_is_suspended(h))
+            break;
+        osal_delay_ticks(1U);
+    }
+    osal_task_delete(h);
+    osal_critical_enter(&lock_);
+    state->handle   = NULL;
+    state->changing = false;
+    osal_critical_exit(&lock_);
+}

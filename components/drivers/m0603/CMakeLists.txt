@@ -7,4 +7,4 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
     REQUIRES contracts esp_common
-    PRIV_REQUIRES bsp esp_timer freertos logging storage)
+    PRIV_REQUIRES bsp esp_timer freertos logging osal storage)

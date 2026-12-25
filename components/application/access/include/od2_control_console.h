@@ -5,9 +5,12 @@
 #ifndef OD2_CONTROL_CONSOLE_H
 #define OD2_CONTROL_CONSOLE_H
 
-#include "esp_err.h"
+#include "od2_status.h"
+#include <stddef.h>
+
+struct osal_worker;
 
 /** 注册桌面、键盘、档位、跟随和状态命令。 */
-esp_err_t od2_control_register_console_commands(void);
+od2_status_t od2_control_register_console_commands(const struct osal_worker *rows, size_t count);
 
 #endif /* !OD2_CONTROL_CONSOLE_H */

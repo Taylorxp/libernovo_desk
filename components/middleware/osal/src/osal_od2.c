@@ -23,13 +23,22 @@ uint32_t osal_task_notify_take(bool clear, osal_ticks_t timeout)
 {
     return ulTaskNotifyTake(clear ? pdTRUE : pdFALSE, timeout);
 }
+/** @brief 将可移植堆作用域映射到 IDF 能力；保留各旧诊断调用的原口径。 */
+static uint32_t heap_caps_for(osal_heap_scope_t scope)
+{
+    if (scope == OSAL_HEAP_INTERNAL)
+        return MALLOC_CAP_INTERNAL;
+    if (scope == OSAL_HEAP_DEFAULT)
+        return MALLOC_CAP_DEFAULT;
+    return MALLOC_CAP_8BIT;
+}
 size_t osal_heap_free_bytes(osal_heap_scope_t scope)
 {
-    return heap_caps_get_free_size(scope == OSAL_HEAP_INTERNAL ? MALLOC_CAP_INTERNAL : MALLOC_CAP_8BIT);
+    return heap_caps_get_free_size(heap_caps_for(scope));
 }
 size_t osal_heap_minimum_bytes(osal_heap_scope_t scope)
 {
-    return heap_caps_get_minimum_free_size(scope == OSAL_HEAP_INTERNAL ? MALLOC_CAP_INTERNAL : MALLOC_CAP_8BIT);
+    return heap_caps_get_minimum_free_size(heap_caps_for(scope));
 }
 osal_queue_handle_t
 osal_queue_create_static(size_t length, size_t item_size, uint8_t *buffer, osal_queue_storage_t *storage)

@@ -98,6 +98,7 @@ HARNESS=r'''
 #include "od2_follow_service.h"
 #include "od2_gn1650.h"
 #include "od2_work_pool.h"
+#include "od2_task_table.h"
 
 typedef struct {TaskFunction_t fn; void *arg; unsigned prio;} recorded_task_t;
 static recorded_task_t tasks[2]; static _Thread_local recorded_task_t *here;
@@ -214,10 +215,27 @@ static void direct(uint32_t now_ms){
 static void ota(uint32_t n){(void)n;assert(here&&here->prio==3);++ota_steps;}
 static void mesh(uint32_t n){(void)n;assert(here&&here->prio==3);++mesh_steps;}
 static void prefs(uint32_t n){(void)n;assert(here&&here->prio==3);++pref_steps;}
+void od2_m0603_link_run(void *c){(void)c;assert(0);}
+void od2_control_run(void *c){(void)c;assert(0);}
+void od2_tof_service_run(void *c){(void)c;assert(0);}
+void od2_console_run(void *c){(void)c;assert(0);}
+osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
+    assert(cfg->stack_buffer && cfg->task_storage);
+    return xTaskCreateStatic(cfg->entry,cfg->name,cfg->stack_size_bytes,cfg->parameter,cfg->priority,
+                             cfg->stack_buffer,(StaticTask_t *)cfg->task_storage);
+}
+osal_task_handle_t osal_task_current(void){return here;}
+void osal_task_notify_give(osal_task_handle_t h){(void)xTaskNotifyGive(h);}
+uint32_t osal_task_notify_take(bool clear,osal_ticks_t t){return ulTaskNotifyTake(clear,t);}
+uint32_t osal_task_stack_high_water_mark(osal_task_handle_t h){return uxTaskGetStackHighWaterMark(h);}
+bool osal_task_is_suspended(osal_task_handle_t h){(void)h;assert(0);return false;}
+void osal_task_delete(osal_task_handle_t h){(void)h;assert(0);}
+void osal_delay_ticks(osal_ticks_t t){vTaskDelay(t);}
+int64_t osal_now_us(void){return esp_timer_get_time();}
 int main(void){
     start_ms=UINT32_MAX-65; /* cross 32-bit millisecond rollover between press and release */
-    assert(od2_work_pool_start() && od2_work_pool_start());
-    assert(od2_work_pool_fast_start() && od2_work_pool_fast_start() && created==2);
+    assert(od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND]) && od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND]));
+    assert(od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST]) && od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST]) && created==2);
     assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);
     assert(od2_work_pool_bind(OD2_WORK_OTA,ota));
     assert(od2_work_pool_bind(OD2_WORK_MESH,mesh));
@@ -285,8 +303,11 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
     args=[cc,"-std=c11","-pthread","-Wall","-Wextra","-Werror","-Wno-unused-const-variable","-Wno-misleading-indentation",
           "-Wno-unused-function","-Wno-unused-variable","-I",str(d)]
     for inc in sorted({locate(n).parent for n in headers}):args+=["-I",str(inc)]
+    args += ["-I",str(COMP.parent/"main")]
+    for h in ("od2_console.h","od2_m0603_link.h","od2_tof_service.h","osal_worker.h","od2_status.h"):
+        args += ["-I",str(locate(h).parent)]
     exe=d/"fast-hand.exe"
-    subprocess.run(args+[str(locate(n)) for n in names]+[str(d/"harness.c"),"-o",str(exe)],check=True,timeout=45)
+    subprocess.run(args+[str(COMP.parent/"main/od2_task_table.c"),str(locate("osal_worker.c"))]+[str(locate(n)) for n in names]+[str(d/"harness.c"),"-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real dual-pool workers + hand scan + exchange + paced BLE cursor: isolated lanes, wrap, "
       "wake storm, debounced release with full normal queue, no catch-up burst and in-flight drain/rebind.")

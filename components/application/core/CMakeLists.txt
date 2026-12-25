@@ -3,4 +3,4 @@ idf_component_register(
         "od2_control.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts esp_common
-    PRIV_REQUIRES device domain_services esp_system esp_timer exchange freertos heap logging preferences)
+    PRIV_REQUIRES osal device domain_services exchange logging preferences)

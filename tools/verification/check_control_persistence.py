@@ -40,7 +40,7 @@ HOST = r"""
 #include "od2_app_stored.h"
 #include "od2_exchange.h"
 #include "od2_status.h"
-#define pdMS_TO_TICKS(t) (t)
+#include "osal_api.h"
 #include "types.inc"
 #define APP_LOGI(...) ((void)0)
 #define APP_LOGW(...) ((void)0)
@@ -79,8 +79,6 @@ static void od2_pressure_guard_note_motion(const od2_command_t*c,const od2_desk_
 static float od2_keyboard_command_max_mm(void){return 225.0f;}
 static esp_err_t od2_pressure_guard_prepare_level(uint8_t level,uint16_t*v){if(level!=2)return ESP_ERR_INVALID_ARG;*v=419;return ESP_OK;}
 static void od2_pressure_guard_apply_saved_level(uint16_t v){applied_pressure=v;}
-static int64_t esp_timer_get_time(void){return 10000;}
-static void vTaskDelay(unsigned t){(void)t;}
 static esp_err_t dispatch_command(const od2_command_t*c){
     assert((unsigned)c->type<128);++kinds_dispatched[c->type];++dc;return ESP_OK;}
 bool od2_persist_jobs_submit(const od2_persist_request_t*r){if(queued)return false;queued=true;job=*r;return true;}
@@ -92,6 +90,7 @@ static od2_command_t make(od2_command_type_t t,unsigned id,int v){
     snprintf(c.request_text,sizeof(c.request_text),"s%u",id);return c;
 }
 int main(void){
+    osal_delay_ticks(osal_ticks_from_ms(10));
     assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);persistence_.online=true;
     const od2_command_type_t scalars[]={OD2_CMD_KEYBOARD_SPEED,OD2_CMD_FOLLOW_SAFE_DISTANCE,
       OD2_CMD_FOLLOW_HEIGHT_DELTA,OD2_CMD_DESK_SPEED_LIMIT,OD2_CMD_DESK_RUN_SPEED};

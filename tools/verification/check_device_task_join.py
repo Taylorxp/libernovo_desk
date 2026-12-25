@@ -1,0 +1,112 @@
+"""Exercise production M0603 and TOF owner start/stop with paused fake device I/O; no motors or bus."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+C = ROOT / "components"
+HARNESS = r"""
+#include <assert.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include "od2_task_table.h"
+#include "od2_m0603_link.h"
+#include "drv_m0603b223_motor.h"
+#include "od2_tof_service.h"
+#include "drv_gp2ap04vt.h"
+#define STUB_TASK(f) void f(void *x){(void)x;assert(0);}
+STUB_TASK(od2_work_pool_fast_run) STUB_TASK(od2_work_pool_slow_run) STUB_TASK(od2_control_run) STUB_TASK(od2_console_run)
+static pthread_t target;
+static _Thread_local bool on_worker;
+static atomic_bool in_io, blocked, suspended, observed_active;
+static unsigned init_calls, deinit_calls, create_calls, deletes, notifies;
+static bool fail_create, fail_init;
+static osal_task_entry_t run;
+static void *entry(void *ctx){on_worker=true;run(ctx);return NULL;}
+osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
+    assert(cfg && cfg->task_storage && cfg->stack_buffer);
+    ++create_calls;if(fail_create)return NULL;
+    atomic_store(&suspended,false);run=cfg->entry;assert(!pthread_create(&target,NULL,entry,cfg->parameter));
+    return &target;
+}
+osal_task_handle_t osal_task_current(void){return on_worker?&target:NULL;}
+void osal_task_notify_give(osal_task_handle_t h){assert(h==&target);++notifies;}
+uint32_t osal_task_notify_take(bool clear,osal_ticks_t timeout){assert(on_worker && clear && timeout==10);return 1;}
+void osal_task_suspend(osal_task_handle_t h){assert(on_worker && !h);atomic_store(&suspended,true);}
+bool osal_task_is_suspended(osal_task_handle_t h){
+    assert(!on_worker && h==&target);bool v=atomic_load(&suspended);if(!v)atomic_store(&observed_active,true);return v;
+}
+void osal_task_delete(osal_task_handle_t h){assert(h==&target && atomic_load(&suspended) && !atomic_load(&in_io));
+    assert(!pthread_join(target,NULL));++deletes;}
+uint32_t osal_task_stack_high_water_mark(osal_task_handle_t h){(void)h;return 311;}
+void osal_delay_ticks(osal_ticks_t t){assert((on_worker && t==20)||(!on_worker && t==1));sched_yield();}
+void osal_critical_enter(osal_critical_t *p){(void)p;extern pthread_mutex_t guard;assert(!pthread_mutex_lock(&guard));}
+void osal_critical_exit(osal_critical_t *p){(void)p;extern pthread_mutex_t guard;assert(!pthread_mutex_unlock(&guard));}
+pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
+int64_t osal_now_us(void){return 29000;}
+osal_ticks_t osal_ticks_from_ms(uint32_t t){return t;}
+const char *od2_status_name(od2_status_t s){(void)s;return "test";}
+static void hold_io(void){
+    atomic_store(&in_io,true);while(atomic_load(&blocked))sched_yield();atomic_store(&in_io,false);
+}
+bool drv_gp2ap04vt_init(void){++init_calls;return !fail_init;}
+bool drv_m0603b223_motor_init(void){++init_calls;return !fail_init;}
+static void deinit(void){assert(!atomic_load(&in_io));++deinit_calls;}
+void drv_gp2ap04vt_deinit(void){deinit();}
+void drv_m0603b223_motor_deinit(void){deinit();}
+bool drv_gp2ap04vt_read_slot(size_t slot,drv_gp2ap04vt_samp_t *s){assert(!slot&&s);hold_io();return false;}
+size_t drv_gp2ap04vt_sensor_cnt(void){return 1;}
+void drv_m0603b223_motor_poll(void){hold_io();}
+bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *v){(void)v;return false;}
+bool drv_m0603b223_motor_get_config(od2_m0603_config_t *v){(void)v;return false;}
+#define UNUSED_BOOL(f,args) bool drv_m0603b223_motor_##f args {return false;}
+UNUSED_BOOL(set_target,(int32_t x)) UNUSED_BOOL(set_motion,(const drv_m0603b223_motion_request_t *r))
+UNUSED_BOOL(start_homing,(void)) UNUSED_BOOL(set_speed_limit_rpm,(uint16_t v)) UNUSED_BOOL(stop,(void))
+UNUSED_BOOL(speed_loop_stall_stop,(drv_m0603b223_speed_loop_stop_reason_t r))
+UNUSED_BOOL(clear_fault,(void)) UNUSED_BOOL(query_status,(void)) UNUSED_BOOL(set_uart_log_enabled,(bool b))
+UNUSED_BOOL(get_uart_log_enabled,(void)) UNUSED_BOOL(set_speed_pi,(uint8_t s,bool i,uint32_t v))
+UNUSED_BOOL(reset_speed_pi,(void)) UNUSED_BOOL(set_config_param,(od2_m0603_config_param_t p,int32_t v))
+UNUSED_BOOL(reset_config,(void)) UNUSED_BOOL(save_config,(void))
+static void (*stop_owner)(void);
+static void *end_owner(void *unused){(void)unused;stop_owner();return NULL;}
+static void test_owner(od2_task_role_t id, od2_status_t (*start)(const osal_worker_t *), void (*stop)(void)){
+    const osal_worker_t *r=od2_task_table+id; const unsigned base=deinit_calls, dbase=deletes;
+    const unsigned initial_create=create_calls, initial_init=init_calls;
+    stop_owner=stop;
+    assert(start(od2_task_table+OD2_TASK_USB)==OD2_ERR_INVALID_ARG && init_calls==initial_init);
+    fail_init=true;assert(start(r)==OD2_FAIL && create_calls==initial_create);fail_init=false;
+    fail_create=true;assert(start(r)==OD2_ERR_NO_MEM && deinit_calls==base+1);fail_create=false;
+    assert(!osal_worker_running(r));stop();
+    for(unsigned pass=0;pass<2;pass++){
+        atomic_store(&in_io,false);atomic_store(&blocked,true);atomic_store(&observed_active,false);
+        assert(start(r)==OD2_OK && start(r)==OD2_OK);while(!atomic_load(&in_io))sched_yield();
+        pthread_t stopper;assert(!pthread_create(&stopper,NULL,end_owner,NULL));
+        while(!atomic_load(&observed_active))sched_yield();
+        assert(deletes==dbase+pass && deinit_calls==base+1+pass && !osal_worker_running(r));
+        atomic_store(&blocked,false);assert(!pthread_join(stopper,NULL));
+        assert(deletes==dbase+pass+1 && deinit_calls==base+pass+2 && !osal_worker_running(r));stop();
+    }
+}
+int main(void){
+    test_owner(OD2_TASK_MOTOR,od2_m0603_link_start,od2_m0603_link_stop);
+    test_owner(OD2_TASK_TOF,od2_tof_service_start,od2_tof_service_stop);
+    assert(notifies==2 && deletes==4);return 0;
+}
+"""
+with tempfile.TemporaryDirectory(prefix="od2-owner-join-") as td:
+    d=Path(td)
+    (d/"esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n",encoding="utf-8")
+    (d/"app_log.h").write_text("#pragma once\nstatic inline void test_log(const char*t,const char*f,...){}\n"+"".join(f"#define APP_LOG{k}(...) do {{if(0) test_log(__VA_ARGS__);}} while(0)\n" for k in "EWDI"),encoding="utf-8")
+    (d/"test.c").write_text(HARNESS,encoding="utf-8")
+    cc=shutil.which("gcc") or shutil.which("clang")
+    assert cc,"Install a C11 host compiler"
+    incs=[d,ROOT/"main",C/"drivers/m0603",*sorted(C.rglob("include"))]
+    exe=d/"join.exe"
+    subprocess.run([cc,"-std=c11","-Wall","-Werror","-Wno-unused-const-variable","-Wno-unused-variable","-pthread",
+                    *[f"-I{i}" for i in incs], str(d/"test.c"),str(ROOT/"main/od2_task_table.c"),
+                    str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),
+                    str(C/"hardware/device/od2_tof_service.c"),"-lm","-o",str(exe)],check=True,timeout=45)
+    subprocess.run([str(exe)],check=True,timeout=15)
+print("PASS: real M0603/TOF owner rollback, idempotence and restart; deinit waits for paused bus/poll and actual worker exit.")

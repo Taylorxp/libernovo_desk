@@ -57,6 +57,7 @@ HARNESS = r"""
 #include <string.h>
 #include <stdlib.h>
 #include "od2_console.c"
+#include "od2_task_table.h"
 #include "esp_timer.h"
 #include "od2_serial_protocol.h"
 #include "od2_desk_service.h"
@@ -72,7 +73,7 @@ static atomic_bool waiting, parked;
 static bool installed, allow_cmd=true;
 static unsigned creates, joins, probes, commands, opens, closes;
 static int64_t now_us, prior_state_us;
-static const esp_app_desc_t desc={"test"};
+
 
 static struct { int64_t at; unsigned code; } ev[640];
 static size_t head,tail;
@@ -92,20 +93,31 @@ static void frame(int64_t t,unsigned id,bool corrupt) {
     for(unsigned i=0;i<sizeof(f);i++)add(t,f[i]);
 }
 static void *entry(void *p){in_worker=true;run(p);return NULL;}
-TaskHandle_t xTaskCreateStatic(void (*f)(void *),const char *name,unsigned depth,void *ctx,unsigned priority,StackType_t *stack,StaticTask_t *tcb){
-    assert(!strcmp(name,"usb_console") && depth==4096 && priority==5 && stack && tcb);
-    creates++;atomic_store(&parked,false);run=f;assert(!pthread_create(&worker,NULL,entry,ctx));return &worker;
+osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
+    assert(!strcmp(cfg->name,"usb_console") && cfg->stack_size_bytes==4096 && cfg->priority==5 &&
+           cfg->stack_buffer && cfg->task_storage);creates++;atomic_store(&parked,false);
+    run=cfg->entry;assert(!pthread_create(&worker,NULL,entry,cfg->parameter));return &worker;
 }
-TaskHandle_t xTaskGetCurrentTaskHandle(void){return in_worker? &worker : NULL;}
-void vTaskDelete(TaskHandle_t h){assert(h==&worker && !in_worker);assert(!pthread_join(worker,NULL));joins++;}
-int eTaskGetState(TaskHandle_t h){assert(h==&worker);return atomic_load(&parked)?eSuspended:eRunning;}
-void vTaskSuspend(TaskHandle_t h){assert(in_worker && !h);atomic_store(&parked,true);}
-void vTaskDelay(unsigned ms){if(in_worker)now_us+=ms*1000;else sched_yield();}
-SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t *s){atomic_init(s,0);return s;}
-int xSemaphoreGive(SemaphoreHandle_t s){assert(in_worker && atomic_exchange(s,1)==0);return 1;}
-int xSemaphoreTake(SemaphoreHandle_t s,unsigned timeout){assert(!in_worker && timeout==UINT32_MAX);while(!atomic_exchange(s,0))sched_yield();return 1;}
-const esp_app_desc_t *esp_app_get_description(void){return &desc;}
-void esp_restart(void){assert(0);}
+void od2_work_pool_fast_run(void *c){(void)c;assert(0);}
+void od2_work_pool_slow_run(void *c){(void)c;assert(0);}
+void od2_m0603_link_run(void *c){(void)c;assert(0);}
+void od2_control_run(void *c){(void)c;assert(0);}
+void od2_tof_service_run(void *c){(void)c;assert(0);}
+osal_task_handle_t osal_task_current(void){return in_worker? &worker : NULL;}
+void osal_task_delete(osal_task_handle_t h){assert(h==&worker && !in_worker);assert(!pthread_join(worker,NULL));joins++;}
+bool osal_task_is_suspended(osal_task_handle_t h){assert(h==&worker);return atomic_load(&parked);}
+void osal_task_suspend(osal_task_handle_t h){assert(in_worker && !h);atomic_store(&parked,true);}
+void osal_delay_ticks(osal_ticks_t ms){if(in_worker)now_us+=(int64_t)ms*1000;else sched_yield();}
+osal_ticks_t osal_max_delay(void){return UINT32_MAX;}
+osal_semaphore_handle_t osal_binary_semaphore_create_static(osal_semaphore_storage_t *s){s->available=false;return s;}
+bool osal_semaphore_give(osal_semaphore_handle_t h){osal_semaphore_storage_t *s=h;assert(in_worker && !__atomic_exchange_n(&s->available,true,__ATOMIC_ACQ_REL));return true;}
+bool osal_semaphore_take(osal_semaphore_handle_t h,osal_ticks_t t){osal_semaphore_storage_t *s=h;assert(!in_worker && t==UINT32_MAX);while(!__atomic_exchange_n(&s->available,false,__ATOMIC_ACQ_REL))sched_yield();return true;}
+void osal_task_notify_give(osal_task_handle_t h){(void)h;assert(0);}
+uint32_t osal_task_stack_high_water_mark(osal_task_handle_t h){assert(h);return 4096;}
+void osal_critical_enter(osal_critical_t *p){while(__atomic_exchange_n(&p->state,1,__ATOMIC_ACQUIRE))sched_yield();}
+void osal_critical_exit(osal_critical_t *p){__atomic_store_n(&p->state,0,__ATOMIC_RELEASE);}
+bool platform_fw_identity(platform_fw_identity_t *out){out->version_str="test";return true;}
+void platform_restart(void){assert(0);}
 int64_t esp_timer_get_time(void){return now_us;}
 esp_err_t od2_serial_port_start(void){assert(!installed);opens++;installed=true;return ESP_OK;}
 void od2_serial_port_stop(void){assert(installed && joins==opens);installed=false;closes++;}
@@ -149,7 +161,7 @@ esp_err_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t timeou
     return ESP_OK;
 }
 static void run_session(void){
-    atomic_store(&waiting,false);assert(od2_console_start()==ESP_OK && installed);
+    atomic_store(&waiting,false);assert(od2_console_start(&od2_task_table[OD2_TASK_USB])==ESP_OK && installed);
     while(!atomic_load(&waiting))sched_yield();
     od2_console_stop();assert(!installed && head==tail);
     od2_console_stop();assert(joins==creates && closes==opens);
@@ -211,9 +223,11 @@ with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
                 sources / "bsp/include", sources / "application/domain_services/include",
                 sources / "hardware/device/include", sources / "common/contracts/include",
                 sources / "application/exchange/include", sources / "middleware/osal/include"]
+    includes += [ROOT / "main", *sorted(sources.rglob("include"))]
     exe = tmp / "test.exe"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-pthread",
-                    *[f"-I{d}" for d in includes], str(tmp / "test.c"),
+                    *[f"-I{d}" for d in includes], str(tmp / "test.c"), str(ROOT / "main/od2_task_table.c"),
+                    str(sources / "middleware/osal/src/osal_worker.c"),
                     str(sources / "application/access/diagnostics/od2_serial_protocol.c"),
                     str(sources / "common/contracts/od2_contracts.c"), "-o", str(exe)], check=True)
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
