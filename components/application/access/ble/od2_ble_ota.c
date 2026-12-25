@@ -9,9 +9,9 @@
 
 #include "ble_ota_port.h"
 #include "desk_ble_frame.h"
-#include "nvs.h"
 #include "od2_desk_service.h"
 #include "od2_keyboard.h"
+#include "storage_backend.h"
 
 typedef struct ota_state {
     bool     active;
@@ -35,28 +35,28 @@ static bool motion_allows_ota(void)
 /* 保存 OTA 事务元数据，供重启后诊断和镜像确认。 */
 static void save_metadata(bool confirmed)
 {
-    nvs_handle_t handle = 0;
-    if (nvs_open("od2_ota", NVS_READWRITE, &handle) == ESP_OK) {
-        (void)nvs_set_u8(handle, "confirmed", confirmed ? 1U : 0U);
-        (void)nvs_set_str(handle, "update_id", s_ota.update_id);
-        (void)nvs_set_str(handle, "version", s_ota.image_version);
-        (void)nvs_commit(handle);
-        nvs_close(handle);
+    storage_backend_session_t session = { 0 };
+    if (storage_backend_open(&session, "od2_ota", STORAGE_BACKEND_READ_WRITE) == OD2_OK) {
+        (void)storage_backend_set_u8(STORAGE_BACKEND_RECORD(&session, "confirmed"), confirmed ? 1U : 0U);
+        (void)storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "update_id"), s_ota.update_id);
+        (void)storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "version"), s_ota.image_version);
+        (void)storage_backend_commit(&session);
+        storage_backend_close(&session);
     }
 }
 
-esp_err_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
+od2_status_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
 {
     if (message == NULL || result == NULL || s_ota.active) {
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
     if (message->component.size != 5U || memcmp(message->component.data, "esp32", 5U) != 0 ||
         message->image_sha256.size != sizeof(s_ota.expected_sha256) || !motion_allows_ota()) {
         *result = 3U;
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
     if (ble_ota_port_prepare(message->image_size_bytes) != 0) {
-        return ESP_ERR_INVALID_SIZE;
+        return OD2_ERR_INVALID_SIZE;
     }
     memset(&s_ota, 0, sizeof(s_ota));
     s_ota.image_size = message->image_size_bytes;
@@ -70,30 +70,30 @@ esp_err_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
     memcpy(s_ota.image_version, message->image_version.data, version_size);
     if (ble_ota_port_begin(s_ota.image_size) != 0) {
         od2_ble_ota_reset();
-        return ESP_FAIL;
+        return OD2_FAIL;
     }
     s_ota.active = true;
     *result      = 1U;
-    return ESP_OK;
+    return OD2_OK;
 }
 
-esp_err_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *result)
+od2_status_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *result)
 {
     if (message == NULL || result == NULL || !s_ota.active || message->chunk_offset != s_ota.received ||
         message->chunk_data.size == 0U || message->chunk_data.size > s_ota.image_size - s_ota.received) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     const size_t size = message->chunk_data.size;
     if (ble_ota_port_write(message->chunk_data.data, size) != 0) {
         od2_ble_ota_reset();
-        return ESP_FAIL;
+        return OD2_FAIL;
     }
     s_ota.received += (uint32_t)size;
     *result = 1U;
-    return ESP_OK;
+    return OD2_OK;
 }
 
-esp_err_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result)
+od2_status_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result)
 {
     (void)message;
     uint8_t actual_sha256[32];
@@ -101,20 +101,20 @@ esp_err_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result
         ble_ota_port_hash_finish(actual_sha256) != 0 ||
         memcmp(actual_sha256, s_ota.expected_sha256, sizeof(actual_sha256)) != 0) {
         od2_ble_ota_reset();
-        return ESP_ERR_INVALID_CRC;
+        return OD2_ERR_INVALID_CRC;
     }
     if (ble_ota_port_end() != 0) {
         od2_ble_ota_reset();
-        return ESP_FAIL;
+        return OD2_FAIL;
     }
     save_metadata(false);
     if (ble_ota_port_set_boot() != 0) {
         od2_ble_ota_reset();
-        return ESP_FAIL;
+        return OD2_FAIL;
     }
     s_ota.active = false;
     *result      = 1U;
-    return ESP_OK;
+    return OD2_OK;
 }
 
 void od2_ble_ota_reset(void)

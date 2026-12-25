@@ -44,7 +44,7 @@ HOST = r'''
 #include "od2_ble_jobs.h"
 #include "od2_ble_ota_internal.h"
 #include "od2_work_pool.h"
-#include "freertos/FreeRTOS.h"
+#include "osal_api.h"
 
 _Thread_local unsigned mux_depth;
 static od2_work_step_t worker;
@@ -69,16 +69,16 @@ static desk_ble_message_t make_job(desk_ble_message_kind_t kind) {
 }
 static void run(void) { observe_unlocked(); assert(worker); worker(100); }
 static uint32_t od2_ble_session_generation(void) { return generation; }
-static const char *esp_err_to_name(esp_err_t e) { assert(e!=ESP_OK); return "SDK_ERROR"; }
+static const char *od2_status_name(od2_status_t e) { assert(e!=OD2_OK); return "SDK_ERROR"; }
 static void desk_ble_reassembly_reset(int *p) { assert(p==&s_reassembly); ++released; }
 typedef struct {const char *request_id,*error_code;uint32_t result;} response_view_t;
-static esp_err_t send_response_to_session(const response_view_t *reply,uint32_t session) {
+static od2_status_t send_response_to_session(const response_view_t *reply,uint32_t session) {
     const char *id=reply->request_id,*err=reply->error_code;uint32_t code=reply->result;
     assert(session==generation);
     observe_unlocked(); assert(!s_rx_leased); ++acks;
     assert(strlen(id)<sizeof(ack_id) && strlen(err)<sizeof(ack_error));
     strcpy(ack_id,id); strcpy(ack_error,err); ack_result=code;
-    return reject_tx?ESP_ERR_INVALID_STATE:ESP_OK;
+    return reject_tx?OD2_ERR_INVALID_STATE:OD2_OK;
 }
 static uint32_t clock_ms=UINT32_MAX-250, s_unpair_due_ms, s_last_delta_eval_ms, s_last_full_state_ms;
 static uint64_t s_last_full_state_seq;
@@ -87,7 +87,7 @@ static struct {void *snapshot; uint64_t seq; uint32_t sampled_ms,unpair_generati
 static struct {bool waiting_tx,armed;uint32_t due;}s_restart;
 typedef enum {OD2_TX_WAIT,OD2_TX_DONE,OD2_TX_FAILED} od2_tx_result_t;
 enum {BLE_UNPAIR_DRAIN_TIMEOUT_MS=2000};
-static int64_t esp_timer_get_time(void){return (int64_t)clock_ms*1000;}
+static int64_t osal_now_us(void){return (int64_t)clock_ms*1000;}
 static unsigned state_requests, deletes, unpairs, unpair_cancels;
 static void od2_ble_protocol_request_state(void){++state_requests;}
 static void cJSON_Delete(void *p){(void)p;++deletes;}
@@ -119,7 +119,7 @@ void od2_ble_ota_reset(void) {
     sdk_active=false; ++resets;
 }
 void od2_ble_ota_confirm_running(void) { observe_unlocked(); ++confirms; }
-static esp_err_t backend(const desk_ble_message_t *m,uint32_t *result) {
+static od2_status_t backend(const desk_ble_message_t *m,uint32_t *result) {
     observe_unlocked(); assert(m && result);
     assert(m->chunk_data.data==payload && m->chunk_data.size==sizeof(payload) && m->chunk_data.data[1]==42);
     if(block_sdk) {
@@ -131,11 +131,11 @@ static esp_err_t backend(const desk_ble_message_t *m,uint32_t *result) {
     if(fail_sdk) return -77;
     if(m->kind==DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN) sdk_active=true;
     if(m->kind==DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH) sdk_active=false;
-    *result=1; return ESP_OK;
+    *result=1; return OD2_OK;
 }
-esp_err_t od2_ble_ota_begin(const desk_ble_message_t *m,uint32_t *r){ ++begins; return backend(m,r); }
-esp_err_t od2_ble_ota_chunk(const desk_ble_message_t *m,uint32_t *r){ ++chunks; return backend(m,r); }
-esp_err_t od2_ble_ota_finish(const desk_ble_message_t *m,uint32_t *r){ ++finishes; return backend(m,r); }
+od2_status_t od2_ble_ota_begin(const desk_ble_message_t *m,uint32_t *r){ ++begins; return backend(m,r); }
+od2_status_t od2_ble_ota_chunk(const desk_ble_message_t *m,uint32_t *r){ ++chunks; return backend(m,r); }
+od2_status_t od2_ble_ota_finish(const desk_ble_message_t *m,uint32_t *r){ ++finishes; return backend(m,r); }
 
 static void init(void) {
     assert(od2_ble_jobs_start());
@@ -245,18 +245,18 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix="od2-ota-jobs-") as tmp:
     t = Path(tmp)
     (t / "freertos").mkdir()
-    (t / "freertos/FreeRTOS.h").write_text(r"""#pragma once
+    (t / "osal_api.h").write_text(r"""#pragma once
 #include <assert.h>
 #include <pthread.h>
-typedef pthread_mutex_t portMUX_TYPE;
+typedef pthread_mutex_t osal_critical_t;
 extern _Thread_local unsigned mux_depth;
-#define portMUX_INITIALIZER_UNLOCKED PTHREAD_MUTEX_INITIALIZER
-#define portENTER_CRITICAL(p) do { assert(!mux_depth); pthread_mutex_lock(p); ++mux_depth; } while(0)
-#define portEXIT_CRITICAL(p) do { assert(mux_depth==1); --mux_depth; pthread_mutex_unlock(p); } while(0)
+#define OSAL_CRITICAL_INITIALIZER PTHREAD_MUTEX_INITIALIZER
+#define osal_critical_enter(p) do { assert(!mux_depth); pthread_mutex_lock(p); ++mux_depth; } while(0)
+#define osal_critical_exit(p) do { assert(mux_depth==1); --mux_depth; pthread_mutex_unlock(p); } while(0)
 #define pdMS_TO_TICKS(x) (x)
 """, encoding="utf-8")
-    (t / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n"
-                                 "#define ESP_ERR_INVALID_STATE 17\n#define ESP_ERR_NOT_SUPPORTED 18\n", encoding="utf-8")
+    (t / "od2_status.h").write_text("#pragma once\ntypedef int od2_status_t;\n#define OD2_OK 0\n"
+                                 "#define OD2_ERR_INVALID_STATE 17\n#define OD2_ERR_NOT_SUPPORTED 18\n", encoding="utf-8")
     (t / "reply.inc").write_text(reply_code + "\n", encoding="utf-8")
     (t / "test.c").write_text(HOST, encoding="utf-8")
     exe = t / "ota_jobs.exe"

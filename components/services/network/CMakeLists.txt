@@ -6,8 +6,8 @@ idf_component_register(
         "od2_ble_host.c"
         "od2_ble_mesh_address.c"
     INCLUDE_DIRS "include"
-    REQUIRES esp_common
-    PRIV_REQUIRES app_update mbedtls bt desk_ble_protocol esp_hw_support esp_timer freertos nvs_flash)
+    REQUIRES contracts
+    PRIV_REQUIRES app_update mbedtls bt desk_ble_protocol esp_hw_support esp_timer freertos platform logging storage esp_common)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_APP_ENABLE_BLE_MESH=$<BOOL:${CONFIG_APP_ENABLE_BLE_MESH}>)
 target_include_directories(${COMPONENT_LIB} PRIVATE "${IDF_PATH}/components/bt/host/nimble/nimble/nimble/host/src")

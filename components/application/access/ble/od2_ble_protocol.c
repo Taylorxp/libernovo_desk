@@ -3,23 +3,19 @@
  * @brief BLE 直连分片重组、Legacy 命令映射、状态和异步回执。
  */
 #include "od2_ble_internal.h"
+#include "osal_api.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "app_log.h"
 #include "cJSON.h"
 #include "desk_ble_frame.h"
 #include "desk_ble_identity.h"
 #include "desk_ble_legacy.h"
 #include "desk_ble_message.h"
-#include "esp_log.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
 #include "od2_ble_jobs.h"
 #include "od2_ble_tx.h"
 #include "od2_contracts.h"
@@ -87,9 +83,9 @@ typedef struct direct_command_request {
 } direct_command_request_t;
 
 static const char           *TAG = "od2_ble_proto";
-static StaticQueue_t         s_rx_queue_control;
+static osal_queue_storage_t  s_rx_queue_control;
 static uint8_t               s_rx_queue_storage[BLE_RX_QUEUE_LENGTH * sizeof(direct_frame_item_t)];
-static QueueHandle_t         s_rx_queue;
+static osal_queue_handle_t   s_rx_queue;
 static direct_frame_item_t   s_task_frame;
 static direct_frame_item_t   s_submit_frame;
 static atomic_bool           s_started;
@@ -106,7 +102,7 @@ static uint32_t              s_last_full_state_ms;
 static uint32_t              s_last_delta_eval_ms;
 static cJSON                *s_last_state_json;
 static pending_request_t     s_pending[BLE_PENDING_COUNT];
-static portMUX_TYPE          s_meta_lock = portMUX_INITIALIZER_UNLOCKED;
+static osal_critical_t       s_meta_lock = OSAL_CRITICAL_INITIALIZER;
 static bool                  s_state_send_pending;
 // Direct 所有者独占：状态基线和解绑结果仅在最后一片提交后推进。
 static struct {
@@ -132,17 +128,17 @@ static char     s_unpair_request_id[48];
 /** @brief 请求协议任务尽快发送一帧当前状态。 */
 void od2_ble_protocol_request_state(void)
 {
-    portENTER_CRITICAL(&s_meta_lock);
+    osal_critical_enter(&s_meta_lock);
     s_state_send_pending = true;
-    portEXIT_CRITICAL(&s_meta_lock);
+    osal_critical_exit(&s_meta_lock);
 }
 
 /* 生成线程安全的 BLE 消息序号。 */
 static uint64_t next_message_id(void)
 {
-    portENTER_CRITICAL(&s_meta_lock);
+    osal_critical_enter(&s_meta_lock);
     const uint64_t result = ++s_message_id;
-    portEXIT_CRITICAL(&s_meta_lock);
+    osal_critical_exit(&s_meta_lock);
     return result;
 }
 
@@ -175,10 +171,10 @@ static bool write_capability(protobuf_writer_t *writer, uint32_t capability)
     return write_varint(writer, (7U << 3U) | 0U) && write_varint(writer, capability);
 }
 
-esp_err_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, size_t *length)
+od2_status_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, size_t *length)
 {
     if (bytes == NULL || length == NULL) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     platform_fw_identity_t identity;
     const bool             identity_ready = platform_fw_identity(&identity);
@@ -216,7 +212,7 @@ esp_err_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, size
     if (ok) {
         *length = writer.offset;
     }
-    return ok ? ESP_OK : ESP_ERR_INVALID_SIZE;
+    return ok ? OD2_OK : OD2_ERR_INVALID_SIZE;
 }
 
 /* FNV-1a 生成本地事务编号。 */
@@ -243,8 +239,8 @@ static void prune_pending_requests(uint32_t now_ms)
 /* 保存待回执请求标识。 */
 static void remember_request(const char *request_id, uint32_t hash)
 {
-    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    portENTER_CRITICAL(&s_meta_lock);
+    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
+    osal_critical_enter(&s_meta_lock);
     prune_pending_requests(now_ms);
     for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
         if (!s_pending[index].used || s_pending[index].hash == hash) {
@@ -254,7 +250,7 @@ static void remember_request(const char *request_id, uint32_t hash)
                 .created_ms = now_ms,
             };
             (void)strncpy(s_pending[index].request_id, request_id, sizeof(s_pending[index].request_id) - 1U);
-            portEXIT_CRITICAL(&s_meta_lock);
+            osal_critical_exit(&s_meta_lock);
             return;
         }
     }
@@ -270,7 +266,7 @@ static void remember_request(const char *request_id, uint32_t hash)
         .created_ms = now_ms,
     };
     (void)strncpy(s_pending[oldest].request_id, request_id, sizeof(s_pending[oldest].request_id) - 1U);
-    portEXIT_CRITICAL(&s_meta_lock);
+    osal_critical_exit(&s_meta_lock);
 }
 
 /* 读取事务标识但保留记录，等待异步执行终态。 */
@@ -279,9 +275,9 @@ static bool peek_request(uint32_t hash, char request_id[65])
     if (request_id == NULL) {
         return false;
     }
-    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
     bool           found  = false;
-    portENTER_CRITICAL(&s_meta_lock);
+    osal_critical_enter(&s_meta_lock);
     prune_pending_requests(now_ms);
     for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
         if (s_pending[index].used && s_pending[index].hash == hash) {
@@ -291,7 +287,7 @@ static bool peek_request(uint32_t hash, char request_id[65])
             break;
         }
     }
-    portEXIT_CRITICAL(&s_meta_lock);
+    osal_critical_exit(&s_meta_lock);
     return found;
 }
 
@@ -302,7 +298,7 @@ static bool take_request(uint32_t hash, char request_id[65])
         return false;
     }
     bool found = false;
-    portENTER_CRITICAL(&s_meta_lock);
+    osal_critical_enter(&s_meta_lock);
     for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
         if (s_pending[index].used && s_pending[index].hash == hash) {
             (void)strncpy(request_id, s_pending[index].request_id, 64U);
@@ -312,14 +308,15 @@ static bool take_request(uint32_t hash, char request_id[65])
             break;
         }
     }
-    portEXIT_CRITICAL(&s_meta_lock);
+    osal_critical_exit(&s_meta_lock);
     return found;
 }
 
 /* 解绑通知复用统一编码与分片发送路径。 */
-static esp_err_t send_message(const desk_ble_message_t *message);
+static od2_status_t send_message(const desk_ble_message_t *message);
 /* 解绑通知允许在维护阶段发送，其他通知由该入口统一阻断。 */
-static esp_err_t send_message_control(const desk_ble_message_t *message, bool allow_during_unpair, uint32_t generation);
+static od2_status_t
+send_message_control(const desk_ble_message_t *message, bool allow_during_unpair, uint32_t generation);
 
 /* 单次发送解绑通知并等待协议栈发送队列完全排空。 */
 static void tick_unpair(uint32_t now_ms)
@@ -360,11 +357,11 @@ static void tick_unpair(uint32_t now_ms)
         const desk_ble_message_t message = {
             .kind             = DESK_BLE_MESSAGE_EVENT,
             .message_id       = next_message_id(),
-            .sent_at_ms       = (uint64_t)(esp_timer_get_time() / 1000),
+            .sent_at_ms       = (uint64_t)(osal_now_us() / 1000),
             .event_code       = { (const uint8_t *)"BLE_UNPAIR_REQUEST", sizeof("BLE_UNPAIR_REQUEST") - 1U },
             .event_request_id = { (const uint8_t *)s_unpair_request_id,  strlen(s_unpair_request_id)       },
         };
-        if (send_message_control(&message, true, od2_ble_session_generation()) != ESP_OK) {
+        if (send_message_control(&message, true, od2_ble_session_generation()) != OD2_OK) {
             od2_ble_unpair_cancel(generation);
         } else {
             s_after_tx.unpair            = true;
@@ -384,7 +381,7 @@ static void tick_unpair(uint32_t now_ms)
         if (!s_advertising_delay_started) {
             s_advertising_delay_started = true;
             s_advertising_resume_ms     = now_ms + BLE_UNPAIR_ADVERTISING_DELAY_MS;
-            ESP_LOGI(TAG, "BLE advertising resume scheduled delay_ms=%u", (unsigned)BLE_UNPAIR_ADVERTISING_DELAY_MS);
+            APP_LOGI(TAG, "BLE advertising resume scheduled delay_ms=%u", (unsigned)BLE_UNPAIR_ADVERTISING_DELAY_MS);
         } else if ((int32_t)(now_ms - s_advertising_resume_ms) >= 0) {
             s_advertising_delay_started = false;
             od2_ble_unpair_advertising_resume(generation);
@@ -393,18 +390,19 @@ static void tick_unpair(uint32_t now_ms)
 }
 
 /* 编码并发送一条 DeskMessage。 */
-static esp_err_t send_message(const desk_ble_message_t *message)
+static od2_status_t send_message(const desk_ble_message_t *message)
 {
     return send_message_control(message, false, od2_ble_session_generation());
 }
 
 /* 统一控制维护期间的新发送，仅允许本轮解绑通知进入发送队列。 */
-static esp_err_t send_message_control(const desk_ble_message_t *message, bool allow_during_unpair, uint32_t generation)
+static od2_status_t
+send_message_control(const desk_ble_message_t *message, bool allow_during_unpair, uint32_t generation)
 {
     if (!allow_during_unpair && od2_ble_unpair_phase(NULL) != OD2_BLE_UNPAIR_IDLE) {
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
-    return od2_ble_tx_begin(message, generation, (uint32_t)(esp_timer_get_time() / 1000));
+    return od2_ble_tx_begin(message, generation, (uint32_t)(osal_now_us() / 1000));
 }
 
 /** @brief 消费最后分片的 SDK 结果；不能在仅编码或入槽后提前确认镜像、基线或解绑。 */
@@ -450,7 +448,7 @@ typedef struct {
     const char *request_id, *error_code;
     uint32_t    result;
 } response_view_t;
-static esp_err_t send_response_to_session(const response_view_t *reply, uint32_t generation)
+static od2_status_t send_response_to_session(const response_view_t *reply, uint32_t generation)
 {
     const char        *request_id = reply->request_id;
     const char        *error_code = reply->error_code;
@@ -459,7 +457,7 @@ static esp_err_t send_response_to_session(const response_view_t *reply, uint32_t
     desk_ble_message_t message    = {
            .kind       = DESK_BLE_MESSAGE_RESPONSE,
            .message_id = next_message_id(),
-           .sent_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
+           .sent_at_ms = (uint64_t)(osal_now_us() / 1000),
            .request_id = { (const uint8_t *)request_id, strlen(request_id) },
            .state_seq  = s_state_sequence,
            .result     = result,
@@ -948,7 +946,7 @@ static void send_state(bool force_full)
     if (!od2_ble_can_queue_state()) {
         return;
     }
-    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
     const bool     full =
         force_full || s_last_state_json == NULL || now_ms - s_last_full_state_ms >= BLE_FULL_STATE_PERIOD_MS;
     if (!full && now_ms - s_last_delta_eval_ms < BLE_STATE_DELTA_DEBOUNCE_MS) {
@@ -968,14 +966,14 @@ static void send_state(bool force_full)
     (void)od2_control_snapshot(&control);
     int32_t first_component_error = 0;
     for (size_t index = 0U; index < OD2_COMPONENT_COUNT; ++index) {
-        if (system.component_error[index] != ESP_OK) {
+        if (system.component_error[index] != OD2_OK) {
             first_component_error = system.component_error[index];
             break;
         }
     }
     cJSON *root = cJSON_CreateObject();
     if (root == NULL) {
-        ESP_LOGE(TAG, "State JSON allocation failed");
+        APP_LOGE(TAG, "State JSON allocation failed");
         return;
     }
     (void)cJSON_AddNumberToObject(root, "desk_height_mm", desk.height_mm);
@@ -1086,10 +1084,10 @@ static void send_state(bool force_full)
     desk_ble_message_t message = {
         .kind          = DESK_BLE_MESSAGE_STATE,
         .message_id    = next_message_id(),
-        .sent_at_ms    = (uint64_t)(esp_timer_get_time() / 1000),
+        .sent_at_ms    = (uint64_t)(osal_now_us() / 1000),
         .device_id     = { (const uint8_t *)s_device_id, strlen(s_device_id) },
         .boot_id       = { (const uint8_t *)s_boot_id,   strlen(s_boot_id)   },
-        .sampled_at_ms = (uint64_t)(esp_timer_get_time() / 1000),
+        .sampled_at_ms = (uint64_t)(osal_now_us() / 1000),
         .online        = true,
         .is_delta      = !full,
     };
@@ -1107,7 +1105,7 @@ static void send_state(bool force_full)
     }
     desk_ble_legacy_output_t legacy = { .bytes = s_legacy_buffer, .capacity = sizeof(s_legacy_buffer) };
     if (full && !desk_ble_legacy_encode(root, &legacy)) {
-        ESP_LOGE(TAG, "State LegacyObject encoding failed");
+        APP_LOGE(TAG, "State LegacyObject encoding failed");
         cJSON_Delete(root);
         return;
     }
@@ -1117,7 +1115,7 @@ static void send_state(bool force_full)
     } else {
         message.base_state_seq = s_last_full_state_seq;
     }
-    if (send_message(&message) == ESP_OK) {
+    if (send_message(&message) == OD2_OK) {
         // 候选树转交给完成处理；编码字节已独立存储。只保留一份，不需要重复分配。
         s_after_tx.snapshot   = root;
         s_after_tx.seq        = message.state_seq;
@@ -1129,10 +1127,10 @@ static void send_state(bool force_full)
 }
 
 /* 发布一条直接命令并保存回执关联。 */
-static esp_err_t submit_direct_command(const direct_command_request_t *request)
+static od2_status_t submit_direct_command(const direct_command_request_t *request)
 {
     if (request == NULL || request->request_id == NULL || request->request_id[0] == '\0') {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     const uint32_t hash    = request_hash(request->request_id);
     od2_command_t  command = {
@@ -1145,12 +1143,12 @@ static esp_err_t submit_direct_command(const direct_command_request_t *request)
     };
     const char *action_id = request->action_id != NULL ? request->action_id : request->request_id;
     if (strlen(action_id) >= sizeof(command.request_text)) {
-        return ESP_ERR_INVALID_SIZE;
+        return OD2_ERR_INVALID_SIZE;
     }
     (void)snprintf(command.request_text, sizeof(command.request_text), "%s", action_id);
     remember_request(request->request_id, hash);
-    const esp_err_t error = od2_exchange_command(&command) ? ESP_OK : ESP_FAIL;
-    if (error != ESP_OK) {
+    const od2_status_t error = od2_exchange_command(&command) ? OD2_OK : OD2_FAIL;
+    if (error != OD2_OK) {
         char discarded_request_id[65];
         (void)take_request(hash, discarded_request_id);
     }
@@ -1223,7 +1221,7 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
     if (cJSON_IsString(action_id_field) && strlen(action_id_field->valuestring) < sizeof(action_id)) {
         (void)snprintf(action_id, sizeof(action_id), "%s", action_id_field->valuestring);
     } else if (cJSON_IsString(action_id_field)) {
-        ESP_LOGW(TAG, "BLE action_id too long request_id=%s", request_id);
+        APP_LOGW(TAG, "BLE action_id too long request_id=%s", request_id);
     }
     const cJSON *height         = cJSON_GetObjectItemCaseSensitive(root, "desk_height_mm");
     const cJSON *desk_motion    = cJSON_GetObjectItemCaseSensitive(root, "desk_motion");
@@ -1254,7 +1252,7 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
     const cJSON *gear_cancel_request_id = cJSON_GetObjectItemCaseSensitive(root, "gear_cancel_request_id");
     const cJSON *gear                   = cJSON_GetObjectItemCaseSensitive(root, "gear");
     const cJSON *action                 = cJSON_GetObjectItemCaseSensitive(root, "action");
-    esp_err_t    result                 = ESP_ERR_NOT_SUPPORTED;
+    od2_status_t result                 = OD2_ERR_NOT_SUPPORTED;
     if (cJSON_IsString(keyboard_motion) && strcmp(keyboard_motion->valuestring, "query") == 0) {
         send_command_response(request_id, 1U, "");
         s_followup_state = true;
@@ -1431,8 +1429,8 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
         result = submit_direct_command(&command);
     }
     cJSON_Delete(root);
-    if (result != ESP_OK) {
-        ESP_LOGW(TAG, "Unsupported BLE command request_id=%s", request_id);
+    if (result != OD2_OK) {
+        APP_LOGW(TAG, "Unsupported BLE command request_id=%s", request_id);
         send_command_response(request_id, 4U, "UNSUPPORTED_FIELD");
         return true;
     }
@@ -1446,16 +1444,16 @@ static void result_callback(const od2_command_result_t *result)
         return;
     }
     char request_id[65] = { 0 };
-    if (result->error == ESP_OK && peek_request(result->request_id, request_id)) {
+    if (result->error == OD2_OK && peek_request(result->request_id, request_id)) {
         send_command_response(request_id, 1U, "");
     } else if (take_request(result->request_id, request_id)) {
-        const char *error_code = result->error == ESP_OK ? "" : esp_err_to_name(result->error);
-        if (result->error != ESP_OK && result->os_error == OD2_ERROR_HOMING_IN_PROGRESS) {
+        const char *error_code = result->error == OD2_OK ? "" : od2_status_name(result->error);
+        if (result->error != OD2_OK && result->os_error == OD2_ERROR_HOMING_IN_PROGRESS) {
             error_code = "HOMING_IN_PROGRESS";
-        } else if (result->error != ESP_OK && result->os_error == OD2_ERROR_COMMAND_ID_CONFLICT) {
+        } else if (result->error != OD2_OK && result->os_error == OD2_ERROR_COMMAND_ID_CONFLICT) {
             error_code = "COMMAND_ID_CONFLICT";
         }
-        send_command_response(request_id, result->error == ESP_OK ? 1U : 3U, error_code);
+        send_command_response(request_id, result->error == OD2_OK ? 1U : 3U, error_code);
     }
 }
 
@@ -1484,7 +1482,7 @@ static void operation_outcome_callback(const od2_operation_outcome_t *outcome)
     char detail[96];
     (void)snprintf(
         detail, sizeof(detail), "command=%u;outcome=%u;os_error=0x%08lx;esp_err=%s", (unsigned)outcome->command_type,
-        (unsigned)outcome->outcome, (unsigned long)outcome->os_error, esp_err_to_name(outcome->error));
+        (unsigned)outcome->outcome, (unsigned long)outcome->os_error, od2_status_name(outcome->error));
     const char *event_code = "OD2_OPERATION_FAULTED";
     if (outcome->outcome == OD2_COMMAND_OUTCOME_COMPLETED) {
         event_code = "OD2_OPERATION_COMPLETED";
@@ -1498,13 +1496,13 @@ static void operation_outcome_callback(const od2_operation_outcome_t *outcome)
     const desk_ble_message_t message = {
         .kind             = DESK_BLE_MESSAGE_EVENT,
         .message_id       = next_message_id(),
-        .sent_at_ms       = (uint64_t)(esp_timer_get_time() / 1000),
+        .sent_at_ms       = (uint64_t)(osal_now_us() / 1000),
         .event_code       = { (const uint8_t *)event_code, strlen(event_code) },
         .event_detail     = { (const uint8_t *)detail,     strlen(detail)     },
         .event_request_id = { (const uint8_t *)related_id, strlen(related_id) },
     };
     (void)send_message(&message);
-    ESP_LOGW(TAG, "Operation outcome event code=%s request_id=%s", event_code, related_id);
+    APP_LOGW(TAG, "Operation outcome event code=%s request_id=%s", event_code, related_id);
     /* 终态事件后立即补发状态，adapter 无需等待 500 ms 周期上报。 */
     s_followup_state = true;
 }
@@ -1515,11 +1513,11 @@ static void fault_callback(const od2_component_fault_event_t *fault)
     char detail[96];
     (void)snprintf(
         detail, sizeof(detail), "component=%u;code=0x%08lx;esp_err=%s", (unsigned)fault->component,
-        (unsigned long)fault->os_error, esp_err_to_name(fault->esp_error));
+        (unsigned long)fault->os_error, od2_status_name(fault->esp_error));
     const desk_ble_message_t message = {
         .kind         = DESK_BLE_MESSAGE_EVENT,
         .message_id   = next_message_id(),
-        .sent_at_ms   = (uint64_t)(esp_timer_get_time() / 1000),
+        .sent_at_ms   = (uint64_t)(osal_now_us() / 1000),
         .event_code   = { (const uint8_t *)"OD2_COMPONENT_INIT_FAILED", 25U            },
         .event_detail = { (const uint8_t *)detail,                      strlen(detail) },
     };
@@ -1543,7 +1541,7 @@ static void process_frame(const direct_frame_item_t *item)
     const desk_ble_reassembly_result_t result = desk_ble_reassembly_accept(
         &s_reassembly, &(desk_ble_reassembly_input_t){
                            .frame  = &frame,
-                           .now_ms = (uint64_t)(esp_timer_get_time() / 1000),
+                           .now_ms = (uint64_t)(osal_now_us() / 1000),
                        });
     if (result != DESK_BLE_REASSEMBLY_COMPLETE) {
         return;
@@ -1585,7 +1583,7 @@ static void process_frame(const direct_frame_item_t *item)
         if (n && message.request_id.data != NULL) {
             memcpy(request_id, message.request_id.data, n);
         }
-        send_command_response(request_id, 3U, "ESP_ERR_INVALID_STATE");
+        send_command_response(request_id, 3U, "OD2_ERR_INVALID_STATE");
     }
     desk_ble_reassembly_reset(&s_reassembly);
 }
@@ -1603,13 +1601,13 @@ static void take_ota_reply(void)
     if (reply.session == od2_ble_session_generation()) {
         const response_view_t response = { .request_id = reply.request_id,
                                            .result     = reply.result,
-                                           .error_code = reply.error == ESP_OK ? "" : esp_err_to_name(reply.error) };
-        queued                         = send_response_to_session(&response, reply.session) == ESP_OK;
+                                           .error_code = reply.error == OD2_OK ? "" : od2_status_name(reply.error) };
+        queued                         = send_response_to_session(&response, reply.session) == OD2_OK;
     }
     if (reply.restart) {
         s_restart.waiting_tx = queued;
         s_restart.armed      = !queued;
-        s_restart.due        = (uint32_t)(esp_timer_get_time() / 1000) + 500U;
+        s_restart.due        = (uint32_t)(osal_now_us() / 1000) + 500U;
     }
 }
 
@@ -1652,10 +1650,10 @@ static void poll_state(void)
 {
     if (!od2_ble_can_notify())
         return;
-    portENTER_CRITICAL(&s_meta_lock);
+    osal_critical_enter(&s_meta_lock);
     const bool requested = s_state_send_pending;
     s_state_send_pending = false;
-    portEXIT_CRITICAL(&s_meta_lock);
+    osal_critical_exit(&s_meta_lock);
     if (requested && !od2_ble_can_queue_state()) {
         od2_ble_protocol_request_state();
         return;
@@ -1693,7 +1691,7 @@ static void protocol_step(uint32_t now_ms)
             if (phase == 0U) {
                 if (s_rx_leased)
                     take_ota_reply();
-                else if (xQueueReceive(s_rx_queue, &s_task_frame, 0U) == pdPASS)
+                else if (osal_queue_receive(s_rx_queue, &s_task_frame, 0U))
                     process_frame(&s_task_frame);
             } else if (phase == 1U)
                 poll_notice();
@@ -1701,14 +1699,14 @@ static void protocol_step(uint32_t now_ms)
                 poll_state();
         }
     }
-    const od2_tx_result_t result = od2_ble_tx_step((uint32_t)(esp_timer_get_time() / 1000));
-    finish_tx(result, (uint32_t)(esp_timer_get_time() / 1000));
+    const od2_tx_result_t result = od2_ble_tx_step((uint32_t)(osal_now_us() / 1000));
+    finish_tx(result, (uint32_t)(osal_now_us() / 1000));
 }
 
-esp_err_t od2_ble_protocol_start(void)
+od2_status_t od2_ble_protocol_start(void)
 {
     if (s_started) {
-        return ESP_OK;
+        return OD2_OK;
     }
     // 不继承上一次启动的解绑请求号或维护阶段。
     s_unpair_request_id[0]      = '\0';
@@ -1722,10 +1720,10 @@ esp_err_t od2_ble_protocol_start(void)
     s_last_full_state_ms  = 0U;
     s_last_delta_eval_ms  = 0U;
     s_state_send_pending  = false;
-    s_rx_queue =
-        xQueueCreateStatic(BLE_RX_QUEUE_LENGTH, sizeof(direct_frame_item_t), s_rx_queue_storage, &s_rx_queue_control);
+    s_rx_queue            = osal_queue_create_static(
+        BLE_RX_QUEUE_LENGTH, sizeof(direct_frame_item_t), s_rx_queue_storage, &s_rx_queue_control);
     if (s_rx_queue == NULL) {
-        return ESP_ERR_NO_MEM;
+        return OD2_ERR_NO_MEM;
     }
     s_reassembly = (desk_ble_reassembly_t){
         .bytes    = s_reassembly_buffer,
@@ -1744,24 +1742,24 @@ esp_err_t od2_ble_protocol_start(void)
         (unsigned)mac[2], (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
     (void)snprintf(s_boot_id, sizeof(s_boot_id), "%016llx", (unsigned long long)platform_boot_nonce());
     if (!od2_ble_jobs_start()) {
-        vQueueDelete(s_rx_queue);
+        osal_queue_delete(s_rx_queue);
         s_rx_queue = NULL;
 
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
     s_rx_leased = false;
     od2_exchange_open(OD2_ENDPOINT_DIRECT, true);
     s_started = true;
     if (!od2_work_pool_bind(OD2_WORK_DIRECT, protocol_step)) {
         s_started = false;
-        vQueueDelete(s_rx_queue);
+        osal_queue_delete(s_rx_queue);
         s_rx_queue = NULL;
 
         od2_exchange_open(OD2_ENDPOINT_DIRECT, false);
         od2_ble_jobs_stop();
-        return ESP_ERR_NO_MEM;
+        return OD2_ERR_NO_MEM;
     }
-    return ESP_OK;
+    return OD2_OK;
 }
 
 void od2_ble_protocol_stop(void)
@@ -1769,19 +1767,19 @@ void od2_ble_protocol_stop(void)
     if (!s_started) {
         return;
     }
-    portENTER_CRITICAL(&s_meta_lock);
+    osal_critical_enter(&s_meta_lock);
     s_started = false;
-    portEXIT_CRITICAL(&s_meta_lock);
+    osal_critical_exit(&s_meta_lock);
     od2_work_pool_unbind(OD2_WORK_DIRECT);
     /* 等待协议步骤退出以及 Host 的已准入入队写结束，才可以回收静态队列。 */
     for (;;) {
-        portENTER_CRITICAL(&s_meta_lock);
+        osal_critical_enter(&s_meta_lock);
         const bool no_producer = s_submit_active == 0U;
-        portEXIT_CRITICAL(&s_meta_lock);
+        osal_critical_exit(&s_meta_lock);
         if (no_producer) {
             break;
         }
-        vTaskDelay(1);
+        osal_delay_ticks(1);
     }
     od2_ble_jobs_stop();
     s_rx_leased          = false;
@@ -1796,36 +1794,36 @@ void od2_ble_protocol_stop(void)
     s_last_full_state_ms  = 0U;
     s_last_delta_eval_ms  = 0U;
     od2_exchange_open(OD2_ENDPOINT_DIRECT, false);
-    vQueueDelete(s_rx_queue);
+    osal_queue_delete(s_rx_queue);
     s_rx_queue = NULL;
 }
 
-esp_err_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
+od2_status_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
 {
     if (!s_started || frame == NULL || length == 0U || length > BLE_FRAME_LIMIT) {
-        return ESP_ERR_INVALID_ARG;
+        return OD2_ERR_INVALID_ARG;
     }
     /* 排空阶段接收但不处理旧 ACK，兼容仍回复旧协议的 adapter；其他维护阶段直接拒绝。 */
     const od2_ble_unpair_phase_t phase = od2_ble_unpair_phase(NULL);
     if (phase != OD2_BLE_UNPAIR_IDLE && phase != OD2_BLE_UNPAIR_DRAINING) {
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
     /* NimBLE Host 串行调用 GATT 回调，固定暂存不会跨请求并发。 */
-    portENTER_CRITICAL(&s_meta_lock);
+    osal_critical_enter(&s_meta_lock);
     if (!s_started) {
-        portEXIT_CRITICAL(&s_meta_lock);
-        return ESP_ERR_INVALID_STATE;
+        osal_critical_exit(&s_meta_lock);
+        return OD2_ERR_INVALID_STATE;
     }
     ++s_submit_active;
-    portEXIT_CRITICAL(&s_meta_lock);
+    osal_critical_exit(&s_meta_lock);
     s_submit_frame.session = od2_ble_session_generation();
     s_submit_frame.length  = length;
     memcpy(s_submit_frame.bytes, frame, length);
-    const bool accepted = xQueueSend(s_rx_queue, &s_submit_frame, 0U) == pdPASS;
-    portENTER_CRITICAL(&s_meta_lock);
+    const bool accepted = osal_queue_send(s_rx_queue, &s_submit_frame, 0U);
+    osal_critical_enter(&s_meta_lock);
     --s_submit_active;
-    portEXIT_CRITICAL(&s_meta_lock);
+    osal_critical_exit(&s_meta_lock);
     if (accepted)
         od2_work_pool_fast_kick();
-    return accepted ? ESP_OK : ESP_ERR_NO_MEM;
+    return accepted ? OD2_OK : OD2_ERR_NO_MEM;
 }

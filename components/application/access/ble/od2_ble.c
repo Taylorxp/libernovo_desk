@@ -3,23 +3,23 @@
  * @brief 在固定接入端口组合产品协议、Mesh 与 NVS 状态，Host 不反向引用 Control 或产品。
  */
 #include "od2_ble.h"
-#include "nvs.h"
 #include "od2_ble_internal.h"
 #include "od2_ble_jobs.h"
 #include "od2_ble_ota_internal.h"
 #include "od2_console.h"
 #include "od2_supervisor.h"
+#include "storage_backend.h"
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
 /** 接入层拥有产品组件编号，Host 仅转交 SDK 状态。 */
-static void record_mesh_status(esp_err_t result)
+static void record_mesh_status(od2_status_t result)
 {
     od2_supervisor_record(OD2_COMPONENT_MESH, result);
 }
 
-esp_err_t od2_ble_start(void)
+od2_status_t od2_ble_start(void)
 {
     static const od2_ble_host_hooks_t hooks = {
         .session_changed = od2_ble_jobs_session_changed,
@@ -41,7 +41,7 @@ void od2_ble_stop(void)
     od2_ble_host_stop();
 }
 
-esp_err_t od2_ble_request_unpair(void)
+od2_status_t od2_ble_request_unpair(void)
 {
     return od2_ble_host_request_unpair();
 }
@@ -62,11 +62,11 @@ static void prv_handle_mesh_command(char *line)
         puts("usage: mesh reset");
         return;
     }
-    const esp_err_t error = od2_ble_request_mesh_reset();
-    if (error == ESP_OK) {
+    const od2_status_t error = od2_ble_request_mesh_reset();
+    if (error == OD2_OK) {
         puts("mesh reset: accepted; Mesh leave runs asynchronously");
     } else {
-        printf("mesh reset: rejected (%s)\r\n", esp_err_to_name(error));
+        printf("mesh reset: rejected (%s)\r\n", od2_status_name(error));
     }
 }
 
@@ -135,19 +135,19 @@ static void prv_handle_mesh_address_command(char *line)
     char      extra[2]    = { 0 };
     const int field_count = line != NULL ? sscanf(line, "%*s %7s %31s %1s", action, value, extra) : 0;
     if (field_count == 1 && strcasecmp(action, "show") == 0) {
-        uint8_t         address[OD2_BLE_MESH_ADDRESS_LENGTH] = { 0 };
-        const esp_err_t error                                = od2_ble_mesh_address_load(address);
-        if (error == ESP_OK) {
+        uint8_t            address[OD2_BLE_MESH_ADDRESS_LENGTH] = { 0 };
+        const od2_status_t error                                = od2_ble_mesh_address_load(address);
+        if (error == OD2_OK) {
             char text[18] = { 0 };
             if (prv_format_mesh_address(address, text, sizeof(text))) {
                 printf("meshaddr: %s (persisted; reboot required if changed)\r\n", text);
             } else {
                 puts("meshaddr: format failed");
             }
-        } else if (error == ESP_ERR_NVS_NOT_FOUND) {
+        } else if (error == STORAGE_BACKEND_NOT_FOUND) {
             puts("meshaddr: not configured");
         } else {
-            printf("meshaddr: invalid (%s)\r\n", esp_err_to_name(error));
+            printf("meshaddr: invalid (%s)\r\n", od2_status_name(error));
         }
         fflush(stdout);
         return;
@@ -159,18 +159,18 @@ static void prv_handle_mesh_address_command(char *line)
             fflush(stdout);
             return;
         }
-        const esp_err_t error = od2_ble_mesh_address_save(address);
-        if (error == ESP_OK) {
+        const od2_status_t error = od2_ble_mesh_address_save(address);
+        if (error == OD2_OK) {
             char text[18] = { 0 };
             if (prv_format_mesh_address(address, text, sizeof(text))) {
                 printf("meshaddr: set %s; reboot required\r\n", text);
             } else {
                 puts("meshaddr: set; reboot required");
             }
-        } else if (error == ESP_ERR_INVALID_ARG) {
+        } else if (error == OD2_ERR_INVALID_ARG) {
             puts("meshaddr: rejected (static random address required)");
         } else {
-            printf("meshaddr: rejected (%s)\r\n", esp_err_to_name(error));
+            printf("meshaddr: rejected (%s)\r\n", od2_status_name(error));
         }
         fflush(stdout);
         return;
@@ -186,21 +186,21 @@ static const od2_console_command_t s_mesh_address_console_command = {
 };
 
 /* 在终端启动前登记 Mesh 命令，保证通用终端只依赖命令表而不依赖 BLE 业务。 */
-esp_err_t od2_ble_register_console_commands(void)
+od2_status_t od2_ble_register_console_commands(void)
 {
-    const esp_err_t error = od2_console_register_command(&s_mesh_console_command);
-    if (error != ESP_OK) {
+    const od2_status_t error = od2_console_register_command(&s_mesh_console_command);
+    if (error != OD2_OK) {
         return error;
     }
     return od2_console_register_command(&s_mesh_address_console_command);
 }
 
-esp_err_t od2_ble_request_mesh_reset(void)
+od2_status_t od2_ble_request_mesh_reset(void)
 {
 #if CONFIG_APP_ENABLE_BLE_MESH
     return od2_ble_mesh_request_reset();
 #else
-    return ESP_ERR_NOT_SUPPORTED;
+    return OD2_ERR_NOT_SUPPORTED;
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
 }
 

@@ -43,3 +43,16 @@ Control 把受理结果、状态变化、动作终态等按值投递到固定的
 `keyboard_motion: query` 会立即回执并触发一帧状态。`keyboard_stepper_clear_fault=true` 只在反馈安全且硬件无故障时清除软件故障锁存。
 
 小桌板遇阻灵敏度通过 `keyboard_speed_loop_stall_level` 按 1～4 档设置，一档最灵敏（1000 raw）、二档 1400 raw（默认）、三档 1800 raw、四档最钝（2200 raw）；状态同时回读该字段，取值 0 表示当前阈值是现场自定义标定值、不属于任何档位。原始阈值字段 `keyboard_speed_loop_stall_current_raw` 继续保留用于精细标定（数值为母线电流阈值），同帧同时出现时由 raw 字段优先生效。
+
+
+## 移植边界与执行上下文
+
+| 所有者 | 负责 | 移植时不可改变的约定 |
+| --- | --- | --- |
+| Access Direct | 编解码、命令受理、状态投影、重组与有限步 TX 游标 | 快速池只投递/轮询一次 Host 工作，不在此处等待 NimBLE 锁。只有对应连接代次的真实 Host 结果才能推进游标。 |
+| Access Mesh | 厂商档位载荷、来源与 TID 去重、退网状态、重发策略 | 保留同步入站受理/回包；模型入站上下文只允许在该回调中借用。慢池启动/推进广播，保持同一 TID 共 5 次、间隔 200 ms，不把 SDK 提交等同于空口接收。 |
+| Access OTA | 静止准入、消息偏移/大小检查、请求/回复、目标摘要比较、选择写入启动元数据的时机 | 保留同一慢池成员，成功的状态发送才可触发运行镜像确认；只有查询为待验证且标记成功才记录 confirmed。SDK 拒绝的 BEGIN 仍返回原产品结果。 |
+| Network 原生后端 | Direct GATT/Host（含非阻塞 NPL 入口）、Mesh 模型与原生回调、OTA 备用分区/写入和标准库 SHA-256、Static OOB 的标准库运算 | 不引入业务线程、不保存临时回包上下文，不把 A 的命令映射换成 B 的 Desk 协议。 |
+| Platform / OSAL / Logging / Storage | 版本/蓝牙 MAC/启动随机数/重启；毫秒/微秒时钟、临界区、静态 FIFO；日志；类型化存储会话 | 命名仍由 OD2 决定。网口恢复工厂地址仍读取 `od2_ble/mesh_addr` 六字节 blob；升级记录仍为 `od2_ota/confirmed` u8、`update_id` 和 `version` 两个字符串。 |
+
+新平台需提供同一传输、错误值和生命周期契约；替换硬件后必须另做真实 GATT/Mesh 配网、升级与回滚、掉电恢复和并发时延验证。主机测试只验证合同，不代表空口或 Flash 实测。

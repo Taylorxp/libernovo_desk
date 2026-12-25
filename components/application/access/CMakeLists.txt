@@ -15,7 +15,7 @@ idf_component_register(
         "od2_hand_controller.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "ble"
-    REQUIRES esp_common
-    PRIV_REQUIRES app_update bsp bt cjson contracts core desk_ble_protocol device domain_services esp_app_format esp_hw_support esp_system esp_timer exchange freertos gn1650 log logging m0603 mbedtls network nvs_flash platform tasks)
+    REQUIRES esp_common contracts
+    PRIV_REQUIRES bsp cjson contracts core desk_ble_protocol device domain_services esp_app_format esp_system esp_timer exchange freertos gn1650 log logging m0603 network osal storage platform tasks)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_APP_ENABLE_BLE_MESH=$<BOOL:${CONFIG_APP_ENABLE_BLE_MESH}>)
