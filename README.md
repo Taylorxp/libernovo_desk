@@ -2,6 +2,8 @@
 
 面向 OD2 新板的 ESP32-S3 / ESP-IDF **6.0.3** C 固件。产品来自 `od2_ble`：保留 JCB35N 升降、M0603 小桌板独立通信、双轴档位/随动、GN1650 手控器、GP2AP04VT、双路压力膜、BLE Direct/Mesh/OTA 和 USB 诊断。架构采用单写者、事件驱动的分层控制；**不是另一款桌控 B 的固件或 OTA 兼容包**。
 
+默认六个应用工作者：M0603 link、Control、TOF、USB 诊断独立，快共享池 `od2_fast` 推进手控和 BLE Direct，慢共享池 `od2_bg` 推进 OTA/Mesh/偏好。没有通用 broker 中转线程：固定类型路由和独立 owner 保留命令、受理、终态与通知语义。NimBLE Host 仍是 SDK 自有线程；D2 开启不额外创建线程。
+
 ## 阅读顺序
 
 | 文档 | 回答的问题 |
@@ -22,10 +24,10 @@ Windows 在仓库根目录运行；使用已经安装的 ESP-IDF 6.0.3 工具链
 .\tools\windows\dev.cmd host
 ```
 
-`check` 针对本仓运行静态、格式与固件构建检查；`host` 运行五项真实 C 路径的主机边界检查，两者均不烧录、不监视串口或驱动实物。GitLab CI 仅手动验证，不发布；本次未触发。环境、单项入口和参数见[开发与交付门禁](docs/development/BUILD.md)及 [dev.ps1](tools/windows/dev.ps1)。`build/od2_new.bin` 是应用分区镜像，`build/factory.bin` 是包含多个区域的合并镜像，两者不可互换，也不能拿 B 的镜像交叉升级。布局见 [partitions.csv](partitions.csv)。
+`check` 针对本仓运行静态、格式与固件构建检查；`host` 运行八套真实 C 路径的主机边界检查，两者均不烧录、不监视串口或驱动实物。GitLab CI 仅手动验证，不发布；本次未触发。环境、单项入口和参数见[开发与交付门禁](docs/development/BUILD.md)及 [dev.ps1](tools/windows/dev.ps1)。`build/od2_new.bin` 是应用分区镜像，`build/factory.bin` 是包含多个区域的合并镜像，两者不可互换，也不能拿 B 的镜像交叉升级。布局见 [partitions.csv](partitions.csv)。
 
 ## 代码入口
 
-从 [main/app_main.c](main/app_main.c) 看启动和降级，从 [Control](components/core/od2_control/) 看业务仲裁，从 [Exchange](components/exchange/od2_exchange/) 看固定路由与背压，从 [Driver](components/driver/) 看器件私有协议。BLE 的 [SDK/Host](components/network/od2_ble_host/) 与[产品接入](components/access/od2_ble/)分开，USB [诊断命令](components/access/od2_diagnostics/)不属于 Control。运行时 BLE 编解码见 [desk_ble](components/network/desk_ble/)，线上字段定义见 [schema](proto/desk_ble_v1.proto)。USB 默认文本终端，可选 D2 的接口和状态/错误布局见 [D2 协议](docs/protocol/od2_binary_protocol_v2.zh.md)。
+从 [main/app_main.c](main/app_main.c) 看启动和降级，从 [Control](components/core/od2_control/) 看业务仲裁，从 [Exchange](components/exchange/od2_exchange/) 看固定路由与背压，从 [Driver](components/driver/) 看器件私有协议。BLE 的 [SDK/Host](components/network/od2_ble_host/) 与[产品接入](components/access/od2_ble/)分开，USB [诊断命令](components/access/od2_diagnostics/)不属于 Control。运行时 BLE 编解码见 [desk_ble](components/network/desk_ble/)，线上字段定义见 [schema](proto/desk_ble_v1.proto)。USB 默认文本终端，可选 D2 与文本共用同一诊断线程，接口和状态/错误布局见 [D2 协议](docs/protocol/od2_binary_protocol_v2.zh.md)。执行器及其固定成员见 [运行时](components/runtime/od2_work_pool/)。
 
 当前产品默认一路 TOF，配置见 [features.cmake](features.cmake)；小桌板普通命令上限 225 mm 与机械结构 230 mm 端值不可混用。编译通过不等于运动保护、回滚和射频并发已经本机实测。

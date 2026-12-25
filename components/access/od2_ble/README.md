@@ -2,6 +2,8 @@
 
 本组件是 BLE 产品接入：Direct 请求/事件、Mesh 档位策略、OTA 作业。唯一 NimBLE/GATT Host 属于 [network/od2_ble_host](../../network/od2_ble_host/)，通过固定 hooks 接入。默认同时启用 Direct 和 Mesh；`CONFIG_APP_ENABLE_BLE_MESH=OFF` 仅隔离直连诊断。本仓使用 ESP-IDF **6.0.3**；旧 A 材料所述某次 6.0.1 控制器库替换不属于本仓安装步骤。并发射频性能需上板验收，不擅自替换已安装 SDK。
 
+Direct 协议不再独占线程。P5 快组按固定步骤处理四槽 RX、通知、状态或分片；跨步持有一条已编码消息，Host 仅收到独立的一帧。入槽不是 SDK 成功，更不等于对端收到；以真实 SDK 回执推进片号、全量基线和 OTA 确认。慢 Flash/OTA 在 P3，原生 NimBLE 所有权仍在 Host。快组不等待 Host 互斥锁；本地 SDK NPL 适配仅影响构建副本，详见 [架构文档](../../../docs/ARCHITECTURE.md)。
+
 直连主广播固定使用蓝牙公共地址，携带 `OD_` 加完整蓝牙 MAC 的十五字符名称，scan response 携带 Desk Service UUID；GAP Device Name 保持同一名称。Mesh PB-ADV、PB-GATT 和 Proxy 扩展广播统一使用工厂分配且持久化到 NVS `od2_ble/mesh_addr` 的随机静态地址；该地址最高两位必须为 `11`，其余 46 位不得全为 0 或全为 1。启动时先校验并加载地址，再通过 `ble_hs_id_set_rnd()` 设置为 NimBLE 随机身份；地址缺失或非法时只禁用 Mesh，直连公共地址和电脑配对保持不变，地址修改后重启生效。
 
 Mesh PB-GATT 未配网名称使用独立前缀 `ODM_` 加公共蓝牙 MAC 后缀，便于和直连名称区分；该后缀不表示 Mesh 广播使用公共地址，PB-ADV 不携带可读设备名。共存时直连广播间隔为随机 60～100 ms，并在直连实例上请求 `+12 dBm` 发射功率，控制器实际选择值记录在 `BLE direct advertising power` 日志中；Mesh 广播仍使用不指定功率的控制器默认值。Mesh 网络消息改为底层单次发送，以增加直连广播机会并降低 Mesh 数据突发占用；配网 PB-ADV 的可靠重发和 Mesh Proxy 广播参数不受该配置影响。Mesh 初始化后恢复直连首选 MTU。连接后主动完成安全流程和 ATT MTU 交换；写入、状态和通知会从 NimBLE 连接同步实际 MTU，低于 160 时拒绝普通业务。
@@ -22,7 +24,7 @@ USB 终端命令 `meshaddr show` 显示 NVS 中保存的工厂地址，`meshaddr
 
 SW5 长按同时提交直连清配对和 Mesh 退网：`od2_ble_request_unpair()` 清除电脑绑定，`od2_ble_request_mesh_reset()` 通过后台的 Mesh 成员调用本地 Node Reset，清除 Mesh 网络密钥、AppKey、节点地址、模型绑定和序列号状态，完成后等待两秒再恢复 PB-ADV/PB-GATT 可配网广播。直连本地绑定删除后同样保持两秒静默再恢复 instance=2 广播，给 Adapter 和电脑系统留出完成解绑的时间。两项清理相互独立；Adapter 通知失败或发送队列排空超时不会阻止 Mesh 本地退网。只有直连绑定已清理且 Mesh 已退网或原本未配网时，手控器才显示 `bLE`；仅保留本机 IRK 和业务 NVS，不执行整库擦除。发送队列检查依赖本仓 ESP-IDF 6.0.3 NimBLE 私有接口（仅 Host 组件依赖），升级 IDF 时必须重新核对。
 
-解绑阶段使用临界区同步，NPL 事件仅由协议任务入队，在 Host 上下文删除记录，防止旧连接断线时重新持久化密钥。事件在 Host 初始化后从现有 NPL 池获取，正常停止和启动失败均归还。上述解绑状态机本身不另起 worker；本仓另有共享后台处理 OTA/Mesh/偏好。任务栈、Host 配置、队列和真实测量口径见[资源清单](../../../docs/RESOURCES.md)；静态栈无法证明最小实机余量。
+解绑阶段使用临界区同步，快组用可重试的零等待唤醒请求，复用静态 NPL 事件；Host 在自己的上下文删除记录，防止旧连接断线时重新持久化密钥。事件在 Host 初始化后从现有 NPL 池获取，正常停止或启动回滚必须等 SDK 停机成功后再归还；停机失败时拒绝重启复用，保留旧事件。上述解绑状态机本身不另起 worker；本仓另有共享后台处理 OTA/Mesh/偏好。任务栈、Host 配置、队列和真实测量口径见[资源清单](../../../docs/RESOURCES.md)；静态栈无法证明最小实机余量。
 
 若旧会话正传输 OTA，新解绑代或失效会话使尚未被领取的旧作业失效，由慢执行器处理取消/清理；已领取的 SDK 操作不能中途打断，已经成功切换启动分区的 FINISH 也不可因掉线撤销。结果仅在原会话仍匹配时发送。
 

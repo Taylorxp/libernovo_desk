@@ -10,32 +10,33 @@
 |---|---|---|
 |业务控制路径|Control 是业务命令准入、档位 / 随动仲裁的唯一写者。固定 Control 命令槽 12 个：普通 8、桌/板普通 STOP 各 1、桌/板紧停各 1；UP/DOWN(false) 松键归桌普通 STOP。|不是十二个任务或无限“可靠队列”。普通 FIFO；仅持久化等待期间允许停止先行；已成功受理的停止可作废此前排队、可能复动的运动，不通过取消试图撤销物理输出。|
 |定向结果|Direct 8 个有类型的通知槽，容纳受理结果、动作终态、状态或组件故障；Mesh 4 个本机档位通知槽。端点开放/关闭、有满/关闭/丢弃/已取/峰值/最长等待统计。另有本地童锁最新值邮箱（覆盖更新，不占 Control FIFO），由 Control 读取并发布业务快照。|Direct 四类消息**共享 8 槽**而非每类 8 槽；没有动态订阅者或通用 broker 中转任务。|
-|共享执行池|一个静态后台任务 `od2_bg`，P3、8192 B、任务通知唤醒或 10 ms 超时轮询；三个固定成员：OTA、Mesh、Prefs。每轮各执行一步，记录 calls、最长一步耗时与相邻调度间隔；USB status 还可看到共享池栈余量。|不是三条后台线程；慢 Flash/SDK 调用仍可能拉长同池其他成员的间隔，10 ms 不是所有成员的时限。|
+|共享执行池|快组 `od2_fast`：P5、8192 B、Hand/Direct；慢组 `od2_bg`：P3、8192 B、OTA/Mesh/Prefs。两组各一个静态 TCB/栈和通知。USB status 按成员给出 calls/max_step_us/max_gap_ms，两组分别给出 stack_free_bytes。|不是工作窃取或任意投递；同组串行，慢组的 10 ms、快组的 5 ms 回访/手控 10 ms 到期都不是实机最坏时限。|
 |持久化事务|一个不可覆盖请求槽内联复制双轴档位表或标量；支持小桌板速度、随动安全距离/高度差、桌速上限/运行速度、保存档位、压力膜门限七类。后台写原 NVS 键，Control 消费结果。偏好层只返回成功/失败，不越层改动活动档位或板轴设置。|七种意图共一个槽，不是七个同时写入，不是全系统所有 NVS 都迁移；电机配置和工厂身份仍由各自模块负责。|
 |OTA 输入所有权|协议任务把完整重组后的只读数据借给唯一 OTA 作业，持有至完成/回收；保留 session 标识。没有另开一份 8 KiB 入站缓冲。|不是流式并发接收任意多个更新，也不是断线可以撤销已经由 SDK 接纳的 Flash 操作。|
-|实时轴与可选服务|保留 M0603 独立 P7/4096 B；Control P6/6144、BLE 协议 P5/8192、USB Console P5/4096、手控 P4/3072、TOF P4/4096。D2 可选 P3/4096，默认未创建但数组常驻。|不是照搬 B 的 5 线程。目标默认 7 个应用 worker，总栈 37,888 B；计入可选 D2 的 8 块静态栈共 41,984 B。A 解除 3072 B broker 栈、新增 8192 B 慢工栈，净增 5120 B；其它段和 IPC 抵消与否看最终 ELF。|
+|独立实时轴与诊断|M0603 P7/4096 B、Control P6/6144 B、TOF P4/4096 B、USB P5/4096 B。D2 10ms 状态流开关只改变 USB 所有者的工作，不再有独立数组或任务。|加上两池共 6 条应用 worker，总栈 34,816 B；SDK main/idle/BT/timer 等另计。|
 
 源码：`components/exchange/od2_exchange`、`components/runtime/od2_work_pool`、`components/access/od2_ble`、`components/network/od2_ble_host`、`components/preferences/od2_AppStored`、`components/core/od2_control`。软实时改进先看阻塞隔离与可诊断性，不能据此宣称延迟已降低或 RAM 已节省。
 
 ## 最后一次目标构建对照（不是实机测试）
 
-验证对象：目标业务树 `0ba9a0c5` 加 B 格式化及私有具名结构后的代码，取该树对应构建目录 `build/` 的 **od2_new.elf、od2_new.bin、od2_new.map、partition-table.bin**，实际镜像描述版本为 `v1.0.1-15-g0ba9a0c-dirty`。版本由构建时 Git 描述生成；后续文档提交、重构提交或构建时间可影响新镜像摘要，不应要求包含本段说明的提交自报自身镜像指纹。
+实测对象：本轮生产代码 `f506eac` 与其验证过的 IDF 6.0.3/ESP32-S3 构建（版本字段、时间戳随文档提交可能变化）。对照是 A 自身和上一轮已交付的 `8c1ce79`；所有 DRAM 数均来自 ELF，不是推算的 free heap。
 
-|项目（B=字节）|A fb06f62c|目标|目标−A|
-|---|---:|---:|---:|
-|应用 BIN|906,976|909,920|+2,944|
-|同一 OTA 槽可用余量（非运行堆）|3,025,184|3,022,240|-2,944|
-|.dram0.data|21,911|24,231|+2,320|
-|.dram0.bss|104,536|105,672|+1,136|
-|静态 DRAM 合计|126,447|129,903|+3,456|
-|IRAM vectors + text|83,431|83,531|+100|
-|默认应用栈 / 含 D2 全部静态栈|32,768 / 36,864|37,888 / 41,984|+5,120 / +5,120|
-|自有组件（含 main、不含 vendored cJSON）/ 组件间直接边|26 / 79|28 / 96|+2 / +17|
+|资源（字节）|原 A `fb06f62c`|本轮之前 `8c1ce79`|双池 / 统一诊断|比本轮之前|
+|---|---:|---:|---:|---:|
+|应用 BIN|906,976|909,920|911,360|+1,440|
+|单个 OTA 槽余量|3,025,184|3,022,240|3,020,800|−1,440|
+|.dram0.data|21,911|24,231|24,231|0|
+|.dram0.bss|104,536|105,672|91,336|−14,336|
+|静态 DRAM 合计|126,447|129,903|115,567|**−14,336（14 KiB）**|
+|IRAM vectors + text|83,431|83,531|83,839|+308|
+|默认应用 worker 数|7|7|6|−1|
+|默认在用应用栈 / 所有已链接应用栈|32,768 / 36,864|37,888 / 41,984|34,816 / 34,816|−3,072 / −7,168|
+|自有组件 / 直接依赖边（不计 vendored cJSON）|26 / 79|28 / 96|28 / 97|0 / +1（Hand 私有依赖执行池）|
 
-- 目标 image SHA-256：`843d1e6848bf2ed8d0f570a52fb043d11e5a86f3dc7b88b8696279af02ca89c4`；目标 ELF 文件 SHA-256：`a69e10c45375b5eafff40fc10b7562f4ded15b60bae47919438131e0184e72c6`。
-- 分区表 SHA-256：`f6ab62d5812a25b53c76179a36823664ae673224f16cf0e7aea27377f9e6722b`，与 A 相同；生成的完整 SDK 配置与 A 逐键比对（差异项 0）。IDF 构建登记总组件含 SDK 与第三方共 166，不等于自有组件数。
-- ELF 符号（B）：exchange 的 bus_ 2260，池静态栈 8192、TCB 100、三个成员描述 72；OTA job_ 664，Control 持久化续接状态 persistence_ 96；RX 队列（含会话代次和对齐）2080。已计入 ELF 合计。
-- 上述结果不能当作最小可用堆或堆节省；它说明本次重构的收益是**分离阻塞、明确所有者与可验证的退压行为**，不是压缩体积的保证。
+- 账目：保留相当于旧 Direct 的 8 KiB 做快池，共享后不需独立手控 3 KiB 栈；D2 也不再静态预留 4 KiB。剩余净变化主要来自 TX 分片暂存从整消息容量缩到 509 B，另增 Host 的独立帧与回执。栈、控制块、工作区都已计入 ELF，不能在 14 KiB 之外再加一次。
+- ELF 符号（字节）：`fast_stack_`/`worker_stack_` 各 8,192；`fast_tcb_`/`worker_tcb_` 各 100；5 个槽的 `members_` 共 120。`tx_` 为 8,752（含 8,192 消息及 509 帧）；Host `io_` 为 536（含独立 509 B 帧及状态），两者互不借用。入站 4 槽 `s_rx_queue_storage` 2,080；保留 OTA 入站重组租约和原队列容量。
+- 分区产物 SHA-256 为 `f6ab62d5812a25b53c76179a36823664ae673224f16cf0e7aea27377f9e6722b`，布局不变。当前构建启用 1000 Hz tick，本地只在构建目录生成带零等待入口的 NPL 源，与原有 Mesh/I²C 适配并列；未写系统 IDF。
+- 当前证据仅限静态预算、编译及主机逻辑。USB 输出、JSON 编码/堆、SDK 负载和射频会拉长实际间隔；与同配置旧固件比较 P95/P99/最大值、各栈最低余量和最低堆后，再考虑缩栈。
 
 ## 1. 板级资源：外设的唯一用途
 
@@ -199,35 +200,37 @@ ESP-IDF 自带 `esp_idf_size --archives` 分析 A 的 MAP；BSS、DATA 是归属
 4. 对 `partition_table/partition-table.bin` 用当前 IDF 的 `components/partition_table/gen_esp32part.py` 解码，比较每项地址和大小；同时对源 `partitions.csv` 和产物记录哈希。配置变更后重核 `config/sdkconfig.json` 与实际发包/线程启动路径。
 5. 调整协议队列或线程前后保持硬件、数据负载、IDF/优化级别、Mesh/PSRAM 选项及 `proto on/off` 一致。镜像多出几百字节不等价于现场变慢，静态 RAM 多出几千字节也不等于系统必然缺堆。
 
-### 目标归档明细（与第 7 节 A 数据同口径）
+### 本轮双池目标归档（与第 7 节 A 同口径）
+
+按生产树 `f506eac` 对应 MAP 使用 `esp_idf_size --archives` 读取；Flash Code/Data 是归档归因，不是完整镜像的分区尺寸。
 
 |目标归档|BSS B|DATA B|Flash Code B|Flash Data B|
 |---|---:|---:|---:|---:|
-|libod2_ble.a|46398|304|18065|164|
+|libod2_ble.a|30427|304|18022|164|
 |libod2_m0603.a|5139|16|22177|304|
-|libod2_control.a|7881|32|9638|0|
+|libod2_work_pool.a|16712|8|983|21|
+|libod2_control.a|7881|32|9650|0|
 |libod2_tof.a|481|0|4888|10200|
 |libdesk_ble.a|0|0|12197|0|
-|libod2_work_pool.a|8368|8|630|21|
-|libod2_ble_host.a|1164|146|6420|128|
-|libod2_serial_protocol.a|4294|9|2521|512|
-|libod2_hand_controller.a|3249|4|2888|0|
-|libod2_console.a|4293|0|1188|0|
+|libod2_ble_host.a|1705|146|7384|128|
+|libod2_console.a|4385|0|1362|0|
 |libod2_pressure_guard.a|230|22|5186|0|
 |libod2_tof_service.a|4265|8|525|0|
-|libod2_follow_service.a|195|11|4245|0|
-|libod2_exchange.a|0|2260|1858|0|
-|libod2_diagnostics.a|1|0|3362|264|
+|libod2_follow_service.a|195|11|4257|0|
+|libod2_exchange.a|0|2260|1866|0|
+|libod2_diagnostics.a|1|0|3396|272|
+|libod2_serial_protocol.a|109|1|2445|512|
+|libod2_hand_controller.a|77|4|2830|0|
 |libod2_platform.a|26|8|2266|64|
 |libod2_keyboard.a|102|8|2242|0|
 |libod2_AppStored.a|0|52|2233|38|
 |libod2_gn1650.a|14|0|1575|48|
 |libod2_desk_service.a|55|8|1537|0|
-|libcjson.a|0|12|1275|0|
 |libod2_jcb35n.a|38|0|1111|8|
+|libcjson.a|0|12|1100|0|
 |libod2_keyboard_device.a|0|0|570|72|
 |libod2_config_store.a|0|0|420|0|
-|libmain.a|0|0|373|0|
+|libmain.a|0|0|411|0|
 |libod2_serial_port.a|2|0|341|0|
 |libod2_supervisor.a|88|8|242|0|
 |libble_mesh_protocol.a|0|0|204|0|

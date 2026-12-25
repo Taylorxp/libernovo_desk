@@ -85,19 +85,19 @@
 |编号 / 服务|对外合同|
 |---|---|
 |C01 BLE Direct 发现|唯一 NimBLE Host；直连公共地址与 OD_ 名称、服务 UUID；Mesh 单独随机静态地址、独立广播实例；仅凭广播名不判断实际地址类型。|
-|C02 GATT|加密身份特征读、请求特征写、响应特征通知；复用绑定、连接/断开、重新订阅、ATT MTU 协商与不足时拒绝。SDK 支持三个连接不表示三个并行应用会话。|
+|C02 GATT|加密身份特征读、请求特征写、响应特征通知；复用绑定、连接/断开、重新订阅、ATT MTU 协商与不足时拒绝。Direct 在快组推进，单片数据经固定 Host 帧槽非阻塞投递，由 NimBLE Host 执行 SDK 操作并公布结果；SDK 支持三个连接不表示三个并行应用会话。|
 |C03 入站帧|带会话消息标识、分片号、CRC、长度和重组超时。适配 DeskMessage / LegacyObject；能力和 ID 以实际解码、命令映射为准，不能仅据 .proto 认定已实现。|
-|C04 状态读与增量|GET_STATE、全量、增量、设备/启动标识、序号与基线序号；有效运动/错误/档位/传感器及兼容字段。源码基线全量 3000 ms、增量最小评估间隔 200 ms，事件可强制全量；不是固定每 500 ms 全量。|
+|C04 状态读与增量|GET_STATE、全量、增量、设备/启动标识、序号与基线序号；有效运动/错误/档位/传感器及兼容字段。全量 3000 ms、增量最小评估间隔 200 ms，事件可强制全量；全量分片以 SDK 成功返回时刻安排名义 100 ms 片间间隔，全部分片提交成功才更新对应状态基线。非固定每 500 ms 全量，也不是空口时限。|
 |C05 命令与事件|响应 request_id 关联受理，DeviceEvent / action_id 区分完成、停止取消、被取代、拒绝和故障；通知失败或断连不等价于客户端收到终态；高频帧不等价于业务可靠投递。|
 |C06 配对维护|解绑代次、通知、等待 TX 排空、断开、Host 删除本地电脑绑定、静默再广播；主动维护期间忽略旧消息，停止旧 OTA 会话，不擦业务 NVS；电脑系统端绑定不一定同步消失。|
 |C07 Mesh 入网与身份|Node、PB-ADV/PB-GATT、Proxy、Static OOB；工厂静态地址需合法、唯一、持久，缺失/非法只禁 Mesh。未配网使用 ODM_ 名称，工厂地址修改重启生效；不将密钥或 OOB 材料写入文档/日志。|
 |C08 Mesh 档位交换|Vendor SET / STATUS，载荷 7 B、线值 1～4（4 由 Control 作保留空操作）、32 位 TID；按源地址+TID 对近期窗口去重。一次本机运行最多五次同载荷同 TID、200 ms 间隔、后到档位替换旧事务；保存不广播。确认接收入队不等于两轴到位。|
 |C09 Mesh 退网|仅清入网密钥、绑定等 Mesh 状态；保留直连与业务配置；延迟恢复未配网广播。Mesh 单独退网与双清手势不同。|
 |C10 OTA|BEGIN 校验组件、目标大小、可写分区、摘要长度、运动快照；CHUNK 按连续偏移及剩余长度写；FINISH 核对长度和完整性、结束写、切启动槽、回执后重启。A 在启动末尾发现 pending_verify 后确认；不等同于所有设备健康/已验收，保存元数据不是物理试验。|
-|C11 USB 文本|USB Serial/JTAG，通过 help/version/reboot/proto；height、desk stop/retreat/gear、keyboard、pressure、status，motorlog/motorstatus/motorpid/motorcfg/motorsave，mesh、meshaddr。行编辑、文本与二进制共用一个输入所有者，不另开第二个读者。|
-|C12 USB D2|可选，默认 off；AA 55、长度、命令、payload 和小端 CRC16。状态 payload 59 B/帧 65 B，源码循环延时 10 ms（名义约 100 Hz，非硬期限），0x81 ACK / 0x82 ERROR。状态/错误/位置、电流、TOF、双路压力、档位；0x11 旧 Iq 突变门限不支持，保留字段不能充作实测值。|
+|C11 USB 文本|USB Serial/JTAG，通过 help/version/reboot/proto；height、desk stop/retreat/gear、keyboard、pressure、status，motorlog/motorstatus/motorpid/motorcfg/motorsave，mesh、meshaddr。文本与 D2 接收、解析、发送共用一个独立诊断工作者；SDK 日志不是业务 D2 发布者。长命令、日志或 USB 背压不进入共享池。|
+|C12 USB D2|可选，默认 off；AA 55、长度、命令、payload 和小端 CRC16。状态 payload 59 B/帧 65 B（不计原有 CRLF 前缀），USB 线程单字节读取前推进周期发布，写返回后等待名义 10 ms，无积压补发，实际间隔可因诊断命令或串口拥塞延长；0x0E 查询仍先状态后 ACK，0x81 ACK / 0x82 ERROR。状态/错误/位置、电流、TOF、双路压力、档位；0x11 旧 Iq 突变门限不支持，保留字段不能充作实测值。|
 |C13 储存与恢复|NVS 版本、长度和校验；保存四档、速度、门限、工厂 Mesh 地址、电机标定表及 OTA 元数据，维护哪些是 RAM-only 见资源表。NVS 无空页/不兼容版本时 A 启动路径可能重建分区，有丢配对/参数风险。|
-|C14 启动/降级/诊断|按资源独立记录 ready/failed、组件错误和变化；一项失败一般不阻止其余模块启动。桌面/小桌板/随动/压力/资源有状态读出；任务栈余量、堆数据须实际运行采集，不能把编译通过当通过保护验收。|
+|C14 启动/降级/诊断|按资源独立记录 ready/failed、组件错误和变化；一项失败一般不阻止其余模块启动。手控与 Direct 使用快池，OTA/Mesh/Prefs 使用慢池，M0603、Control、TOF 和 USB 诊断保留独立执行，默认共六个应用工作者；D2 开启不增加线程。桌面/小桌板/随动/压力/资源有状态读出；共享池成员耗时与相邻开始间隔、任务栈余量及堆数据须实际运行采集，不能把编译通过当通过保护验收。|
 
 ## 4. 验收建议
 
