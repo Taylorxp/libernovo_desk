@@ -23,8 +23,7 @@
 #include "od2_keyboard.h"
 #include "od2_pressure_guard.h"
 #include "od2_supervisor.h"
-#include "od2_sys_notify_bridge.h"
-#include "sys_notify.h"
+#include "od2_exchange.h"
 
 /* 从可修改输入行取出下一个空白分隔字段。 */
 static char *next_token(char **cursor)
@@ -61,13 +60,7 @@ static bool publish_console_command(const od2_command_t *command)
     if (command == NULL) {
         return false;
     }
-    const sys_notify_publish_t publish = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND },
-        .source_component = od2_notify_command_source(command->source),
-        .payload = command,
-        .payload_length = sizeof(*command),
-    };
-    return sys_notify_publish(&publish) == SYS_NOTIFY_RESULT_OK;
+    return od2_exchange_command(command);
 }
 
 /* 解析有符号十进制整数并拒绝尾随字符。 */
@@ -272,13 +265,11 @@ static void handle_status_command(char *line)
     od2_follow_status_t follow = { 0 };
     od2_control_snapshot_t control = { 0 };
     od2_system_snapshot_t system = { 0 };
-    sys_notify_statistics_t notify = { 0 };
     (void)od2_desk_service_snapshot(&desk);
     (void)od2_keyboard_snapshot(&keyboard);
     (void)od2_follow_service_get_status(&follow);
     (void)od2_control_snapshot(&control);
     (void)od2_supervisor_snapshot(&system);
-    (void)sys_notify_get_statistics(&notify);
     printf("desk: online=%u moving=%u height=%ldmm target_valid=%u target=%ldmm err=0x%02x\r\n",
            desk.online, desk.moving, (long)desk.height_mm, desk.target_valid, (long)desk.target_mm,
            desk.error_code);
@@ -311,11 +302,15 @@ static void handle_status_command(char *line)
            control.gear_action.gear);
     printf("components: ready=0x%04x failed=0x%04x\r\n",
            system.initialized_mask, system.failed_mask);
-    printf("notify: published=%lu delivered=%lu drops=%lu latency_ms=%lu\r\n",
-           (unsigned long)notify.published_count, (unsigned long)notify.delivered_count,
-           (unsigned long)(notify.no_slot_drop_count + notify.ingress_full_drop_count +
-                           notify.subscriber_full_drop_count + notify.unbound_drop_count),
-           (unsigned long)notify.maximum_processing_latency_ms);
+    static const char *const routes[] = {"control", "direct", "mesh"};
+    for (unsigned i = 0U; i < OD2_ENDPOINT_COUNT; i++) {
+        od2_route_stats_t route;
+        od2_exchange_statistics((od2_endpoint_t)i, &route);
+        printf("exchange.%s: offered=%lu delivered=%lu full=%lu closed=%lu purged=%lu peak=%lu max_wait_ms=%lu\r\n",
+               routes[i], (unsigned long)route.offered, (unsigned long)route.delivered,
+               (unsigned long)route.full, (unsigned long)route.closed, (unsigned long)route.discarded,
+               (unsigned long)route.peak, (unsigned long)route.max_wait_ms);
+    }
     printf("resource: heap=%lu min_heap=%lu stack_free=%u\r\n",
            (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size(),
            (unsigned)uxTaskGetStackHighWaterMark(NULL));

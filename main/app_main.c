@@ -23,7 +23,7 @@
 #include "od2_serial_protocol.h"
 #include "od2_supervisor.h"
 #include "od2_tof_service.h"
-#include "sys_notify.h"
+#include "od2_exchange.h"
 
 static const char *TAG = "od2_main";
 
@@ -41,10 +41,10 @@ static void init_nvs(void)
 /* 按依赖启动全部模块，任一失败只记录并继续。 */
 void app_main(void)
 {
-    const sys_notify_result_t notify_error = sys_notify_start();
-    od2_supervisor_record(OD2_COMPONENT_SYSTEM, notify_error == SYS_NOTIFY_RESULT_OK ? ESP_OK : ESP_FAIL);
-    if (notify_error != SYS_NOTIFY_RESULT_OK) {
-        APP_LOGE(TAG, "System notify initialization failed; continuing in degraded mode");
+    const bool exchange_ready = od2_exchange_start();
+    od2_supervisor_record(OD2_COMPONENT_SYSTEM, exchange_ready ? ESP_OK : ESP_FAIL);
+    if (!exchange_ready) {
+        APP_LOGE(TAG, "Static exchange initialization failed; continuing in degraded mode");
     }
     init_nvs();
     const od2_platform_init_result_t platform = od2_platform_init();

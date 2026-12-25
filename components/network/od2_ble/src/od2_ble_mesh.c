@@ -23,7 +23,7 @@
 #include "od2_contracts.h"
 #include "od2_events.h"
 #include "od2_supervisor.h"
-#include "sys_notify.h"
+#include "od2_exchange.h"
 
 /* 编译期关闭 Mesh 时提供安全空实现。 */
 #if !CONFIG_APP_ENABLE_BLE_MESH
@@ -58,7 +58,6 @@ void od2_ble_mesh_tick(uint32_t now_ms)
 #define MESH_RECENT_COUNT 16U
 #define MESH_PROVISION_RETRY_MS 10000U
 #define MESH_PROVISION_SETTLE_MS 2000U
-#define MESH_NOTIFY_QUEUE_LENGTH 4U
 #define MESH_OOB_TYPE_STATIC (1U << 0)
 #define MESH_BROADCAST_ATTEMPTS 5U
 #define MESH_BROADCAST_INTERVAL_MS 200U
@@ -95,11 +94,6 @@ static uint32_t s_last_prov_retry_ms;
 static uint32_t s_provisioning_due_ms;
 static bool s_provisioning_pending;
 static bool s_direct_connection_active;
-static StaticQueue_t s_notify_queue_control;
-static uint8_t s_notify_queue_storage[MESH_NOTIFY_QUEUE_LENGTH * sizeof(sys_notify_message_t)];
-static QueueHandle_t s_notify_queue;
-static bool s_notify_bound;
-static bool s_notify_subscribed;
 static portMUX_TYPE s_reset_lock = portMUX_INITIALIZER_UNLOCKED;
 static mesh_reset_phase_t s_reset_phase;
 static bool s_reset_success_pending;
@@ -230,14 +224,8 @@ static void transmit_gear_broadcast(uint8_t attempt)
 }
 
 /* 将本机档位变化编码一次，并启动同一载荷和 TID 的五次广播事务。 */
-static void gear_event_callback(const sys_notify_event_t *event, void *context)
+static void gear_event_callback(const od2_mesh_gear_event_t *gear_event)
 {
-    (void)context;
-    if (event == NULL || event->payload == NULL || event->payload_length != sizeof(od2_mesh_gear_event_t)) {
-        ESP_LOGW(TAG, "Mesh gear broadcast skipped reason=invalid_event");
-        return;
-    }
-    const od2_mesh_gear_event_t *gear_event = event->payload;
     if (!s_initialized || !esp_ble_mesh_node_is_provisioned()) {
         ESP_LOGW(TAG, "Mesh gear broadcast skipped gear=%u reason=not_ready", (unsigned)gear_event->gear);
         return;
@@ -313,17 +301,11 @@ static void model_callback(esp_ble_mesh_model_cb_event_t event, esp_ble_mesh_mod
         .int_value = packet.gear,
         .request_id = packet.tid,
     };
-    const sys_notify_publish_t publish = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND },
-        .source_component = SYS_NOTIFY_COMPONENT_MESH,
-        .payload = &command,
-        .payload_length = sizeof(command),
-    };
-    const sys_notify_result_t result = sys_notify_publish(&publish);
-    if (result != SYS_NOTIFY_RESULT_OK) {
+    const bool routed = od2_exchange_command(&command);
+    if (!routed) {
         ESP_LOGW(TAG, "Mesh gear command queue failed source=0x%04x gear=%u tid=%lu result=%d",
                  (unsigned)param->model_operation.ctx->addr, (unsigned)packet.gear,
-                 (unsigned long)packet.tid, (int)result);
+                 (unsigned long)packet.tid, (int)routed);
         return;
     }
     ESP_LOGI(TAG, "Mesh gear command queued source=0x%04x gear=%u tid=%lu",
@@ -372,27 +354,7 @@ static void config_callback(esp_ble_mesh_cfg_server_cb_event_t event, esp_ble_me
 }
 
 /* 对称释放 Mesh 组件的通知订阅和队列资源。 */
-static void release_notify_resources(void)
-{
-    if (s_notify_subscribed) {
-        (void)sys_notify_unsubscribe(
-            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_MESH_GEAR },
-            SYS_NOTIFY_COMPONENT_MESH);
-        s_notify_subscribed = false;
-    }
-    if (s_notify_queue == NULL) {
-        return;
-    }
-    while (uxQueueMessagesWaiting(s_notify_queue) > 0U) {
-        (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_MESH, 0U);
-    }
-    if (s_notify_bound) {
-        (void)sys_notify_unbind_queue(SYS_NOTIFY_COMPONENT_MESH, s_notify_queue);
-        s_notify_bound = false;
-    }
-    vQueueDelete(s_notify_queue);
-    s_notify_queue = NULL;
-}
+
 
 /* 手控器任务仅登记退网请求，由 BLE 协议任务执行协议栈操作。 */
 esp_err_t od2_ble_mesh_request_reset(void)
@@ -481,31 +443,12 @@ esp_err_t od2_ble_mesh_start(void)
     }
     ESP_LOGI(TAG, "Mesh Static OOB ready prefix=3210 oob_len=%u",
              (unsigned)OD2_MESH_STATIC_OOB_LENGTH);
-    s_notify_queue = xQueueCreateStatic(MESH_NOTIFY_QUEUE_LENGTH, sizeof(sys_notify_message_t),
-                                        s_notify_queue_storage, &s_notify_queue_control);
-    if (s_notify_queue == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    if (sys_notify_bind_queue(SYS_NOTIFY_COMPONENT_MESH, s_notify_queue) != SYS_NOTIFY_RESULT_OK) {
-        release_notify_resources();
-        return ESP_ERR_NO_MEM;
-    }
-    s_notify_bound = true;
-    const sys_notify_subscription_t gear_subscription = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_MESH_GEAR },
-        .subscriber_component = SYS_NOTIFY_COMPONENT_MESH,
-        .callback = gear_event_callback,
-    };
-    if (sys_notify_subscribe(&gear_subscription) != SYS_NOTIFY_RESULT_OK) {
-        release_notify_resources();
-        return ESP_FAIL;
-    }
-    s_notify_subscribed = true;
+    od2_exchange_open(OD2_ENDPOINT_MESH, true);
     if (esp_ble_mesh_register_prov_callback(prov_callback) != ESP_OK ||
         esp_ble_mesh_register_config_server_callback(config_callback) != ESP_OK ||
         esp_ble_mesh_register_custom_model_callback(model_callback) != ESP_OK ||
         esp_ble_mesh_init(&s_provisioning, &s_composition) != ESP_OK) {
-        release_notify_resources();
+        od2_exchange_open(OD2_ENDPOINT_MESH, false);
         return ESP_FAIL;
     }
     /* 只修改 Mesh 未配网名称，直连 GAP 与广播名称保持原值。 */
@@ -539,7 +482,7 @@ void od2_ble_mesh_stop(void)
     s_reset_phase = MESH_RESET_IDLE;
     s_reset_success_pending = false;
     portEXIT_CRITICAL(&s_reset_lock);
-    release_notify_resources();
+    od2_exchange_open(OD2_ENDPOINT_MESH, false);
 }
 
 /* 由现有协议任务推进到期重发，避免阻塞任务或新增定时任务。 */
@@ -586,7 +529,10 @@ void od2_ble_mesh_tick(uint32_t now_ms)
     if (!s_initialized) {
         return;
     }
-    (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_MESH, 0U);
+    od2_mesh_gear_event_t event;
+    if (od2_exchange_take_gear(&event)) {
+        gear_event_callback(&event);
+    }
     service_gear_broadcast(now_ms);
     service_mesh_reset();
     portENTER_CRITICAL(&s_reset_lock);

@@ -1,7 +1,5 @@
-# 主程序
+# 主程序：产品装配与启动
 
-`main` 是组合根，只负责 NVS 初始化、系统通知组件启动和组件启动顺序，不实现业务判断。
+[app_main.c](app_main.c) 是组合根：建立静态交换通道、初始化 NVS/板级资源、注册具体 M0603 适配器、启动各组件并记录降级。具体电机适配实现属于 [od2_keyboard_device](../components/device/od2_keyboard_device/)，而不是 Control 或 USB；[领域服务](../components/domain/)只面对小桌板语义。
 
-组件启动失败时由 `od2_supervisor_record()` 记录，随后继续启动其他组件并进入运行态。`app_main` 不因单个 UART、电机、TOF、BLE 或手控器失败而阻塞整机。
-
-当前启动顺序为：系统通知、NVS、平台、桌面、键盘小桌板驱动注册与启动、随动、统一控制、手控器、BLE、TOF、USB 终端。具体型号适配只存在于组合根，不进入应用组件。
+本机默认启动 USB 文本终端；D2 只注册命令，是否开始其工作者由运行时模式决定。组件记录 READY 表示其软件入口成功，而非传感器读数新鲜、两轴已经静止或 OTA 已获业务验收。实际启动先后及错误路径以本文件对应提交的 C 代码为准。见[总体架构](../docs/ARCHITECTURE.md)和[资源清单](../docs/RESOURCES.md)。

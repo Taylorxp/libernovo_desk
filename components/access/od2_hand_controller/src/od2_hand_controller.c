@@ -19,7 +19,7 @@
 #include "od2_events.h"
 #include "od2_follow_service.h"
 #include "od2_gn1650.h"
-#include "sys_notify.h"
+#include "od2_exchange.h"
 
 enum {
     HAND_TASK_STACK_BYTES = 3072U,
@@ -97,13 +97,7 @@ static void publish_command(const od2_command_t *source_command)
     }
     od2_command_t command = *source_command;
     command.source = OD2_SOURCE_HAND_CONTROLLER;
-    const sys_notify_publish_t publish = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND },
-        .source_component = SYS_NOTIFY_COMPONENT_HAND_CONTROLLER,
-        .payload = &command,
-        .payload_length = sizeof(command),
-    };
-    (void)sys_notify_publish(&publish);
+    (void)od2_exchange_command(&command);
 }
 
 /* 构造并发布一条手控器命令。 */

@@ -33,15 +33,13 @@
 #include "od2_follow_service.h"
 #include "od2_keyboard.h"
 #include "od2_supervisor.h"
-#include "od2_sys_notify_bridge.h"
 #include "od2_tof_service.h"
-#include "sys_notify.h"
+#include "od2_exchange.h"
 
 enum {
     BLE_FRAME_LIMIT = 509U,
     BLE_MESSAGE_LIMIT = 8192U,
     BLE_RX_QUEUE_LENGTH = 4U,
-    BLE_NOTIFY_QUEUE_LENGTH = 8U,
     BLE_PENDING_COUNT = 8U,
     BLE_PENDING_LIFETIME_MS = 180000U,
     BLE_NOTIFY_RETRY_TIMEOUT_MS = 100U,
@@ -94,11 +92,6 @@ static const char *TAG = "od2_ble_proto";
 static StaticQueue_t s_rx_queue_control;
 static uint8_t s_rx_queue_storage[BLE_RX_QUEUE_LENGTH * sizeof(direct_frame_item_t)];
 static QueueHandle_t s_rx_queue;
-static StaticQueue_t s_notify_queue_control;
-static uint8_t s_notify_queue_storage[BLE_NOTIFY_QUEUE_LENGTH * sizeof(sys_notify_message_t)];
-static QueueHandle_t s_notify_queue;
-static bool s_notify_bound;
-static uint8_t s_notify_subscription_mask;
 static direct_frame_item_t s_task_frame;
 static direct_frame_item_t s_submit_frame;
 static StaticTask_t s_task_control;
@@ -1186,13 +1179,7 @@ static esp_err_t submit_direct_command(const direct_command_request_t *request)
     }
     (void)snprintf(command.request_text, sizeof(command.request_text), "%s", action_id);
     remember_request(request->request_id, hash);
-    const sys_notify_publish_t publish = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND },
-        .source_component = od2_notify_command_source(command.source),
-        .payload = &command,
-        .payload_length = sizeof(command),
-    };
-    const esp_err_t error = sys_notify_publish(&publish) == SYS_NOTIFY_RESULT_OK ? ESP_OK : ESP_FAIL;
+    const esp_err_t error = od2_exchange_command(&command) ? ESP_OK : ESP_FAIL;
     if (error != ESP_OK) {
         char discarded_request_id[65];
         (void)take_request(hash, discarded_request_id);
@@ -1491,21 +1478,12 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
 }
 
 /* 配置状态受理后立即推送全量快照，周期广播继续作为兜底。 */
-static void state_changed_callback(const sys_notify_event_t *event, void *context)
-{
-    (void)event;
-    (void)context;
-    send_state(false);
-}
+
 
 /* 命令结果事件把控制层结果转换成 BLE 回执。 */
-static void result_callback(const sys_notify_event_t *event, void *context)
+static void result_callback(const od2_command_result_t *result)
 {
-    (void)context;
-    if (event == NULL || event->payload == NULL || event->payload_length != sizeof(od2_command_result_t)) {
-        return;
-    }
-    const od2_command_result_t *result = event->payload;
+
     if (result->source != OD2_SOURCE_BLE_DIRECT || result->request_id == 0U) {
         return;
     }
@@ -1525,13 +1503,9 @@ static void result_callback(const sys_notify_event_t *event, void *context)
 }
 
 /* 将已受理动作的终态失败关联回原 BLE 请求。 */
-static void operation_outcome_callback(const sys_notify_event_t *event, void *context)
+static void operation_outcome_callback(const od2_operation_outcome_t *outcome)
 {
-    (void)context;
-    if (event == NULL || event->payload == NULL || event->payload_length != sizeof(od2_operation_outcome_t)) {
-        return;
-    }
-    const od2_operation_outcome_t *outcome = event->payload;
+
     if (outcome->source != OD2_SOURCE_BLE_DIRECT || outcome->request_id == 0U) {
         return;
     }
@@ -1580,14 +1554,9 @@ static void operation_outcome_callback(const sys_notify_event_t *event, void *co
 }
 
 /* 组件故障通过 DeviceEvent 上报 OS。 */
-static void fault_callback(const sys_notify_event_t *event, void *context)
+static void fault_callback(const od2_component_fault_event_t *fault)
 {
-    (void)context;
-    if (event == NULL || event->payload == NULL || event->payload_length != sizeof(od2_component_fault_event_t)) {
-        return;
-    }
     char detail[96];
-    const od2_component_fault_event_t *fault = event->payload;
     (void)snprintf(detail, sizeof(detail), "component=%u;code=0x%08lx;esp_err=%s",
                    (unsigned)fault->component, (unsigned long)fault->os_error, esp_err_to_name(fault->esp_error));
     const desk_ble_message_t message = {
@@ -1672,7 +1641,15 @@ static void protocol_task(void *context)
         if (xQueueReceive(s_rx_queue, &s_task_frame, pdMS_TO_TICKS(20U)) == pdPASS) {
             process_frame(&s_task_frame);
         }
-        (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_BLE, 0U);
+        od2_notice_t notice;
+        if (od2_exchange_take_notice(&notice)) {
+            switch (notice.kind) {
+            case OD2_NOTICE_RESULT: result_callback(&notice.data.result); break;
+            case OD2_NOTICE_OUTCOME: operation_outcome_callback(&notice.data.outcome); break;
+            case OD2_NOTICE_STATE: send_state(false); break;
+            case OD2_NOTICE_FAULT: fault_callback(&notice.data.fault); break;
+            }
+        }
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
         tick_unpair(now_ms);
         /* MTU 重试复用既有协议循环与 Host 事件，不增加任务栈。 */
@@ -1701,42 +1678,7 @@ static void protocol_task(void *context)
 }
 
 /* 对称释放 BLE 协议组件的通知订阅和队列资源。 */
-static void release_notify_resources(void)
-{
-    if ((s_notify_subscription_mask & 0x01U) != 0U) {
-        (void)sys_notify_unsubscribe(
-            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND_RESULT },
-            SYS_NOTIFY_COMPONENT_BLE);
-    }
-    if ((s_notify_subscription_mask & 0x02U) != 0U) {
-        (void)sys_notify_unsubscribe(
-            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_SUPERVISOR, OD2_EVENT_COMPONENT_FAULT },
-            SYS_NOTIFY_COMPONENT_BLE);
-    }
-    if ((s_notify_subscription_mask & 0x04U) != 0U) {
-        (void)sys_notify_unsubscribe(
-            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_OPERATION_OUTCOME },
-            SYS_NOTIFY_COMPONENT_BLE);
-    }
-    if ((s_notify_subscription_mask & 0x08U) != 0U) {
-        (void)sys_notify_unsubscribe(
-            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_STATE_CHANGED },
-            SYS_NOTIFY_COMPONENT_BLE);
-    }
-    s_notify_subscription_mask = 0U;
-    if (s_notify_queue == NULL) {
-        return;
-    }
-    while (uxQueueMessagesWaiting(s_notify_queue) > 0U) {
-        (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_BLE, 0U);
-    }
-    if (s_notify_bound) {
-        (void)sys_notify_unbind_queue(SYS_NOTIFY_COMPONENT_BLE, s_notify_queue);
-        s_notify_bound = false;
-    }
-    vQueueDelete(s_notify_queue);
-    s_notify_queue = NULL;
-}
+
 
 esp_err_t od2_ble_protocol_start(void)
 {
@@ -1770,15 +1712,6 @@ esp_err_t od2_ble_protocol_start(void)
         s_rx_queue = NULL;
         return ESP_ERR_NO_MEM;
     }
-    s_notify_queue = xQueueCreateStatic(BLE_NOTIFY_QUEUE_LENGTH, sizeof(sys_notify_message_t),
-                                        s_notify_queue_storage, &s_notify_queue_control);
-    if (s_notify_queue == NULL) {
-        vQueueDelete(s_rx_queue);
-        s_rx_queue = NULL;
-        vSemaphoreDelete(s_send_lock);
-        s_send_lock = NULL;
-        return ESP_ERR_NO_MEM;
-    }
     uint8_t mac[6] = { 0 };
     (void)esp_read_mac(mac, ESP_MAC_BT);
     (void)snprintf(s_device_id, sizeof(s_device_id), "liber_od2_%02X%02X%02X%02X%02X%02X",
@@ -1786,71 +1719,7 @@ esp_err_t od2_ble_protocol_start(void)
                    (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
     (void)snprintf(s_boot_id, sizeof(s_boot_id), "%016llx",
                    (unsigned long long)(((uint64_t)esp_random() << 32U) | esp_random()));
-    if (sys_notify_bind_queue(SYS_NOTIFY_COMPONENT_BLE, s_notify_queue) != SYS_NOTIFY_RESULT_OK) {
-        release_notify_resources();
-        vQueueDelete(s_rx_queue);
-        s_rx_queue = NULL;
-        vSemaphoreDelete(s_send_lock);
-        s_send_lock = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-    s_notify_bound = true;
-    const sys_notify_subscription_t result_subscription = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND_RESULT },
-        .subscriber_component = SYS_NOTIFY_COMPONENT_BLE,
-        .callback = result_callback,
-    };
-    const sys_notify_subscription_t fault_subscription = {
-        .event_key = { SYS_NOTIFY_COMPONENT_SUPERVISOR, OD2_EVENT_COMPONENT_FAULT },
-        .subscriber_component = SYS_NOTIFY_COMPONENT_BLE,
-        .callback = fault_callback,
-    };
-    const sys_notify_subscription_t outcome_subscription = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_OPERATION_OUTCOME },
-        .subscriber_component = SYS_NOTIFY_COMPONENT_BLE,
-        .callback = operation_outcome_callback,
-    };
-    const sys_notify_subscription_t state_subscription = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_STATE_CHANGED },
-        .subscriber_component = SYS_NOTIFY_COMPONENT_BLE,
-        .callback = state_changed_callback,
-    };
-    if (sys_notify_subscribe(&result_subscription) != SYS_NOTIFY_RESULT_OK) {
-        release_notify_resources();
-        vQueueDelete(s_rx_queue);
-        s_rx_queue = NULL;
-        vSemaphoreDelete(s_send_lock);
-        s_send_lock = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-    s_notify_subscription_mask |= 0x01U;
-    if (sys_notify_subscribe(&fault_subscription) != SYS_NOTIFY_RESULT_OK) {
-        release_notify_resources();
-        vQueueDelete(s_rx_queue);
-        s_rx_queue = NULL;
-        vSemaphoreDelete(s_send_lock);
-        s_send_lock = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-    s_notify_subscription_mask |= 0x02U;
-    if (sys_notify_subscribe(&outcome_subscription) != SYS_NOTIFY_RESULT_OK) {
-        release_notify_resources();
-        vQueueDelete(s_rx_queue);
-        s_rx_queue = NULL;
-        vSemaphoreDelete(s_send_lock);
-        s_send_lock = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-    s_notify_subscription_mask |= 0x04U;
-    if (sys_notify_subscribe(&state_subscription) != SYS_NOTIFY_RESULT_OK) {
-        release_notify_resources();
-        vQueueDelete(s_rx_queue);
-        s_rx_queue = NULL;
-        vSemaphoreDelete(s_send_lock);
-        s_send_lock = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-    s_notify_subscription_mask |= 0x08U;
+    od2_exchange_open(OD2_ENDPOINT_DIRECT, true);
     s_started = true;
     s_task = xTaskCreateStatic(protocol_task, "ble_protocol", BLE_PROTOCOL_STACK_BYTES / sizeof(StackType_t), NULL,
                                BLE_PROTOCOL_PRIORITY, s_task_stack, &s_task_control);
@@ -1860,7 +1729,7 @@ esp_err_t od2_ble_protocol_start(void)
         s_rx_queue = NULL;
         vSemaphoreDelete(s_send_lock);
         s_send_lock = NULL;
-        release_notify_resources();
+        od2_exchange_open(OD2_ENDPOINT_DIRECT, false);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -1880,7 +1749,7 @@ void od2_ble_protocol_stop(void)
     s_last_full_state_seq = 0U;
     s_last_full_state_ms = 0U;
     s_last_delta_eval_ms = 0U;
-    release_notify_resources();
+    od2_exchange_open(OD2_ENDPOINT_DIRECT, false);
     vQueueDelete(s_rx_queue);
     s_rx_queue = NULL;
     vSemaphoreDelete(s_send_lock);

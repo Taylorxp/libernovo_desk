@@ -7,8 +7,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "od2_events.h"
-#include "od2_sys_notify_bridge.h"
-#include "sys_notify.h"
+#include "od2_exchange.h"
 
 static const char *TAG = "od2_supervisor";
 static od2_component_state_t s_states[OD2_COMPONENT_COUNT];
@@ -32,13 +31,7 @@ void od2_supervisor_record(od2_component_t component, esp_err_t error)
             .esp_error = error,
             .os_error = OD2_ERROR_COMPONENT_INIT_FAILED,
         };
-        const sys_notify_publish_t publish = {
-            .event_key = { SYS_NOTIFY_COMPONENT_SUPERVISOR, OD2_EVENT_COMPONENT_FAULT },
-            .source_component = od2_notify_component(component),
-            .payload = &event,
-            .payload_length = sizeof(event),
-        };
-        (void)sys_notify_publish(&publish);
+        (void)od2_exchange_fault(&event);
     }
 }
 

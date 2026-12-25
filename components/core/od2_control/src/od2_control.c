@@ -23,12 +23,10 @@
 #include "od2_app_stored.h"
 #include "od2_pressure_guard.h"
 #include "od2_control_console.h"
-#include "od2_sys_notify_bridge.h"
 #include "od2_tof_service.h"
-#include "sys_notify.h"
+#include "od2_exchange.h"
 
 enum {
-    CONTROL_EVENT_QUEUE_LENGTH = 8U,
     CONTROL_TASK_STACK_BYTES = 6144U,
     CONTROL_TASK_PRIORITY = 6U,
     CONTROL_TICK_MS = 10U,
@@ -101,11 +99,6 @@ typedef struct gear_motion_state {
 } gear_motion_state_t;
 
 static const char *TAG = "od2_control";
-static StaticQueue_t s_event_queue_control;
-static uint8_t s_event_queue_storage[CONTROL_EVENT_QUEUE_LENGTH * sizeof(sys_notify_message_t)];
-static QueueHandle_t s_event_queue;
-static bool s_notify_bound;
-static bool s_notify_subscribed;
 static StaticTask_t s_task_control;
 static StackType_t s_task_stack[CONTROL_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_task;
@@ -335,19 +328,7 @@ static bool is_reserved_gear_command(const od2_command_t *command)
 }
 
 /* 由控制组件发布一项小型状态或结果事件。 */
-static void publish_control_event(uint16_t event_id, const void *payload, size_t length)
-{
-    const sys_notify_publish_t publish = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, event_id },
-        .source_component = SYS_NOTIFY_COMPONENT_CONTROL,
-        .payload = payload,
-        .payload_length = length,
-    };
-    const sys_notify_result_t result = sys_notify_publish(&publish);
-    if (result != SYS_NOTIFY_RESULT_OK) {
-        APP_LOGW(TAG, "Control event publish failed event_id=%u result=%d", (unsigned)event_id, (int)result);
-    }
-}
+
 
 /* 把已受理的配置命令映射为统一状态变化位。 */
 static uint32_t prv_state_change_mask(od2_command_type_t type)
@@ -387,7 +368,7 @@ static void publish_state_changed(uint32_t changed_mask)
         .changed_mask = changed_mask,
         .sequence = ++s_state_change_sequence,
     };
-    publish_control_event(OD2_EVENT_STATE_CHANGED, &event, sizeof(event));
+    (void)od2_exchange_state(&event);
 }
 
 /* 将控制任务内的档位和速度配置复制为 BLE 可安全读取的快照。 */
@@ -463,7 +444,7 @@ static void publish_result(const od2_command_t *command, esp_err_t error, uint32
     } else {
         s_last_command_outcome = OD2_COMMAND_OUTCOME_NONE;
     }
-    publish_control_event(OD2_EVENT_COMMAND_RESULT, &result, sizeof(result));
+    (void)od2_exchange_result(&result);
 }
 
 /* 把内部错误组合归并为稳定的命令终态。 */
@@ -499,7 +480,7 @@ static void publish_operation_outcome(const control_operation_t *operation,
         .outcome = command_outcome,
     };
     (void)snprintf(outcome.action_id, sizeof(outcome.action_id), "%s", operation->action_id);
-    publish_control_event(OD2_EVENT_OPERATION_OUTCOME, &outcome, sizeof(outcome));
+    (void)od2_exchange_outcome(&outcome);
 }
 
 /* 结束一次动作记录并发送终态；重复调用不会重复报告。 */
@@ -555,18 +536,7 @@ static void begin_operation(control_operation_t *operation,
 }
 
 /* 发布随动开关变化，供 BLE 和诊断模块同步。 */
-static void publish_follow_event(void)
-{
-    od2_follow_status_t status = { 0 };
-    if (!od2_follow_service_get_status(&status)) {
-        return;
-    }
-    const od2_follow_event_t event = {
-        .follow_enabled = status.follow_enabled,
-        .state = status.state,
-    };
-    publish_control_event(OD2_EVENT_FOLLOW_CHANGED, &event, sizeof(event));
-}
+
 
 /* 消费一次随动终态；发布后保留 ON，由下一次桌高变化触发新周期。 */
 static void prv_service_follow_outcome(void)
@@ -589,7 +559,7 @@ static void prv_service_follow_outcome(void)
              (unsigned)status.completion_success, (unsigned long)status.completion_os_error,
              (unsigned)status.follow_enabled);
     finish_operation(&s_follow_operation, status.completion_error, status.completion_os_error);
-    publish_follow_event();
+    /* 随动状态可由同一业务快照读取。 */
 }
 
 /* 更新随动开关，失败时保持原值。 */
@@ -597,7 +567,7 @@ static esp_err_t set_follow_flags(bool follow_enabled)
 {
     const esp_err_t error = od2_follow_service_set_enabled(follow_enabled);
     if (error == ESP_OK) {
-        publish_follow_event();
+        /* 随动状态可由同一业务快照读取。 */
     }
     return error;
 }
@@ -637,15 +607,7 @@ static void abandon_follow_after_replacement(od2_command_type_t replacement)
 }
 
 /* 在控制任务上下文消费一条统一命令。 */
-static void command_event_callback(const sys_notify_event_t *event, void *context)
-{
-    (void)context;
-    if (!s_started || event == NULL || event->payload == NULL ||
-        event->payload_length != sizeof(od2_command_t)) {
-        return;
-    }
-    execute_command((const od2_command_t *)event->payload, true);
-}
+
 
 /* 执行档位保存，保存当前桌面高度和小桌板位置。 */
 static esp_err_t save_gear(uint8_t gear)
@@ -1576,7 +1538,7 @@ static void execute_command(const od2_command_t *command, bool publish)
                  (unsigned)command->int_value, (unsigned long)command->request_id);
         if (command->source != OD2_SOURCE_BLE_MESH) {
             const od2_mesh_gear_event_t gear_event = { .gear = (uint8_t)command->int_value };
-            publish_control_event(OD2_EVENT_MESH_GEAR, &gear_event, sizeof(gear_event));
+            (void)od2_exchange_gear(&gear_event);
         }
     }
     refresh_control_snapshot();
@@ -1703,7 +1665,10 @@ static void control_task(void *context)
     (void)context;
     uint32_t last_resource_ms = 0U;
     while (s_started) {
-        (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_CONTROL, pdMS_TO_TICKS(CONTROL_TICK_MS));
+        od2_command_t command;
+        if (od2_exchange_take_command(&command, CONTROL_TICK_MS)) {
+            execute_command(&command, true);
+        }
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
         od2_desk_service_tick(now_ms);
         od2_keyboard_tick(now_ms);
@@ -1780,27 +1745,7 @@ static void control_task(void *context)
 }
 
 /* 对称释放控制组件的通知订阅和队列资源。 */
-static void release_notify_resources(void)
-{
-    if (s_event_queue == NULL) {
-        return;
-    }
-    if (s_notify_subscribed) {
-        (void)sys_notify_unsubscribe(
-            (sys_notify_event_key_t){ SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND },
-            SYS_NOTIFY_COMPONENT_CONTROL);
-        s_notify_subscribed = false;
-    }
-    while (uxQueueMessagesWaiting(s_event_queue) > 0U) {
-        (void)sys_notify_process_next(SYS_NOTIFY_COMPONENT_CONTROL, 0U);
-    }
-    if (s_notify_bound) {
-        (void)sys_notify_unbind_queue(SYS_NOTIFY_COMPONENT_CONTROL, s_event_queue);
-        s_notify_bound = false;
-    }
-    vQueueDelete(s_event_queue);
-    s_event_queue = NULL;
-}
+
 
 esp_err_t od2_control_start(void)
 {
@@ -1847,26 +1792,7 @@ esp_err_t od2_control_start(void)
         };
         (void)od2_desk_service_handle(&run_command);
     }
-    s_event_queue = xQueueCreateStatic(CONTROL_EVENT_QUEUE_LENGTH, sizeof(sys_notify_message_t),
-                                       s_event_queue_storage, &s_event_queue_control);
-    if (s_event_queue == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    if (sys_notify_bind_queue(SYS_NOTIFY_COMPONENT_CONTROL, s_event_queue) != SYS_NOTIFY_RESULT_OK) {
-        release_notify_resources();
-        return ESP_ERR_NO_MEM;
-    }
-    s_notify_bound = true;
-    const sys_notify_subscription_t subscription = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND },
-        .subscriber_component = SYS_NOTIFY_COMPONENT_CONTROL,
-        .callback = command_event_callback,
-    };
-    if (sys_notify_subscribe(&subscription) != SYS_NOTIFY_RESULT_OK) {
-        release_notify_resources();
-        return ESP_ERR_NO_MEM;
-    }
-    s_notify_subscribed = true;
+    od2_exchange_open(OD2_ENDPOINT_CONTROL, true);
     s_started = true;
     s_motion_ready_logged = false;
     s_pressure_protection_suppressed = false;
@@ -1887,7 +1813,7 @@ esp_err_t od2_control_start(void)
                                CONTROL_TASK_PRIORITY, s_task_stack, &s_task_control);
     if (s_task == NULL) {
         s_started = false;
-        release_notify_resources();
+        od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -1908,7 +1834,7 @@ void od2_control_stop(void)
     prv_reset_tof_distance_history();
     /* 任务退出后取消随动并结束未完成请求，防止重复启动继承旧请求。 */
     cancel_follow_cycle();
-    release_notify_resources();
+    od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
     APP_LOGI(TAG, "Follow outcome tracking stopped");
 }
 

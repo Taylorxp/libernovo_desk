@@ -23,9 +23,8 @@
 #include "od2_keyboard.h"
 #include "od2_pressure_guard.h"
 #include "od2_serial_port.h"
-#include "od2_sys_notify_bridge.h"
 #include "od2_tof_service.h"
-#include "sys_notify.h"
+#include "od2_exchange.h"
 
 enum {
     PROTOCOL_TASK_STACK_BYTES = 4096U,
@@ -263,13 +262,7 @@ static void publish_state(void)
 /* 构造并发布一条控制命令；返回 false 表示系统通知不可用。 */
 static bool publish_command(const od2_command_t *command)
 {
-    const sys_notify_publish_t publish = {
-        .event_key = { SYS_NOTIFY_COMPONENT_CONTROL, OD2_EVENT_COMMAND },
-        .source_component = od2_notify_command_source(command->source),
-        .payload = command,
-        .payload_length = sizeof(*command),
-    };
-    return sys_notify_publish(&publish) == SYS_NOTIFY_RESULT_OK;
+    return od2_exchange_command(command);
 }
 
 /* 发布命令并按结果回复。 */
