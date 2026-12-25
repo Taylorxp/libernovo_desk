@@ -32,6 +32,10 @@ with tempfile.TemporaryDirectory(prefix="od2-routes-") as td:
 #include <string.h>
 #include "od2_exchange.h"
 uint32_t clock_tick;
+static bool normal_take(od2_command_t *c, uint32_t timeout) {
+    od2_delivery_t d; if (!od2_exchange_take_command(&d,timeout)) return false;
+    assert(!d.canceled);*c=d.command; return true;
+}
 int main(void) {
     od2_command_t x={.type=OD2_CMD_STATE_QUERY},y={0};
     od2_route_stats_t stats;
@@ -43,13 +47,13 @@ int main(void) {
         assert(od2_exchange_command(&x));assert(!od2_exchange_command(&x));
         x.type=OD2_CMD_KEYBOARD_EMERGENCY_STOP; assert(od2_exchange_command(&x));assert(!od2_exchange_command(&x));
         ++clock_tick;
-        for(unsigned i=0; i<8; ++i){assert(od2_exchange_take_command(&y,0)&&y.request_id==i&&y.type==OD2_CMD_STATE_QUERY);}
-        assert(od2_exchange_take_command(&y,0)&&y.type==OD2_CMD_DESK_EMERGENCY_STOP);
-        assert(od2_exchange_take_command(&y,0)&&y.type==OD2_CMD_KEYBOARD_EMERGENCY_STOP);
-        assert(!od2_exchange_take_command(&y,0));x.type=OD2_CMD_STATE_QUERY;
+        for(unsigned i=0; i<8; ++i){assert(normal_take(&y,0)&&y.request_id==i&&y.type==OD2_CMD_STATE_QUERY);}
+        assert(normal_take(&y,0)&&y.type==OD2_CMD_DESK_EMERGENCY_STOP);
+        assert(normal_take(&y,0)&&y.type==OD2_CMD_KEYBOARD_EMERGENCY_STOP);
+        assert(!normal_take(&y,0));x.type=OD2_CMD_STATE_QUERY;
     }
     assert(od2_exchange_command(&x));od2_exchange_open(OD2_ENDPOINT_CONTROL,false);
-    od2_exchange_open(OD2_ENDPOINT_CONTROL,true);assert(!od2_exchange_take_command(&y,0));
+    od2_exchange_open(OD2_ENDPOINT_CONTROL,true);assert(!normal_take(&y,0));
     od2_exchange_statistics(OD2_ENDPOINT_CONTROL,&stats);
     assert(stats.closed==1 && stats.full==300 && stats.peak==10 && stats.discarded==1 && stats.delivered==1000 && stats.max_wait_ms==1);
     od2_mesh_gear_event_t gear={0},out={0}; od2_exchange_open(OD2_ENDPOINT_MESH,true);
@@ -68,6 +72,34 @@ int main(void) {
     first.source=OD2_SOURCE_HAND_CONTROLLER;assert(od2_exchange_result(&first));assert(!od2_exchange_take_notice(&notice));
     for(int i=0;i<8;++i)assert(od2_exchange_state(&state));assert(!od2_exchange_state(&state));
     od2_exchange_open(OD2_ENDPOINT_DIRECT,false); assert(!od2_exchange_fault(&fault));
+    /* During persistence, STOP can overtake, but old motor intents never restart afterwards. */
+    x.type=OD2_CMD_KEYBOARD_POSITION; assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_STATE_QUERY; assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_DESK_GEAR_RUN; x.int_value=2; assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_DESK_STOP; assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_DESK_UP;x.bool_value=true;assert(od2_exchange_command(&x));
+    assert(od2_exchange_take_stop(&y)&&y.type==OD2_CMD_DESK_STOP);
+    x.type=OD2_CMD_KEYBOARD_HOME;assert(od2_exchange_command(&x)); /* concurrent newer intent */
+    od2_exchange_finish_stop(true);
+    od2_delivery_t d;
+    assert(od2_exchange_take_command(&d,0)&&d.canceled&&d.command.type==OD2_CMD_KEYBOARD_POSITION);
+    assert(normal_take(&y,0)&&y.type==OD2_CMD_STATE_QUERY);
+    assert(od2_exchange_take_command(&d,0)&&d.canceled&&d.command.type==OD2_CMD_DESK_GEAR_RUN);
+    assert(normal_take(&y,0)&&y.type==OD2_CMD_DESK_UP);
+    assert(normal_take(&y,0)&&y.type==OD2_CMD_KEYBOARD_HOME);
+    assert(!od2_exchange_take_stop(&y));
+    x.type=OD2_CMD_FOLLOW_SET;x.bool_value=true;assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_KEYBOARD_EMERGENCY_STOP;assert(od2_exchange_command(&x));
+    assert(od2_exchange_take_stop(&y)); od2_exchange_finish_stop(false);
+    assert(normal_take(&y,0)&&y.type==OD2_CMD_FOLLOW_SET);
+    x.type=OD2_CMD_STATE_QUERY;for(int i=0;i<8;i++)assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_DESK_DOWN;x.bool_value=false;assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_KEYBOARD_STOP;assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_DESK_EMERGENCY_STOP;assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_KEYBOARD_EMERGENCY_STOP;assert(od2_exchange_command(&x));
+    assert(od2_exchange_take_stop(&y)&&y.type==OD2_CMD_DESK_DOWN&&!y.bool_value);
+    od2_exchange_finish_stop(true);
+    od2_exchange_statistics(OD2_ENDPOINT_CONTROL,&stats);assert(stats.peak==12);
     return 0;
 }"""
     src = tmp / "test.c"

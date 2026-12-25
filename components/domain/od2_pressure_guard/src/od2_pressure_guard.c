@@ -11,7 +11,7 @@
 #include "app_log.h"
 #include "bsp_pressure_film.h"
 #include "freertos/FreeRTOS.h"
-#include "nvs.h"
+#include "od2_persist_jobs.h"
 #include "od2_board.h"
 
 /** 压力膜保护参数；delta 沿用参考工程默认值，最终值需实机标定。 */
@@ -50,8 +50,6 @@ enum {
 };
 
 /* 压力膜防撞档位的 NVS 持久化：独立命名空间只保存触发偏差原始值。 */
-#define PRESSURE_FILM_NVS_NAMESPACE "od2_press"
-#define PRESSURE_FILM_NVS_KEY_DELTA  "delta"
 
 /** 小桌板停稳位置容差，单位 mm。 */
 static const float s_tray_still_mm = 0.1F;
@@ -1110,15 +1108,8 @@ static void prv_publish_telemetry(void)
 /* 从 NVS 加载触发偏差；无记录或越界值回退到默认档位并记录原因。 */
 static uint16_t prv_load_delta_from_nvs(void)
 {
-    nvs_handle_t handle = 0;
-
-    if (nvs_open(PRESSURE_FILM_NVS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK) {
-        /* 首次上电无命名空间属正常情况，静默使用默认档位。 */
-        return PRESSURE_FILM_DELTA_RAW;
-    }
     uint16_t stored_raw = 0;
-    const esp_err_t error = nvs_get_u16(handle, PRESSURE_FILM_NVS_KEY_DELTA, &stored_raw);
-    nvs_close(handle);
+    const esp_err_t error = od2_pressure_pref_read(&stored_raw);
     if (error != ESP_OK || stored_raw < OD2_PRESSURE_DELTA_MIN_RAW ||
         stored_raw > OD2_PRESSURE_DELTA_MAX_RAW) {
         APP_LOGW(TAG, "Pressure delta in NVS invalid error=%d stored=%u, fallback to default",
@@ -1129,33 +1120,23 @@ static uint16_t prv_load_delta_from_nvs(void)
 }
 
 /* 档位换算为触发偏差后立即写 NVS；保存失败时保持旧偏差并返回错误。 */
-esp_err_t od2_pressure_guard_set_level(uint8_t level)
+esp_err_t od2_pressure_guard_prepare_level(uint8_t level, uint16_t *delta)
 {
-    const uint16_t delta_raw = od2_pressure_level_delta_raw(level);
-
-    if (delta_raw == 0U) {
+    if (delta == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!s_is_started) {
-        return ESP_ERR_INVALID_STATE;
+    *delta = od2_pressure_level_delta_raw(level);
+    if (*delta == 0U) {
+        return ESP_ERR_INVALID_ARG;
     }
-    nvs_handle_t handle = 0;
-    esp_err_t error = nvs_open(PRESSURE_FILM_NVS_NAMESPACE, NVS_READWRITE, &handle);
-    if (error == ESP_OK) {
-        error = nvs_set_u16(handle, PRESSURE_FILM_NVS_KEY_DELTA, delta_raw);
-        if (error == ESP_OK) {
-            error = nvs_commit(handle);
-        }
-        nvs_close(handle);
-    }
-    if (error != ESP_OK) {
-        APP_LOGE(TAG, "Pressure level save failed level=%u error=%d", (unsigned)level, (int)error);
-        return error;
-    }
-    /* 与 tick 同为控制任务上下文串行执行，直接更新保护判定使用的偏差。 */
-    s_guard.delta_raw = delta_raw;
-    APP_LOGI(TAG, "Pressure level set level=%u delta=%u", (unsigned)level, (unsigned)delta_raw);
-    return ESP_OK;
+    return s_is_started ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+void od2_pressure_guard_apply_saved_level(uint16_t delta)
+{
+    /* 只从 Control 的 durable-success continuation 调用；失败不改变保护阈值。 */
+    s_guard.delta_raw = delta;
+    APP_LOGI(TAG, "Persisted pressure delta applied delta=%u", (unsigned)delta);
 }
 
 /* 受理单路手动空载校准；只在空闲且该路未校准时接受，结果由 tick 推进并写入遥测。 */

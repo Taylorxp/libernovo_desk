@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { OD2_WORK_OTA, OD2_WORK_MESH, OD2_WORK_COUNT } od2_work_slot_t;
+typedef enum { OD2_WORK_OTA, OD2_WORK_MESH, OD2_WORK_PREFS, OD2_WORK_COUNT } od2_work_slot_t;
 typedef void (*od2_work_step_t)(uint32_t now_ms);
 typedef struct { uint32_t calls, max_step_us, max_gap_ms; } od2_work_stats_t;
 

@@ -104,7 +104,9 @@ void od2_pressure_guard_set_protection_enabled(bool protection_enabled);
  * @note 只能在控制任务上下文调用（与 od2_pressure_guard_tick 串行）；
  *       NVS 保存失败时保持旧偏差不变并返回错误。
  */
-esp_err_t od2_pressure_guard_set_level(uint8_t level);
+esp_err_t od2_pressure_guard_prepare_level(uint8_t level, uint16_t *delta);
+/** 只在原 NVS 保存成功后由 Control 应用；不在工作线程修改保护状态。 */
+void od2_pressure_guard_apply_saved_level(uint16_t delta);
 
 /**
  * @brief 重新采集单路压力膜空载基准，成功后替换旧基准（可高可低）。

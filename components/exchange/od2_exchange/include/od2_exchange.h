@@ -39,7 +39,14 @@ typedef struct {
 bool od2_exchange_start(void);
 void od2_exchange_open(od2_endpoint_t endpoint, bool open);
 bool od2_exchange_command(const od2_command_t *command);
-bool od2_exchange_take_command(od2_command_t *command, uint32_t timeout_ms);
+typedef struct {
+    od2_command_t command;
+    bool canceled;
+} od2_delivery_t;
+bool od2_exchange_take_command(od2_delivery_t *delivery, uint32_t timeout_ms);
+/** 仅 Control 等待配置写时使用；dispatch 成败必须随后交给 finish_stop。 */
+bool od2_exchange_take_stop(od2_command_t *stop);
+void od2_exchange_finish_stop(bool dispatched);
 bool od2_exchange_result(const od2_command_result_t *result);
 bool od2_exchange_outcome(const od2_operation_outcome_t *outcome);
 bool od2_exchange_state(const od2_state_changed_event_t *state);

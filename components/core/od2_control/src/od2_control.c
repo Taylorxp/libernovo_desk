@@ -21,6 +21,8 @@
 #include "od2_follow_service.h"
 #include "od2_keyboard.h"
 #include "od2_app_stored.h"
+#include "od2_persist_jobs.h"
+#include <stdatomic.h>
 #include "od2_pressure_guard.h"
 #include "od2_control_console.h"
 #include "od2_tof_service.h"
@@ -102,7 +104,12 @@ static const char *TAG = "od2_control";
 static StaticTask_t s_task_control;
 static StackType_t s_task_stack[CONTROL_TASK_STACK_BYTES / sizeof(StackType_t)];
 static TaskHandle_t s_task;
-static bool s_started;
+static atomic_bool s_started;
+/* 以下状态只由 Control 读写，worker 永不访问业务命令或设备。 */
+static struct {
+    bool pending, prewrite, publish, online;
+    od2_command_t command;
+} persistence_;
 static bool s_motion_ready_logged;
 static bool s_pressure_protection_suppressed;
 static gear_phase_t s_gear_phase;
@@ -141,7 +148,9 @@ static float s_tof_distance_history_mm[CONTROL_TOF_HISTORY_FRAMES];
 static size_t s_tof_distance_history_count;
 static uint32_t s_tof_distance_history_sample_ms;
 
-static void execute_command(const od2_command_t *command, bool publish);
+static bool execute_command(const od2_command_t *command, bool publish);
+static void after_dispatch(const od2_command_t *command, bool publish, esp_err_t error, uint32_t now_ms);
+static void finish_effects(const od2_command_t *command, esp_err_t error, uint32_t os_error, uint32_t now_ms);
 static void cancel_gear_sequence(void);
 static void abandon_gear_after_replacement(od2_command_type_t replacement);
 static bool is_desk_motion(od2_command_type_t type);
@@ -610,7 +619,7 @@ static void abandon_follow_after_replacement(od2_command_type_t replacement)
 
 
 /* 执行档位保存，保存当前桌面高度和小桌板位置。 */
-static esp_err_t save_gear(uint8_t gear)
+static esp_err_t prepare_gear(uint8_t gear, od2_persist_request_t *request)
 {
     if (gear < 1U || gear > OD2_GEAR_COUNT) {
         return ESP_ERR_INVALID_ARG;
@@ -621,21 +630,10 @@ static esp_err_t save_gear(uint8_t gear)
         !od2_keyboard_snapshot(&keyboard) || !keyboard.origin_valid || keyboard.position_mm < 0.0F) {
         return ESP_ERR_INVALID_STATE;
     }
-    const uint16_t previous_height_mm = s_gear_height_mm[gear - 1U];
-    const float previous_keyboard_mm = s_gear_keyboard_mm[gear - 1U];
-    s_gear_height_mm[gear - 1U] = (uint16_t)desk.height_mm;
-    s_gear_keyboard_mm[gear - 1U] = fminf(keyboard.position_mm, od2_keyboard_command_max_mm());
-    const esp_err_t error = od2_app_stored_save_gears(s_gear_height_mm, s_gear_keyboard_mm);
-    if (error != ESP_OK) {
-        s_gear_height_mm[gear - 1U] = previous_height_mm;
-        s_gear_keyboard_mm[gear - 1U] = previous_keyboard_mm;
-        refresh_control_snapshot();
-        return error;
-    }
-    refresh_control_snapshot();
-    APP_LOGI(TAG, "Gear saved index=%u height=%u keyboard=%.1f", (unsigned)gear,
-             (unsigned)s_gear_height_mm[gear - 1U], (double)s_gear_keyboard_mm[gear - 1U]);
-    APP_LOGI(TAG, "Mesh gear broadcast skipped reason=gear_save gear=%u", (unsigned)gear);
+    memcpy(request->heights, s_gear_height_mm, sizeof(request->heights));
+    memcpy(request->positions, s_gear_keyboard_mm, sizeof(request->positions));
+    request->heights[gear - 1U] = (uint16_t)desk.height_mm;
+    request->positions[gear - 1U] = fminf(keyboard.position_mm, od2_keyboard_command_max_mm());
     return ESP_OK;
 }
 
@@ -1324,18 +1322,12 @@ static esp_err_t dispatch_command(const od2_command_t *command)
         return od2_follow_service_set_height_delta((uint16_t)command->int_value);
     }
     /* 压力膜档位由保护组件自行换算偏差并写入 NVS，不进入应用参数表。 */
-    if (command->type == OD2_CMD_PRESSURE_LEVEL) {
-        return od2_pressure_guard_set_level((uint8_t)command->int_value);
-    }
     /* 压力膜空载校准由保护组件在控制任务上下文推进，基准只在内存中生效。 */
     if (command->type == OD2_CMD_PRESSURE_CALIBRATE_A) {
         return od2_pressure_guard_calibrate(0U);
     }
     if (command->type == OD2_CMD_PRESSURE_CALIBRATE_B) {
         return od2_pressure_guard_calibrate(1U);
-    }
-    if (command->type == OD2_CMD_DESK_GEAR_SAVE) {
-        return save_gear((uint8_t)command->int_value);
     }
     if (command->type == OD2_CMD_DESK_GEAR_RUN) {
         return start_gear((uint8_t)command->int_value);
@@ -1360,10 +1352,10 @@ static esp_err_t dispatch_command(const od2_command_t *command)
 }
 
 /* 执行命令并完成状态变化、持久化、广播和统一回执。 */
-static void execute_command(const od2_command_t *command, bool publish)
+static bool execute_command(const od2_command_t *command, bool publish)
 {
     if (command == NULL) {
-        return;
+        return false;
     }
     control_command_history_entry_t *history = prv_find_command_history(command);
     if (history != NULL) {
@@ -1373,13 +1365,13 @@ static void execute_command(const od2_command_t *command, bool publish)
             }
             APP_LOGW(TAG, "Command rejected: request id reused with different payload type=%u",
                      (unsigned)command->type);
-            return;
+            return false;
         }
         if (publish) {
             publish_result(command, history->error, history->os_error);
         }
         APP_LOGI(TAG, "Duplicate command returned from history type=%u", (unsigned)command->type);
-        return;
+        return false;
     }
     if (command->request_text[0] != '\0') {
         prv_record_command_history(command, ESP_OK, OD2_ERROR_NONE);
@@ -1390,7 +1382,7 @@ static void execute_command(const od2_command_t *command, bool publish)
             publish_result(command, ESP_ERR_INVALID_STATE, OD2_ERROR_HOMING_IN_PROGRESS);
         }
         APP_LOGW(TAG, "Command rejected during homing calibration type=%u", (unsigned)command->type);
-        return;
+        return false;
     }
     const bool same_keyboard_speed =
         command->type == OD2_CMD_KEYBOARD_SPEED &&
@@ -1414,7 +1406,7 @@ static void execute_command(const od2_command_t *command, bool publish)
         }
         APP_LOGI(TAG, "Duplicate setting ignored type=%u value=%ld", (unsigned)command->type,
                  (long)command->int_value);
-        return;
+        return false;
     }
     if (is_reserved_gear_command(command)) {
         control_operation_t noop = { 0 };
@@ -1424,7 +1416,7 @@ static void execute_command(const od2_command_t *command, bool publish)
             publish_result(command, ESP_OK, OD2_ERROR_NONE);
         }
         APP_LOGD(TAG, "Gear 4 reserved no-op");
-        return;
+        return false;
     }
     /* 压力膜保护进行中拒绝新的运动命令；停止命令放行并请求取消回升。 */
     if (od2_pressure_guard_blocks_command(command)) {
@@ -1432,7 +1424,7 @@ static void execute_command(const od2_command_t *command, bool publish)
             publish_result(command, ESP_ERR_INVALID_STATE, OD2_ERROR_PRESSURE_PROTECTION);
         }
         APP_LOGW(TAG, "Command blocked by pressure protection type=%u", (unsigned)command->type);
-        return;
+        return false;
     }
     const bool is_guarded_motion = is_desk_motion(command->type) ||
                                    command->type == OD2_CMD_DESK_GEAR_RUN ||
@@ -1442,7 +1434,7 @@ static void execute_command(const od2_command_t *command, bool publish)
         if (publish) {
             publish_result(command, ESP_ERR_INVALID_STATE, OD2_ERROR_BUSY);
         }
-        return;
+        return false;
     }
     /* 桌面服务首次可受理时记录一次就绪日志，便于核对显示与按键同步。 */
     if (is_desk_motion(command->type) && !s_motion_ready_logged) {
@@ -1458,16 +1450,38 @@ static void execute_command(const od2_command_t *command, bool publish)
                 publish_result(command, ESP_ERR_INVALID_STATE,
                                keyboard.homing_failed ? OD2_ERROR_KEYBOARD_FAULT : OD2_ERROR_KEYBOARD_NOT_HOMED);
             }
-            return;
+            return false;
         }
         if (command->type == OD2_CMD_KEYBOARD_POSITION && !keyboard.origin_valid) {
             if (publish) {
                 publish_result(command, ESP_ERR_INVALID_STATE, OD2_ERROR_KEYBOARD_NOT_HOMED);
             }
-            return;
+            return false;
         }
     }
-    esp_err_t error = dispatch_command(command);
+    if (command->type == OD2_CMD_PRESSURE_LEVEL || command->type == OD2_CMD_DESK_GEAR_SAVE) {
+        od2_persist_request_t request = { .type = command->type };
+        esp_err_t error = command->type == OD2_CMD_PRESSURE_LEVEL
+            ? od2_pressure_guard_prepare_level((uint8_t)command->int_value, &request.value)
+            : prepare_gear((uint8_t)command->int_value, &request);
+        if (error == ESP_OK && persistence_.online && od2_persist_jobs_submit(&request)) {
+            persistence_.pending = true;
+            persistence_.prewrite = true;
+            persistence_.publish = publish;
+            persistence_.command = *command;
+        } else {
+            after_dispatch(command, publish, error == ESP_OK ? ESP_ERR_INVALID_STATE : error, now_ms);
+        }
+        return false;
+    }
+    const esp_err_t error = dispatch_command(command);
+    after_dispatch(command, publish, error, now_ms);
+    return error == ESP_OK;
+}
+
+/** 完成设备侧受理后保留 A 的 ACK 时点；档位保存、压力等级的调用点在 durable completion 之后。 */
+static void after_dispatch(const od2_command_t *command, bool publish, esp_err_t error, uint32_t now_ms)
+{
     uint32_t os_error = error == ESP_OK ? OD2_ERROR_NONE : OD2_ERROR_UNSUPPORTED;
     if (is_follow_command(command->type) && error != ESP_OK) {
         os_error = OD2_ERROR_BUSY;
@@ -1515,25 +1529,23 @@ static void execute_command(const od2_command_t *command, bool publish)
         command->type == OD2_CMD_KEYBOARD_EMERGENCY_STOP) {
         finish_operation(&s_keyboard_operation, ESP_OK, finish_error);
     }
-    const uint32_t state_change_mask = prv_state_change_mask(command->type);
+    bool scalar = true;
     if (command->type == OD2_CMD_KEYBOARD_SPEED) {
         s_app_stored.keyboard_speed_rpm = (uint16_t)command->int_value;
-        error = od2_app_stored_save_speed((uint16_t)command->int_value);
     } else if (command->type == OD2_CMD_FOLLOW_SAFE_DISTANCE) {
         s_app_stored.keyboard_follow_safe_distance_mm = (uint8_t)command->int_value;
-        error = od2_app_stored_save_follow_safe_distance((uint8_t)command->int_value);
     } else if (command->type == OD2_CMD_FOLLOW_HEIGHT_DELTA) {
         s_app_stored.keyboard_follow_height_delta_mm = (uint16_t)command->int_value;
-        error = od2_app_stored_save_follow_height_delta((uint16_t)command->int_value);
     } else if (command->type == OD2_CMD_DESK_SPEED_LIMIT) {
         s_app_stored.desk_speed_limit = (uint8_t)command->int_value;
         s_app_stored.desk_speed_limit_valid = true;
-        error = od2_app_stored_save_desk_speed_limit((uint8_t)command->int_value);
     } else if (command->type == OD2_CMD_DESK_RUN_SPEED) {
         s_app_stored.desk_run_speed = (uint8_t)command->int_value;
         s_app_stored.desk_run_speed_valid = true;
-        error = od2_app_stored_save_desk_run_speed((uint8_t)command->int_value);
-    } else if (command->type == OD2_CMD_DESK_GEAR_RUN) {
+    } else {
+        scalar = false;
+    }
+    if (command->type == OD2_CMD_DESK_GEAR_RUN) {
         APP_LOGI(TAG, "Gear run accepted source=%u gear=%u request_id=%lu", (unsigned)command->source,
                  (unsigned)command->int_value, (unsigned long)command->request_id);
         if (command->source != OD2_SOURCE_BLE_MESH) {
@@ -1541,6 +1553,23 @@ static void execute_command(const od2_command_t *command, bool publish)
             (void)od2_exchange_gear(&gear_event);
         }
     }
+    if (scalar) {
+        const od2_persist_request_t request = { .type = command->type, .value = (uint16_t)command->int_value };
+        if (persistence_.online && od2_persist_jobs_submit(&request)) {
+            persistence_.pending = true;
+            persistence_.prewrite = false;
+            persistence_.command = *command;
+            return;
+        }
+        error = ESP_ERR_INVALID_STATE;
+    }
+    finish_effects(command, error, os_error, now_ms);
+}
+
+/** 单写者消费实际结果；后台不会操作运动、保护或客户端 ACK。 */
+static void finish_effects(const od2_command_t *command, esp_err_t error, uint32_t os_error, uint32_t now_ms)
+{
+    const uint32_t state_change_mask = prv_state_change_mask(command->type);
     refresh_control_snapshot();
     if (state_change_mask != 0U) {
         publish_state_changed(state_change_mask);
@@ -1659,15 +1688,64 @@ static void prv_sync_pressure_protection(const od2_desk_snapshot_t *desk, uint32
              (unsigned long)now_ms);
 }
 
+/** 取走唯一完成结果，事务令牌未回收前不消费新的普通命令。 */
+static void service_persistence(void)
+{
+    od2_persist_request_t request;
+    esp_err_t error;
+    if (!persistence_.pending || !od2_persist_jobs_take(&request, &error)) {
+        return;
+    }
+    persistence_.pending = false;
+    const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if (persistence_.prewrite) {
+        if (error == ESP_OK && request.type == OD2_CMD_DESK_GEAR_SAVE) {
+            memcpy(s_gear_height_mm, request.heights, sizeof(request.heights));
+            memcpy(s_gear_keyboard_mm, request.positions, sizeof(request.positions));
+            APP_LOGI(TAG, "Gear persisted gear=%u", (unsigned)persistence_.command.int_value);
+        } else if (error == ESP_OK && request.type == OD2_CMD_PRESSURE_LEVEL) {
+            od2_pressure_guard_apply_saved_level(request.value);
+        }
+        after_dispatch(&persistence_.command, persistence_.publish, error, now);
+    } else {
+        finish_effects(&persistence_.command, error, OD2_ERROR_NONE, now);
+    }
+}
+
+/** 持久化等待期间只让停机超车；不跨越停机重放旧运动，未被受理的停机不会误取消旧请求。 */
+static void service_input(void)
+{
+    if (persistence_.pending) {
+        od2_command_t stop;
+        if (od2_exchange_take_stop(&stop)) {
+            const bool dispatched = execute_command(&stop, true);
+            od2_exchange_finish_stop(dispatched);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(CONTROL_TICK_MS));
+        }
+        return;
+    }
+    od2_delivery_t delivery;
+    if (od2_exchange_take_command(&delivery, CONTROL_TICK_MS)) {
+        if (delivery.canceled && prv_find_command_history(&delivery.command) == NULL) {
+            publish_result(&delivery.command, ESP_ERR_INVALID_STATE, OD2_ERROR_CANCELED_BY_STOP);
+        } else {
+            (void)execute_command(&delivery.command, true);
+        }
+    }
+}
+
 /* 控制任务消费命令、推进状态机和联动反馈。 */
 static void control_task(void *context)
 {
     (void)context;
     uint32_t last_resource_ms = 0U;
-    while (s_started) {
-        od2_command_t command;
-        if (od2_exchange_take_command(&command, CONTROL_TICK_MS)) {
-            execute_command(&command, true);
+    while (s_started || persistence_.pending) {
+        service_persistence();
+        if (s_started) {
+            service_input();
+        } else {
+            vTaskDelay(1);
         }
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
         od2_desk_service_tick(now_ms);
@@ -1792,6 +1870,8 @@ esp_err_t od2_control_start(void)
         };
         (void)od2_desk_service_handle(&run_command);
     }
+    persistence_.online = od2_persist_jobs_start();
+    persistence_.pending = false;
     od2_exchange_open(OD2_ENDPOINT_CONTROL, true);
     s_started = true;
     s_motion_ready_logged = false;
@@ -1813,6 +1893,9 @@ esp_err_t od2_control_start(void)
                                CONTROL_TASK_PRIORITY, s_task_stack, &s_task_control);
     if (s_task == NULL) {
         s_started = false;
+        if (persistence_.online) {
+            od2_persist_jobs_stop();
+        }
         od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
         return ESP_ERR_NO_MEM;
     }
@@ -1825,6 +1908,14 @@ void od2_control_stop(void)
         return;
     }
     s_started = false;
+    od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
+    while (eTaskGetState(s_task) != eSuspended) {
+        vTaskDelay(1);
+    }
+    if (persistence_.online) {
+        od2_persist_jobs_stop();
+        persistence_.online = false;
+    }
     vTaskDelete(s_task);
     s_task = NULL;
     od2_pressure_guard_stop();

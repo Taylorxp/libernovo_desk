@@ -8,20 +8,21 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
-enum { COMMAND_ORDINARY = 8, COMMAND_SLOTS = COMMAND_ORDINARY + 2, DIRECT_SLOTS = 8, MESH_SLOTS = 4 };
+enum { COMMAND_ORDINARY = 8, COMMAND_SLOTS = COMMAND_ORDINARY + 4, DIRECT_SLOTS = 8, MESH_SLOTS = 4 };
 typedef struct {
     bool open;
     uint8_t head, count;
     od2_route_stats_t stats;
 } route_t;
-typedef struct { od2_command_t value; TickType_t tick; } command_slot_t;
+typedef struct { od2_command_t value; TickType_t tick; bool canceled, candidate; } command_slot_t;
 typedef struct { od2_notice_t value; TickType_t tick; } direct_slot_t;
 typedef struct { od2_mesh_gear_event_t value; TickType_t tick; } mesh_slot_t;
 static route_t routes_[OD2_ENDPOINT_COUNT];
 static command_slot_t commands_[COMMAND_SLOTS];
+static uint8_t order_[COMMAND_SLOTS];
 static direct_slot_t notices_[DIRECT_SLOTS];
 static mesh_slot_t gears_[MESH_SLOTS];
-static unsigned usage_[3];
+static unsigned usage_[5];
 static portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
 static StaticSemaphore_t wake_store_;
 static SemaphoreHandle_t wake_;
@@ -30,6 +31,9 @@ static SemaphoreHandle_t wake_;
 bool od2_exchange_start(void)
 {
     if (wake_ == NULL) {
+        for (unsigned i = 0; i < COMMAND_SLOTS; ++i) {
+            order_[i] = i;
+        }
         wake_ = xSemaphoreCreateBinaryStatic(&wake_store_);
     }
     return wake_ != NULL;
@@ -47,7 +51,7 @@ void od2_exchange_open(od2_endpoint_t id, bool open)
         r->head = 0;
         r->count = 0;
         if (id == OD2_ENDPOINT_CONTROL) {
-            usage_[0] = usage_[1] = usage_[2] = 0;
+            for (unsigned i = 0; i < 5U; ++i) { usage_[i] = 0; }
         }
     }
     r->open = open;
@@ -85,12 +89,16 @@ static void release(route_t *r, unsigned cap, TickType_t age)
 }
 
 /* 给两个轴各保留一个急停准入名额。按原先后执行，以免早先的运动在急停后重放。 */
-static unsigned command_class(od2_command_type_t type)
+static unsigned command_class(const od2_command_t *cmd)
 {
-    if (type == OD2_CMD_DESK_EMERGENCY_STOP) {
-        return 1U;
+    switch (cmd->type) {
+    case OD2_CMD_DESK_EMERGENCY_STOP: return 1U;
+    case OD2_CMD_KEYBOARD_EMERGENCY_STOP: return 2U;
+    case OD2_CMD_DESK_STOP: return 3U;
+    case OD2_CMD_KEYBOARD_STOP: return 4U;
+    case OD2_CMD_DESK_UP: case OD2_CMD_DESK_DOWN: return cmd->bool_value ? 0U : 3U;
+    default: return 0U;
     }
-    return type == OD2_CMD_KEYBOARD_EMERGENCY_STOP ? 2U : 0U;
 }
 
 bool od2_exchange_command(const od2_command_t *value)
@@ -98,13 +106,16 @@ bool od2_exchange_command(const od2_command_t *value)
     if (value == NULL || wake_ == NULL) {
         return false;
     }
-    const unsigned group = command_class(value->type);
+    const unsigned group = command_class(value);
     const TickType_t now = xTaskGetTickCount();
     portENTER_CRITICAL(&lock_);
     const int i = reserve(&routes_[OD2_ENDPOINT_CONTROL], COMMAND_SLOTS, usage_[group] < (group ? 1U : COMMAND_ORDINARY));
     if (i >= 0) {
-        commands_[i].value = *value;
-        commands_[i].tick = now;
+        command_slot_t *slot = &commands_[order_[i]];
+        slot->value = *value;
+        slot->tick = now;
+        slot->canceled = false;
+        slot->candidate = false;
         usage_[group]++;
     }
     portEXIT_CRITICAL(&lock_);
@@ -114,16 +125,17 @@ bool od2_exchange_command(const od2_command_t *value)
     return i >= 0;
 }
 
-static bool try_command(od2_command_t *value)
+static bool try_command(od2_delivery_t *value)
 {
     route_t *r = &routes_[OD2_ENDPOINT_CONTROL];
     const TickType_t now = xTaskGetTickCount();
     bool ok = false;
     portENTER_CRITICAL(&lock_);
     if (r->count) {
-        command_slot_t *slot = &commands_[r->head];
-        *value = slot->value;
-        usage_[command_class(value->type)]--;
+        command_slot_t *slot = &commands_[order_[r->head]];
+        value->command = slot->value;
+        value->canceled = slot->canceled;
+        usage_[command_class(&slot->value)]--;
         release(r, COMMAND_SLOTS, now - slot->tick);
         ok = true;
     }
@@ -131,7 +143,7 @@ static bool try_command(od2_command_t *value)
     return ok;
 }
 
-bool od2_exchange_take_command(od2_command_t *value, uint32_t timeout_ms)
+bool od2_exchange_take_command(od2_delivery_t *value, uint32_t timeout_ms)
 {
     if (value == NULL || wake_ == NULL) {
         return false;
@@ -141,6 +153,67 @@ bool od2_exchange_take_command(od2_command_t *value, uint32_t timeout_ms)
     }
     (void)xSemaphoreTake(wake_, pdMS_TO_TICKS(timeout_ms));
     return try_command(value);
+}
+
+/** 显式的新运动意图；策略只在写入期间有 STOP 超车且真实 dispatch 成功时生效。 */
+static bool can_start_motion(const od2_command_t *cmd)
+{
+    switch (cmd->type) {
+    case OD2_CMD_DESK_UP: case OD2_CMD_DESK_DOWN: return cmd->bool_value;
+    case OD2_CMD_DESK_HEIGHT:
+    case OD2_CMD_DESK_MEMORY_RUN: case OD2_CMD_DESK_OBSTACLE_RETRACT:
+    case OD2_CMD_KEYBOARD_POSITION: case OD2_CMD_KEYBOARD_HOME:
+        return true;
+    case OD2_CMD_DESK_GEAR_RUN: return cmd->int_value != 4;
+    case OD2_CMD_FOLLOW_SET: return cmd->bool_value;
+    default: return false;
+    }
+}
+
+bool od2_exchange_take_stop(od2_command_t *stop)
+{
+    if (!stop) {
+        return false;
+    }
+    route_t *r = &routes_[OD2_ENDPOINT_CONTROL];
+    const TickType_t now = xTaskGetTickCount();
+    bool found = false;
+    portENTER_CRITICAL(&lock_);
+    for (unsigned k = 0U; k < r->count; k++) {
+        const uint8_t index = order_[(r->head + k) % COMMAND_SLOTS];
+        command_slot_t *slot = &commands_[index];
+        const unsigned group = command_class(&slot->value);
+        if (group == 0U) {
+            continue;
+        }
+        *stop = slot->value;
+        for (unsigned j = k; j > 0U; j--) {
+            const uint8_t prev = order_[(r->head + j - 1U) % COMMAND_SLOTS];
+            commands_[prev].candidate = can_start_motion(&commands_[prev].value);
+            order_[(r->head + j) % COMMAND_SLOTS] = prev;
+        }
+        order_[r->head] = index;
+        usage_[group]--;
+        release(r, COMMAND_SLOTS, now - slot->tick);
+        found = true;
+        break;
+    }
+    portEXIT_CRITICAL(&lock_);
+    return found;
+}
+
+void od2_exchange_finish_stop(bool dispatched)
+{
+    portENTER_CRITICAL(&lock_);
+    route_t *r = &routes_[OD2_ENDPOINT_CONTROL];
+    for (unsigned k = 0; k < r->count; ++k) {
+        command_slot_t *slot = &commands_[order_[(r->head+k)%COMMAND_SLOTS]];
+        if (slot->candidate) {
+            slot->canceled |= dispatched;
+            slot->candidate = false;
+        }
+    }
+    portEXIT_CRITICAL(&lock_);
 }
 
 static bool send_notice(const od2_notice_t *value)

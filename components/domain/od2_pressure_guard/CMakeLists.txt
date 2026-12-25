@@ -2,4 +2,4 @@
 idf_component_register(
     SRCS "src/od2_pressure_guard.c"
     INCLUDE_DIRS "include"
-    REQUIRES od2_contracts od2_platform freertos nvs_flash)
+    REQUIRES od2_contracts od2_platform freertos PRIV_REQUIRES od2_AppStored)
