@@ -105,8 +105,8 @@ AA 55 | LEN | CMD | PAYLOAD[LEN-1] | CRC16(2B, 小端)
 ## 4. 命令帧
 
 `CMD = 0x10`，payload 第一个字节为命令 ID，其后为参数。所有多字节参数小端：
-整数 i32、浮点 f32、动作 u8。受理后回 ACK，参数非法或命令不支持回 ERROR；
-ACK 只表示已受理，动作结果以状态帧为准。
+整数 i32、浮点 f32、动作 u8。需要投递给 Control 的命令在 **D2 解码和入队成功** 后回 ACK；未通过 D2 校验、命令不支持或无法投递，直接回 ERROR。
+ACK 不是业务门禁通过、驱动已执行、Flash 已保存或机构已停车的证明。Control 可能随后拒绝；观察后续状态和真实反馈。主动状态查询等本地处理项按该命令自己的返回逻辑。
 
 ### 4.1 命令总表
 
@@ -118,7 +118,7 @@ ACK 只表示已受理，动作结果以状态帧为准。
 | `0x04` | `DESK_GEAR_SAVE` | i32 档位 | 1..4 |
 | `0x05` | `DESK_SPEED_LIMIT` | i32 | 0..255，仅桌面空闲 |
 | `0x06` | `DESK_RUN_SPEED` | i32 | 0..255 |
-| `0x07` | `KEYBOARD_POSITION` | f32 mm | 0..225，0 表示回零 |
+| `0x07` | `KEYBOARD_POSITION` | f32 mm | 普通目标 0..225 mm；0 为普通定位，不是 HOME |
 | `0x08` | `KEYBOARD_SPEED` | i32 rpm | 1..210 |
 | `0x09` | `KEYBOARD_ACCELERATION` | i32 ms/rpm | 0..255 |
 | `0x0A` | `KEYBOARD_STOP` | 无 | - |
@@ -138,7 +138,7 @@ ACK 只表示已受理，动作结果以状态帧为准。
 #### `0x01` DESK_MOTION
 
 - `up` / `down`：持续运动，直到收到 `stop` 或 `emergency_stop`。
-- `stop` / `emergency_stop`：立即停车。
+- `stop` / `emergency_stop`：请求普通停止 / 急停，协议 ACK 不等于物理轴已经停稳。
 - 固件映射：`OD2_CMD_DESK_UP` / `DESK_DOWN` / `DESK_STOP` / `DESK_EMERGENCY_STOP`。
 
 ```text
@@ -197,7 +197,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 
 #### `0x07` KEYBOARD_POSITION
 
-- 绝对位置，单位 mm；`0` 表示回零。
+- 绝对位置，单位 mm；`0` 仍为普通定位，依赖已有有效原点。需要实际触限回零时使用专用 `0x0C KEYBOARD_HOME`。
 - 必须已建立原点（`kb_flags` bit1），否则拒绝。
 - 普通目标上限 225 mm；230 mm 结构极限只用于外伸接近末端时的堵转归类，普通目标不得指向 230。外伸中途或内收方向的阻挡上报碰撞 `0x80`，不会改写位置。
 - 外伸结构上限锁存后禁止继续外伸，允许收回和重新回零。
@@ -236,7 +236,7 @@ AA 55 02 10 0A C5 00
 
 #### `0x0B` KEYBOARD_EMERGENCY_STOP
 
-- 急停，立即停止输出。
+- 请求小桌板急停；投递、驱动反馈和机构停稳分别确认。
 - 固件映射：`OD2_CMD_KEYBOARD_EMERGENCY_STOP`。
 
 ```text
@@ -246,7 +246,7 @@ AA 55 02 10 0B E4 10
 #### `0x0C` KEYBOARD_HOME
 
 - 机器回零，必须实际触发 GPIO41 低有效限位。
-- 上电时若限位已触发，先外伸释放、确认释放并停稳，再向内回零。
+- 上电时若 GPIO41 已稳定触发，直接进入限位停稳确认；不为释放开关先外伸。未触限时才按回零流程寻找机械限位。
 - 固件映射：`OD2_CMD_KEYBOARD_HOME`。
 
 ```text
@@ -326,7 +326,7 @@ AA 55 02 10 0D 22 70
 - 重新采集压力膜 A 路空载基准（无参数），成功后替换旧基准，新基准可高于或低于旧值；B 路不受影响。
 - 仅压力保护处于空闲时受理；校准窗口要求空载、桌面与小桌板静止、控制空闲、反馈有效且样本不饱和，
   约 100 ms 完成，2 s 超时或中途运动失败并保留旧基准。
-- ACK 只表示命令已受理；校准期间状态帧偏移 47 `pressure_baseline_a` 上报 `-1`，
+- D2 ACK 只表示命令已投递，并不证明校准已开始；校准期间状态帧偏移 47 `pressure_baseline_a` 上报 `-1`，
   成功后上报新基准，失败或超时恢复旧基准。
 - 基准只在内存中生效，不写入 NVS；断电后按现有自动学习重新建立。
 - 该命令不是运动命令，保护事务进行中由保护组件拒绝并记录日志。
@@ -387,7 +387,7 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 | `PRESSURE_LEVEL` | 压力膜防撞档位 1～3 下拉 | 压力膜防撞档位 1～3 下拉 |
 | `PRESSURE_CALIBRATE_A/B` | 压力膜分组“校准 A 路”“校准 B 路”按钮；固件调试“压力校准 A/B”文本入口 | 压力膜分组“校准 A 路”“校准 B 路”按钮；固件调试同名文本入口 |
 | `KEYBOARD_STOP/EMERGENCY_STOP` | 停止/急停 | 同左 |
-| `KEYBOARD_HOME` | 回零 | 回零 / 快捷 0 mm |
+| `KEYBOARD_HOME` | 物理回零 | 专用 HOME 按钮；普通 0 mm 定位不要映射到 HOME |
 | `KEYBOARD_CLEAR_FAULT` | 清障 | 清障 |
 | `STATE_GET` | 手动命令区 | 无 |
 

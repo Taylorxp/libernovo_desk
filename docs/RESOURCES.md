@@ -1,0 +1,234 @@
+# OD2 工程资源账本
+
+口径：A = 原始 OD2 固件 `fb06f62c`；目标 = 当前新仓库。**配置容量 ≠ 实际占用 ≠ 现场最坏值。** 本文将板级硬件、协议与存储合同、运行时工作区、SDK 上限、ELF 实数以及待上板采集项分开。A 的现有构建经 project_description、ELF、BIN 和实际分区产物交叉核对；不拿 B 的 Flash/NVS 布局、内存分配或任务数充当目标测量。
+
+## 目标仓库：现在由谁占用资源
+
+本节是 **refactor-od** 的实现，不是 A 或 B 的任务表。板级管脚、UART/I²C、压力膜、普通/结构行程和分区表继续用 A；不会因为采用 B 的分层而改变板子接线或挪 NVS。
+
+|变动资源|目标容量 / 所有者|不应误解为|
+|---|---|---|
+|业务控制路径|Control 是业务命令准入、档位 / 随动仲裁的唯一写者。固定 Control 命令槽 12 个：普通 8、桌/板普通 STOP 各 1、桌/板紧停各 1；UP/DOWN(false) 松键归桌普通 STOP。|不是十二个任务或无限“可靠队列”。普通 FIFO；仅持久化等待期间允许停止先行；已成功受理的停止可作废此前排队、可能复动的运动，不通过取消试图撤销物理输出。|
+|定向结果|Direct 8 个有类型的通知槽，容纳受理结果、动作终态、状态或组件故障；Mesh 4 个本机档位通知槽。端点开放/关闭、有满/关闭/丢弃/已取/峰值/最长等待统计。另有本地童锁最新值邮箱（覆盖更新，不占 Control FIFO），由 Control 读取并发布业务快照。|Direct 四类消息**共享 8 槽**而非每类 8 槽；没有动态订阅者或通用 broker 中转任务。|
+|共享执行池|一个静态后台任务 `od2_bg`，P3、8192 B、任务通知唤醒或 10 ms 超时轮询；三个固定成员：OTA、Mesh、Prefs。每轮各执行一步，记录 calls、最长一步耗时与相邻调度间隔；USB status 还可看到共享池栈余量。|不是三条后台线程；慢 Flash/SDK 调用仍可能拉长同池其他成员的间隔，10 ms 不是所有成员的时限。|
+|持久化事务|一个不可覆盖请求槽内联复制双轴档位表或标量；支持小桌板速度、随动安全距离/高度差、桌速上限/运行速度、保存档位、压力膜门限七类。后台写原 NVS 键，Control 消费结果。偏好层只返回成功/失败，不越层改动活动档位或板轴设置。|七种意图共一个槽，不是七个同时写入，不是全系统所有 NVS 都迁移；电机配置和工厂身份仍由各自模块负责。|
+|OTA 输入所有权|协议任务把完整重组后的只读数据借给唯一 OTA 作业，持有至完成/回收；保留 session 标识。没有另开一份 8 KiB 入站缓冲。|不是流式并发接收任意多个更新，也不是断线可以撤销已经由 SDK 接纳的 Flash 操作。|
+|实时轴与可选服务|保留 M0603 独立 P7/4096 B；Control P6/6144、BLE 协议 P5/8192、USB Console P5/4096、手控 P4/3072、TOF P4/4096。D2 可选 P3/4096，默认未创建但数组常驻。|不是照搬 B 的 5 线程。目标默认 7 个应用 worker，总栈 37,888 B；计入可选 D2 的 8 块静态栈共 41,984 B。A 解除 3072 B broker 栈、新增 8192 B 慢工栈，净增 5120 B；其它段和 IPC 抵消与否看最终 ELF。|
+
+源码：`components/exchange/od2_exchange`、`components/runtime/od2_work_pool`、`components/access/od2_ble`、`components/network/od2_ble_host`、`components/preferences/od2_AppStored`、`components/core/od2_control`。软实时改进先看阻塞隔离与可诊断性，不能据此宣称延迟已降低或 RAM 已节省。
+
+## 最后一次目标构建对照（不是实机测试）
+
+验证对象：目标业务树 `0ba9a0c5` 加 B 格式化及私有具名结构后的代码，取该树对应构建目录 `build/` 的 **od2_new.elf、od2_new.bin、od2_new.map、partition-table.bin**，实际镜像描述版本为 `v1.0.1-15-g0ba9a0c-dirty`。版本由构建时 Git 描述生成；后续文档提交、重构提交或构建时间可影响新镜像摘要，不应要求包含本段说明的提交自报自身镜像指纹。
+
+|项目（B=字节）|A fb06f62c|目标|目标−A|
+|---|---:|---:|---:|
+|应用 BIN|906,976|909,920|+2,944|
+|同一 OTA 槽可用余量（非运行堆）|3,025,184|3,022,240|-2,944|
+|.dram0.data|21,911|24,231|+2,320|
+|.dram0.bss|104,536|105,672|+1,136|
+|静态 DRAM 合计|126,447|129,903|+3,456|
+|IRAM vectors + text|83,431|83,531|+100|
+|默认应用栈 / 含 D2 全部静态栈|32,768 / 36,864|37,888 / 41,984|+5,120 / +5,120|
+|自有组件（含 main、不含 vendored cJSON）/ 组件间直接边|26 / 79|28 / 96|+2 / +17|
+
+- 目标 image SHA-256：`843d1e6848bf2ed8d0f570a52fb043d11e5a86f3dc7b88b8696279af02ca89c4`；目标 ELF 文件 SHA-256：`a69e10c45375b5eafff40fc10b7562f4ded15b60bae47919438131e0184e72c6`。
+- 分区表 SHA-256：`f6ab62d5812a25b53c76179a36823664ae673224f16cf0e7aea27377f9e6722b`，与 A 相同；生成的完整 SDK 配置与 A 逐键比对（差异项 0）。IDF 构建登记总组件含 SDK 与第三方共 166，不等于自有组件数。
+- ELF 符号（B）：exchange 的 bus_ 2260，池静态栈 8192、TCB 100、三个成员描述 72；OTA job_ 664，Control 持久化续接状态 persistence_ 96；RX 队列（含会话代次和对齐）2080。已计入 ELF 合计。
+- 上述结果不能当作最小可用堆或堆节省；它说明本次重构的收益是**分离阻塞、明确所有者与可验证的退压行为**，不是压缩体积的保证。
+
+## 1. 板级资源：外设的唯一用途
+
+|外设 / 实际占用|参数和所有者|注意点|
+|---|---|---|
+|ESP32-S3|双核 Xtensa，CPU 240 MHz，FreeRTOS tick 1000 Hz|板型不能由程序名推断；以目标 sdkconfig 与板号为准。|
+|SPI Flash|8 MiB，DIO，80 MHz|有 bootloader、分区表、NVS、OTA 状态、PHY、两个应用槽；量产合并镜像不是 OTA 应用镜像。|
+|外置 PSRAM|板配置 8 MiB Octal（ESPPSRAM64）、40 MHz，启用 malloc|阈值 1024 B 优先内部、预留 32768 B 内部；不是“所有 malloc 都外置”。|
+|UART1：JCB35N|GPIO17 TX、18 RX，9600 8N1，无流控；BSP 安装，驱动读写|SDK 环形缓冲 RX512/TX256 B，事件队列长度 0；协议帧最多 16 B，半帧暂存 32 B。|
+|UART2：M0603B223|GPIO47 TX、48 RX，115200 8N1，无流控；驱动单一链路所有者|同样 RX512/TX256 B；设备固定帧 10 B，驱动 TX 队列 8 项、RX 缓冲 64 B；ID/模式查询与反馈，不借 USB 口。|
+|内收机械限位|GPIO41 输入、上拉、低有效；驱动采样、约 50 ms 去抖|专用回零/初收才要求触限；不是 TOF、外端开关或电机电流测量。|
+|供电桥控制|MODE=11、RESET=14、SLEEP=13、FAULT=12；A_EN=9、A_PHASE=10、B_EN=46、B_PHASE=3|启动先将桥置安全；FAULT 为上拉输入，其余为输出。不存在借用压力 GPIO 测电机电流。|
+|两路压力膜|GPIO16＝ADC2_CH5(A)，GPIO15＝ADC2_CH4(B)；ADC2 oneshot、12 位、12 dB|各路每拍取 32 次，去高低各 4 次取 24 次均值，饱和单列。电机 Iq/母线电流从 UART 帧来。|
+|TOF 单路|I²C1，GPIO38 SDA、39 SCL，100 kHz，内部上拉；GPIO40 为拓扑链使能控制|单槽地址 0x29，单事务限时 100 ms，BSP 连读上限 16 B；仅多槽分支做 0x40 起动态寻址。配置 1 并不改变对外三槽占位格式。|
+|GN1650|GPIO5 DIO（双向）、GPIO6 CLK，软件时序；三位显示、DIG4 按键公共线|六键、升降组合扫描；不是与 TOF 共用 I²C 总线。历史说明若把 CLK/DIO 对调，以 od2_board.h 和实际实现为准。|
+|USB Serial/JTAG|芯片内建通道，共用 Console / 可选 D2 / 诊断日志；A sdkconfig 关闭次控制台|自建驱动 TX512、RX256 B；D2 不再领第二个读者，不等于 UART0；端口号由现场 PC 枚举。|
+|BLE 射频与地址|一个控制器/Host，直连使用公共身份，Mesh 独立工厂随机静态地址，两个业务共享射频|直连、Mesh 扩展广播资源分别占实例 2、0；Proxy 实例 1；地址写入 NVS 后重启生效。|
+
+依据：`od2_board.h`、`od2_platform.c`（install_uart/init_pressure_film_adc/bridge_safe）、`bsp_tof.c`、`od2_gn1650.c`、`od2_serial_port.c`、`drv_m0603b223_motor.c`、`drv_jcb35n_cmd.c`、`od2_ble.c`、`sdkconfig.defaults`。以上 20 个命名 GPIO 为 OD2 显式板级管脚；USB、Flash、PSRAM 固定功能管脚与芯片内部控制资源不计入该 20 项，不是“空闲脚”清单。未发现本产品需要 Wi‑Fi/IP 协议栈作为控制通路。
+
+## 2. Flash 分区与持久化
+
+分区内容来自 A 的 `partitions.csv` 和实际分区二进制；地址以下均为十六进制字节，末地址不包含在内。以下是资源清单，不是刷写操作步骤。
+
+|对象|起址|长度|末地址/责任|
+|---|---:|---:|---|
+|Bootloader|0x000000|本次 BIN 21,296 B|启动、选槽、回滚；非应用分区|
+|分区表|0x008000|文件 3,072 B|表区域至 0x009000；bootloader 与应用必须使用同一布局|
+|nvs|0x009000|0x070000|0x079000，业务参数、身份、SDK 绑定及 Mesh 设置|
+|otadata|0x079000|0x002000|0x07B000，双槽启动选择/验证元数据|
+|phy_init|0x07B000|0x001000|0x07C000，PHY 保留区|
+|app0 / ota_0|0x080000|0x3C0000|0x440000，3,932,160 B|
+|app1 / ota_1|0x440000|0x3C0000|0x800000，3,932,160 B|
+
+0x07C000～0x080000 为空隙。B 的 NVS 在 0x790000、首应用在 0x10000，不兼容；不可跨产品混刷分区表、合并镜像或拿 A/B 能编译当作可互相 OTA 的依据。
+
+|NVS 所有者 / 命名空间|键与类型|更新、寿命与降级|
+|---|---|---|
+|应用偏好 `od2_prefs`|gears：带 magic/version、两轴各 4 个目标的 blob；tray_speed u16；follow_safe u8；follow_delta u16；desk_lim_spd u8；desk_run_spd u8；config_meta blob|缺失按出厂默认；桌速“有效”与默认零不同。修改位与内容是独立写入，不承诺断电后跨键原子。|
+|电机参数 `od2_m0603`|config blob，v13：magic、版本、大小、校验、参数和 user_modified_mask|助力电流/位置/速度、限位释放电流/时间、堵转解锁、电流遇阻门限、稳定窗口/容差、加速度、8 段 P/I。旧版兼容字段/迁移不得直接删除；motion snapshot 不落盘。|
+|压力膜 `od2_press`|delta u16，保存阈值而不是“档位号”|标准 200/400/800；无记录或越界按默认。两路空载基准只在 RAM。|
+|无线身份 `od2_ble`|mesh_addr blob，6 B|工厂分配随机静态地址；缺失/非法只使 Mesh 不可用，不代造地址；重启生效。|
+|OTA 业务元数据 `od2_ota`|confirmed u8、update_id/version 字符串|与 SDK otadata 不同，不是对当前运行镜像的独立证明；A 写入路径不全面传播写失败。|
+|SDK 自管|NimBLE 绑定与身份记录、Mesh 入网/网络信息等|精确内部键属当前 IDF 版本，不是本产品可任意改名的应用 API。清 Direct 绑定、Mesh Node Reset、整分区擦除为不同范围。|
+|不写 NVS|童锁、随动开关、自动周期、待办命令、Mesh 近期 TID 窗口和发送序号、压力 A/B 基准、临时原始帧日志|掉电后不应承诺回放旧动作。驱动存在 TOF offset 入口，A 默认主链未见 offset NVS 读写；不能当作 B 的 NVS 槽格式。|
+
+NVS 初始化仅对 NO_FREE_PAGES / NEW_VERSION_FOUND 路径尝试擦除再初始化。常规恢复与整区清除的影响不同；测试恢复应保留工厂地址与旧配置副本。源索引：`app_main.c`、`od2_app_stored.c`、`od2_config_store.c`、`od2_m0603_config.c`、`od2_pressure_guard.c`、`od2_ble_mesh_address.c`、`od2_ble_ota.c`。
+
+## 3. A 基线执行资源（不是目标任务数）
+
+|应用任务|优先级|静态栈 B|唤醒、所有权|
+|---|---:|---:|---|
+|m0603_link|7|4096|10 ms，电机链路唯一 UART2 业务所有者，普通/优先邮箱和状态快照|
+|od2_control|6|6144|10 ms，控制准入、桌轴轮询、压力保护、档位/随动编排|
+|ble_protocol|5|8192|RX 队列最多等待 20 ms，再推进响应、状态、解绑、Mesh、OTA；不是周期硬 RT|
+|usb_console|5|4096|阻塞/轮询 USB 输入，单一字节读者；文本与 D2 复用|
+|sys_notify|5|3072|入站或定时唤醒，空闲等待最长 1000 ms，共享发布分发|
+|hand_ctrl|4|3072|10 ms 扫键、显示|
+|tof_service|4|4096|20 ms 轮询已生成测距帧、更新快照|
+|D2 可选状态任务|3|4096|proto on 后创建，off 退出；10 ms 延时、名义约 100 Hz，默认不会运行|
+
+默认 7 个应用 worker，实际预留其中 32,768 B 栈；计入已链接的可选 D2 数组是 8 块/36,864 B。**不能因不开 D2 把 4,096 B 静态数组从 .bss 减掉。** app_main 所在 main 任务、两个 idle、IPC、BT、timer 等 SDK 任务另计。ESP-IDF 此 Xtensa 端口的栈单位为字节；栈数组包含于 ELF，不应再加一次。
+
+|SDK 并发/预算（A 生效 sdkconfig）|值|解释|
+|---|---|---|
+|FreeRTOS / 监督|2 核、1000 Hz；Task WDT 5 s，监控两核 idle，panic；main 3584 B|main 仍在 1000 ms 循环，排除在应用 worker 统计之外。|
+|服务任务栈配置|系统 event 2304 B；IPC 1280 B；esp_timer 3584 B；RTOS timer 2048 B；idle 1536 B；ISR 栈 2096 B|这些是每实例配置或预留，不可全都按“一个任务”求和。|
+|NimBLE / 控制器|Host Core1 栈 5120 B；Controller Core0；MAX_CONNECTIONS=3，MAX_BONDS=3，CCCD=8，GATT 并行过程=4；Controller activities=10|这是 SDK 极限；应用 Direct 仍有自己的单连接状态和通知缓冲。|
+|无线缓冲|MSYS1：32×600，MSYS2：24×320；ACL from LL 24、size 255；HCI event 257，高/低优先数量 30/8|块大小不含一切分配器和 mbuf 开销，不可据此宣布实际内部堆。|
+|Mesh|普通广播缓冲 40，扩展广播缓冲 6；subnet/app-key/model-key/model-group 各 3，CRPL 10；分段 TX/RX 消息各 1，RX SDU 上限 384 B|Vendor Company 0x02E5、model 0x0001；普通 SET 广播 0xFFFF、TTL 3、绑定模型 AppKey；配置服务器默认 TTL 7 不是该包的 TTL。|
+|RTOS / SDK 动态内存|NimBLE 按 external，Mesh 按 **internal** 分配，任务创建不放外部 RAM；启用 comprehensive heap poisoning、断言、UART core dump|外 RAM 容量不抵消内部可用堆；现场应同时记录 internal 和 SPIRAM 的最小余量/最大连续块。|
+
+## 4. A 基线 IPC、工作区与协议上限
+
+|资源|尺寸/语义|耗尽/共享关系|
+|---|---|---|
+|系统通知|全局 message slots 8（ELF 1248 B），ingress 8（96 B），subscription 24（576 B），request 8（288 B），timer 8（1088 B）；普通 payload ≤96 B，ISR ≤16 B|消息引用共享，慢消费者会占槽。生产主要使用 pub/sub，通用 request/response/timer API 的容量不代表已有对应业务。|
+|消费队列|Control 通知 8（448 B）；BLE 通知 8（448 B）；Mesh 通知 4（224 B），另有队列控制块|上游发布、入消费队列、业务准入、执行完毕不等价；满队列不是可靠送达。|
+|控制层状态|命令历史 8、参数指纹、当前操作与档位快照、4 个双轴点；随动周期 ID 与 3 帧 TOF 历史|身份冲突/首次拒绝重试与取消必须独立验证；快照不能恢复丢失的历史事件。|
+|电机链路|最新值运动邮箱、独立停止通道、mode query 标志、静态遥测；串口写超时 50 ms|高频反馈不进普通总线；结构外限 230 mm 和普通命令上限 225 mm 是不同资源约束。板级参考 3000 mA/500 ms 不等于当前所有工况的母线 raw 门限。|
+|BLE 帧与重组|≤509 B/帧、≤480 B/片、最多 64 片、重组超时 5000 ms、消息上限 8192 B；低于 ATT MTU160 不开放普通业务|应用设置首选 MTU512，SDK 默认偏好 256；实际连接协商值另测。|
+|BLE 静态缓冲|重组、message、encoded、legacy 各 8192，共 32768 B；RX 队列 4 项共 2064 B；Host 请求 509 B、identity 512 B；发送锁及 Host 同步对象基线各 84 B|已包含在 .bss。不能假设四块互斥生命周期以直接重用。还有任务与提交帧、cJSON 上一状态树、协议临时缓冲；后者堆峰值不由 ELF 给出。|
+|BLE 待回执|8 个 pending，共 640 B；每项保留 65 B 请求字符串，有效期 180 s；通知 retry 5 ms / 至多约 100 ms；全量分片间隔 100 ms|不等于 8 个并行物理动作或每条通知客户端必达。|
+|Mesh 固定资源|近期 src/TID 16 条、当前广播事务 1、7 B 载荷、最多同 TID 5 次、间隔 200 ms；静态 OOB 长 16 B|历史和 TID 在 RAM；NVS 配网数据另计；不列敏感派生材料。|
+|传感器|TOF 快照容纳 3、安装 1；全驱动静态互斥；I²C 每次限时 100 ms、重试最多 3，互斥等待不在这 300 ms 内|20 ms 是调度意图，不是总线故障时的最坏耗时。压力采样 10 ms、候选标定 10 样本、7 帧中值 + 3 帧越限确认、每通道独立滤波基准。|
+|USB 文本与 D2|20 个命令注册槽，行缓冲 128 B；D2 最大帧 65 B、状态 payload 59 B；原始写接口共享同一 USB 驱动|不要把状态值转换为本板无传感源的温度或 Iq 突变实测值。|
+|OTA 会话|1 个静态生命周期，1 个 SDK 写句柄、SHA-256 状态、期望摘要 32 B，update_id/version 各 65 B；目标是非运行 OTA 槽|SDK flash/cache/哈希/协议临时资源动态占用；实际阻塞和掉电恢复须独立测量。|
+
+## 5. A 可复核的构建指纹
+
+ESP-IDF 6.0.3 / ESP32-S3 / size 优化，`project_name=od2_new`、`project_version=v1.0.1-10-gfb06f62`。A 原有本地构建，不是对 A 执行重新编译。数值为字节：
+
+|项目|A ELF / BIN|
+|---|---:|
+|应用 BIN|906,976（每槽余 3,025,184）|
+|factory 合并镜像（含偏移填充）|1,431,264，不是应用本体|
+|静态 DRAM = .dram0.data 21,911 + .dram0.bss 104,536|126,447|
+|基线 IRAM = .iram0.vectors 1,028 + .iram0.text 82,403|83,431|
+|.flash.text / .flash.rodata / .flash.appdesc / .flash.tdata|607,724 / 193,480 / 256 / 16|
+|.noinit / .rtc.force_slow / .rtc_reserved|1 / 36 / 24（单列，未加入上面静态 DRAM）|
+
+- 应用 BIN SHA‑256：`46b4e2f2c55add2af538a0f8a990da01a9b57ae48b4adf5771c6ed19c0877554`。
+- ELF 文件 SHA‑256：`16c866deeda98644846bb01f551c90196f43d4fb879aa867095c4ce51ee8f247`。
+- 分区表 BIN SHA‑256：`f6ab62d5812a25b53c76179a36823664ae673224f16cf0e7aea27377f9e6722b`。
+
+口径：size -A 与 nm -S 对实际 od2_new.elf；不把 dummy/地址间隙当静态 RAM，也不把调试段、ELF 文件长度或合并镜像计入应用 BIN。有效 SDK 全量配置见构建目录的 config/sdkconfig.json 或 .h；每个已链接组件、符号与地址见对应 ELF/MAP 和 project_description.json。不同构建的缓存或原仓库已有 build **不能替代**对新仓库的验证。
+
+## 6. 现场仍需测量的资源
+
+本次软件工作不操作硬件。下表留的是**真实测量项**，不把上面的容量当成运行余量或最坏时延：
+
+|指标|场景 / 记录方法|
+|---|---|
+|控制/电机实时间隔|稳定桌升降、普通外伸、随动、双轴档位、BLE Direct+Mesh+OTA 并发；测控制周期 P50/P99/P99.9/max、UART 实际发送间隔、排队到控制准入/发停、反馈停稳时间。|
+|栈余量|每个已启动应用任务及 SDK NimBLE Host 的最低余量（字节）和运行场景；另测 proto on，区分未启动与零余量。|
+|堆与分配|开机/配网/配对/状态分片/OTA 峰值/断连后的 internal 8-bit 和 SPIRAM 空闲、最低空闲、最大连续块、分配失败。|
+|拥塞|各队列高水位与拒绝、丢弃、覆盖、超时；协议重组峰值与 cJSON 临时分配峰值；不要用成功通知数推断可靠交付。|
+|持久化与上线|NVS 实际 used/free entries、旧工厂地址/参数恢复、异常断电、真实 OTA 回滚；串口连接号、物理电机动作与机械门限一律以台架记录为准。|
+
+## 7. A 链接产物按组件归属（用于拆分前后追账）
+
+ESP-IDF 自带 `esp_idf_size --archives` 分析 A 的 MAP；BSS、DATA 是归属于归档的静态字节，Flash Code/Data 是映射到 Flash 的段，不含运行堆、外设或单个任务实际使用；编译器常量合并、对齐、SDK 档案化会改变归因。下列为有可归属段的本项目归档（含 vendored cJSON）；SDK、libc、射频控制器等的贡献**包含在全 ELF，不在此子表**。公共头/INTERFACE 逻辑无独立归档时，体积计入其使用者。各列不是互斥的固件更新包尺寸。
+
+|归档|BSS B|DATA B|Flash Code B|Flash Data B|
+|---|---:|---:|---:|---:|
+|libod2_ble.a|47704|434|23345|252|
+|libod2_m0603.a|5139|16|20969|48|
+|libod2_control.a|8323|32|11297|60|
+|libod2_tof.a|481|0|4888|10200|
+|libdesk_ble.a|0|0|12201|0|
+|libod2_sys_notify.a|6666|8|3895|0|
+|libod2_serial_protocol.a|4294|9|2551|512|
+|libod2_hand_controller.a|3249|4|2914|0|
+|libod2_pressure_guard.a|230|22|5293|0|
+|libod2_console.a|4293|0|1184|0|
+|libod2_tof_service.a|4265|8|525|0|
+|libod2_follow_service.a|195|11|4233|0|
+|libod2_platform.a|26|8|2266|64|
+|libod2_keyboard.a|102|8|2234|0|
+|libmain.a|0|0|2091|252|
+|libod2_AppStored.a|0|0|1633|16|
+|libod2_gn1650.a|14|0|1575|48|
+|libod2_desk_service.a|55|8|1537|0|
+|libm0603b223_protocol.a|0|0|1212|256|
+|libcjson.a|0|12|1275|0|
+|libod2_jcb35n.a|38|0|612|0|
+|libjcb35n_protocol.a|0|0|499|8|
+|libod2_supervisor.a|88|8|329|0|
+|libod2_config_store.a|0|0|412|0|
+|libod2_serial_port.a|2|0|341|0|
+|libble_mesh_protocol.a|0|0|204|0|
+|libod2_contracts.a|0|0|162|0|
+
+默认镜像有三个明显的资源所有者：BLE 归档约 47 KiB 静态内存（48,138 B，含协议栈数组而非全 SDK 蓝牙栈）；TOF 归档 10,200 B Flash Data（包括厂商固件）；即使 D2 默认关闭，归档仍占 BSS 4,294 B。优先按生命周期和运行证据优化，而不是任选最大的数字删除。
+
+### 维护时如何重算
+
+1. 按仓库入口执行 ESP-IDF 6.0.3 的本地 `check`；只对该次成功构建的目录取数据。先读 `project_description.json` 的 `project_name / project_version / target / idf_path / app_elf`，防止误拿另一目录的 bin。
+2. 用当前 IDF 环境的 `python -m esp_idf_size --archives <工程.map>` 得全部归档（包括 SDK）。需机器可比对时选 `--format csv`。同一套 `xtensa-esp32s3-elf-size -A <工程.elf>` 分别取 .dram0.data、.dram0.bss、.iram0.vectors、.iram0.text，不按 bin 或 ELF 文件大小倒推 RAM。
+3. `xtensa-esp32s3-elf-nm -S --size-sort -td <工程.elf>` 可复核静态数组与符号的实际字节；组件内同名 `s_task_stack` 须用 MAP 归属，不按名字去重。
+4. 对 `partition_table/partition-table.bin` 用当前 IDF 的 `components/partition_table/gen_esp32part.py` 解码，比较每项地址和大小；同时对源 `partitions.csv` 和产物记录哈希。配置变更后重核 `config/sdkconfig.json` 与实际发包/线程启动路径。
+5. 调整协议队列或线程前后保持硬件、数据负载、IDF/优化级别、Mesh/PSRAM 选项及 `proto on/off` 一致。镜像多出几百字节不等价于现场变慢，静态 RAM 多出几千字节也不等于系统必然缺堆。
+
+### 目标归档明细（与第 7 节 A 数据同口径）
+
+|目标归档|BSS B|DATA B|Flash Code B|Flash Data B|
+|---|---:|---:|---:|---:|
+|libod2_ble.a|46398|304|18065|164|
+|libod2_m0603.a|5139|16|22177|304|
+|libod2_control.a|7881|32|9638|0|
+|libod2_tof.a|481|0|4888|10200|
+|libdesk_ble.a|0|0|12197|0|
+|libod2_work_pool.a|8368|8|630|21|
+|libod2_ble_host.a|1164|146|6420|128|
+|libod2_serial_protocol.a|4294|9|2521|512|
+|libod2_hand_controller.a|3249|4|2888|0|
+|libod2_console.a|4293|0|1188|0|
+|libod2_pressure_guard.a|230|22|5186|0|
+|libod2_tof_service.a|4265|8|525|0|
+|libod2_follow_service.a|195|11|4245|0|
+|libod2_exchange.a|0|2260|1858|0|
+|libod2_diagnostics.a|1|0|3362|264|
+|libod2_platform.a|26|8|2266|64|
+|libod2_keyboard.a|102|8|2242|0|
+|libod2_AppStored.a|0|52|2233|38|
+|libod2_gn1650.a|14|0|1575|48|
+|libod2_desk_service.a|55|8|1537|0|
+|libcjson.a|0|12|1275|0|
+|libod2_jcb35n.a|38|0|1111|8|
+|libod2_keyboard_device.a|0|0|570|72|
+|libod2_config_store.a|0|0|420|0|
+|libmain.a|0|0|373|0|
+|libod2_serial_port.a|2|0|341|0|
+|libod2_supervisor.a|88|8|242|0|
+|libble_mesh_protocol.a|0|0|204|0|
+|libod2_contracts.a|0|0|162|0|

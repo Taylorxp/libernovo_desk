@@ -1,6 +1,6 @@
 # BLE 直连、Mesh 与 OTA
 
-`od2_ble` 创建唯一 NimBLE Host，默认同时启动 adapter 直连 GATT 和 BLE Mesh Node；`CONFIG_APP_ENABLE_BLE_MESH=OFF` 仅作为隔离直连问题的诊断构建。共存构建必须使用已替换到 ESP-IDF 6.0.1 ESP32-S3 控制器目录的供应商 `libbtdm_app*.a`，原库备份与供应商库校验值应与本次替换一致。
+本组件是 BLE 产品接入：Direct 请求/事件、Mesh 档位策略、OTA 作业。唯一 NimBLE/GATT Host 属于 [network/od2_ble_host](../../network/od2_ble_host/)，通过固定 hooks 接入。默认同时启用 Direct 和 Mesh；`CONFIG_APP_ENABLE_BLE_MESH=OFF` 仅隔离直连诊断。本仓使用 ESP-IDF **6.0.3**；旧 A 材料所述某次 6.0.1 控制器库替换不属于本仓安装步骤。并发射频性能需上板验收，不擅自替换已安装 SDK。
 
 直连主广播固定使用蓝牙公共地址，携带 `OD_` 加完整蓝牙 MAC 的十五字符名称，scan response 携带 Desk Service UUID；GAP Device Name 保持同一名称。Mesh PB-ADV、PB-GATT 和 Proxy 扩展广播统一使用工厂分配且持久化到 NVS `od2_ble/mesh_addr` 的随机静态地址；该地址最高两位必须为 `11`，其余 46 位不得全为 0 或全为 1。启动时先校验并加载地址，再通过 `ble_hs_id_set_rnd()` 设置为 NimBLE 随机身份；地址缺失或非法时只禁用 Mesh，直连公共地址和电脑配对保持不变，地址修改后重启生效。
 
@@ -10,9 +10,9 @@ BLE Mesh Node 在 `esp_ble_mesh_init()` 前使用完整设备 UUID 和固定 HMA
 
 启用 NimBLE 和 BLE Mesh 时，构建阶段会在 `build/od2_mesh_mtu/` 生成修补后的 Mesh 适配源码：PB-GATT 和 Proxy 分段读取当前连接的实际 ATT MTU，而不是全局首选 MTU；PB-ADV、PB-GATT、Proxy 及通用 BLE 扩展广播统一指定随机身份地址。该补丁只替换当前工程 `bt` 组件的编译源，不修改 ESP-IDF 安装目录。
 
-本机档位变化编码一次并分配一次 RAM TID，立即广播后由现有 BLE 协议任务每 200 ms 再发送一次，共发送 5 次且始终使用同一载荷和 TID；每次应用广播由 Mesh 网络层单发一次，不再自动重复三帧。重发期间出现新档位时以最新档位替换旧事务。日志使用 `Mesh gear broadcast scheduled`、`Mesh gear broadcast attempt`、`Mesh gear RX`、`Mesh gear RX duplicate` 和 `Mesh gear command queued` 分别标识广播排程、每次发送结果、远端接收、重复丢弃和控制命令入队；失败或跳过路径使用 `WARN` 并打印档位、TID 或原因。档位保存打印 `Mesh gear broadcast skipped reason=gear_save`，明确不会触发 Mesh 广播。
+本机档位变化编码一次并分配一次 RAM TID，立即广播后由共享后台的 Mesh 成员按名义 200 ms 间隔推进重发，共发送 5 次且始终使用同一载荷和 TID；每次应用广播由 Mesh 网络层单发一次，不再自动重复三帧。重发期间出现新档位时以最新档位替换旧事务。日志使用 `Mesh gear broadcast scheduled`、`Mesh gear broadcast attempt`、`Mesh gear RX`、`Mesh gear RX duplicate` 和 `Mesh gear command queued` 分别标识广播排程、每次发送结果、远端接收、重复丢弃和控制命令入队；失败或跳过路径使用 `WARN` 并打印档位、TID 或原因。档位保存打印 `Mesh gear broadcast skipped reason=gear_save`，明确不会触发 Mesh 广播。
 
-USB 终端命令 `mesh reset` 只提交当前节点的 Mesh 本地退网，不清理直连 BLE 配对或业务 NVS。终端返回的 `accepted` 仅表示请求已提交，后续由 BLE 协议任务完成本地 Node Reset、清理网络信息并延迟恢复未配网广播。
+USB 终端命令 `mesh reset` 只提交当前节点的 Mesh 本地退网，不清理直连 BLE 配对或业务 NVS。终端返回的 `accepted` 仅表示请求已提交，后续由后台的 Mesh 成员推进本地 Node Reset、清理网络信息并延迟恢复未配网广播。
 
 USB 终端命令 `meshaddr show` 显示 NVS 中保存的工厂地址，`meshaddr set XX:XX:XX:XX:XX:XX` 校验并持久化新地址后提示重启生效；也接受连续 12 位十六进制输入。固件不提供清除命令，避免量产后误删唯一地址；每个地址的唯一性由工厂分配台账保证。
 
@@ -20,11 +20,11 @@ USB 终端命令 `meshaddr show` 显示 NVS 中保存的工厂地址，`meshaddr
 
 对最近一次已结束档位重复发送相同 `gear_cancel_request_id` 时，固件返回受理成功作为幂等确认；该确认不表示重新停止动作，也不会再次结束原档位动作。
 
-SW5 长按同时提交直连清配对和 Mesh 退网：`od2_ble_request_unpair()` 清除电脑绑定，`od2_ble_request_mesh_reset()` 通过 BLE 协议任务调用本地 Node Reset，清除 Mesh 网络密钥、AppKey、节点地址、模型绑定和序列号状态，完成后等待两秒再恢复 PB-ADV/PB-GATT 可配网广播。直连本地绑定删除后同样保持两秒静默再恢复 instance=2 广播，给 Adapter 和电脑系统留出完成解绑的时间。两项清理相互独立；Adapter 通知失败或发送队列排空超时不会阻止 Mesh 本地退网。只有直连绑定已清理且 Mesh 已退网或原本未配网时，手控器才显示 `bLE`；仅保留本机 IRK 和业务 NVS，不执行整库擦除。发送队列检查依赖当前固定的 ESP-IDF 6.0.1 NimBLE 内部结构，升级 IDF 时必须重新核对。
+SW5 长按同时提交直连清配对和 Mesh 退网：`od2_ble_request_unpair()` 清除电脑绑定，`od2_ble_request_mesh_reset()` 通过后台的 Mesh 成员调用本地 Node Reset，清除 Mesh 网络密钥、AppKey、节点地址、模型绑定和序列号状态，完成后等待两秒再恢复 PB-ADV/PB-GATT 可配网广播。直连本地绑定删除后同样保持两秒静默再恢复 instance=2 广播，给 Adapter 和电脑系统留出完成解绑的时间。两项清理相互独立；Adapter 通知失败或发送队列排空超时不会阻止 Mesh 本地退网。只有直连绑定已清理且 Mesh 已退网或原本未配网时，手控器才显示 `bLE`；仅保留本机 IRK 和业务 NVS，不执行整库擦除。发送队列检查依赖本仓 ESP-IDF 6.0.3 NimBLE 私有接口（仅 Host 组件依赖），升级 IDF 时必须重新核对。
 
-解绑阶段使用临界区同步，NPL 事件仅由协议任务入队，在 Host 上下文删除记录，防止旧连接断线时重新持久化密钥。事件在 Host 初始化后从现有 NPL 池获取，正常停止和启动失败均归还。未新增任务、队列或协议缓冲，手控器栈 3072 B、协议栈 8192 B、Host 配置栈 5120 B 不变。手控器、协议和 Host 的 DEBUG 资源日志每 30 秒可见；需实机观察至少两个周期且最小栈余量不低于 25%。
+解绑阶段使用临界区同步，NPL 事件仅由协议任务入队，在 Host 上下文删除记录，防止旧连接断线时重新持久化密钥。事件在 Host 初始化后从现有 NPL 池获取，正常停止和启动失败均归还。上述解绑状态机本身不另起 worker；本仓另有共享后台处理 OTA/Mesh/偏好。任务栈、Host 配置、队列和真实测量口径见[资源清单](../../../docs/RESOURCES.md)；静态栈无法证明最小实机余量。
 
-若旧会话正传输 OTA，开始清配对时由协议任务调用既有 reset 路径中止传输，释放 OTA 句柄和哈希上下文；不会让新连接继承旧更新事务。
+若旧会话正传输 OTA，新解绑代或失效会话使尚未被领取的旧作业失效，由慢执行器处理取消/清理；已领取的 SDK 操作不能中途打断，已经成功切换启动分区的 FINISH 也不可因掉线撤销。结果仅在原会话仍匹配时发送。
 
 随动模式通过 `keyboard_follow_enabled=true|false` 切换 ON/OFF。状态同时上报 `keyboard_follow_enabled`、`keyboard_follow_status` 和 `keyboard_follow_height_delta_mm`。旧客户端发送 `keyboard_follow_start=true` 仍可开启随动，`keyboard_follow_mode` 布尔值继续兼容。
 
@@ -36,7 +36,7 @@ BLE 状态固定上报三槽 TOF 距离和错误码，未安装或读取失败�
 
 手控器本地童锁通过根字段 `keypad_child_lock` 上报，与参考工程 od2 同名，只表示本地按键被屏蔽，不表示远程命令受限。
 
-命令完成控制层受理后，BLE 立即发送受理回执。多来源配置命令受理后，BLE 立即订阅 `OD2_EVENT_STATE_CHANGED` 并发送一帧全量状态；动作实际终态事件发送后也立即补发一帧全量状态，原有 500 ms 周期状态只作为断线或丢包兜底。状态同时上报 `keyboard_speed_loop_active`、`keyboard_current_loop_active`、`keyboard_fault_latched` 和 `keyboard_control_mode_failed`，用于区分速度环、电流环、软件故障锁存与模式握手失败。
+Control 把受理结果、状态变化、动作终态等按值投递到固定的 Direct 通知端点；协议任务按序取件并尝试回复或刷新状态，无动态订阅。队满/断线不能承诺可靠事件送达，状态重同步也不能重建全部历史终态。状态同时上报 `keyboard_speed_loop_active`、`keyboard_current_loop_active`、`keyboard_fault_latched` 和 `keyboard_control_mode_failed`，用于区分速度环、电流环、软件故障锁存与模式握手失败。
 
 `keyboard_motion: query` 会立即回执并触发一帧状态。`keyboard_stepper_clear_fault=true` 只在反馈安全且硬件无故障时清除软件故障锁存。
 
