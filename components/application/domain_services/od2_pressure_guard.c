@@ -3,6 +3,8 @@
  * @brief 实现压力膜双路采样、空载基准、越限判定、急停与原生遇阻回退保护。
  */
 #include "od2_pressure_guard.h"
+#include "od2_pressure_calibration.h"
+#include "od2_pressure_signal.h"
 #include "osal_api.h"
 
 #include <math.h>
@@ -14,37 +16,28 @@
 
 /** 压力膜保护参数；delta 沿用参考工程默认值，最终值需实机标定。 */
 enum {
-    PRESSURE_FILM_SAMPLE_PERIOD_MS              = 10,      /**< 控制任务实际采样周期，单位 ms；与 10 ms 控制拍对齐。 */
-    PRESSURE_FILM_REPORT_PERIOD_MS              = 1000,    /**< 诊断日志周期，单位 ms。 */
-    PRESSURE_FILM_FILTER_SCALE                  = 256,     /**< Q8 一阶低通定点缩放。 */
-    PRESSURE_FILM_FILTER_DIVISOR                = 2,       /**< 一阶低通分频系数，对应 alpha=0.5。 */
-    PRESSURE_FILM_MEDIAN_HISTORY_COUNT          = 6,       /**< 7 帧中值滤波保存的历史帧数，可剔除连续 3 帧毛刺。 */
-    PRESSURE_FILM_TRIGGER_CONFIRM_SAMPLES       = 3,       /**< 连续越限确认采样点数，约 30 ms，用于剔除短脉冲毛刺。 */
-    PRESSURE_FILM_CALIBRATION_SAMPLES           = 10,      /**< 空载候选连续样本数。 */
-    PRESSURE_FILM_CALIBRATION_RETAINED          = 8,       /**< 去一高一低后保留的样本数。 */
-    PRESSURE_FILM_CALIBRATION_SPAN_A_RAW        = 128,     /**< A 路候选窗口允许极差。 */
-    PRESSURE_FILM_CALIBRATION_SPAN_B_RAW        = 256,     /**< B 路候选窗口允许极差。 */
-    PRESSURE_FILM_RAW_MAX                       = 4095,    /**< 12-bit ADC 满量程计数。 */
-    PRESSURE_FILM_TRIGGER_LIMIT_MIN_RAW         = 5,       /**< 触发上下限最小有效阈值，避开 ADC 0 饱和边界。 */
-    PRESSURE_FILM_TRIGGER_LIMIT_MAX_RAW         = 4085,    /**< 触发上下限最大有效阈值，避开 ADC 4095 饱和边界。 */
-    PRESSURE_FILM_DELTA_RAW                     = 400,     /**< 默认触发绝对偏差，单位 ADC 计数。 */
-    PRESSURE_FILM_SAMPLE_TIMEOUT_MS             = 500,     /**< 保护采样允许最大年龄。 */
-    PRESSURE_FILM_FEEDBACK_TIMEOUT_MS           = 500,     /**< 位置反馈允许最大年龄。 */
-    PRESSURE_FILM_STATIC_DESK_TIMEOUT_MS        = 6000,    /**< 桌面静止时允许的桌高帧年龄，单位 ms。 */
-    PRESSURE_FILM_FAILED_RETRY_MS               = 1000,    /**< 失败态恢复条件检查周期，单位 ms。 */
-    PRESSURE_FILM_CALIBRATION_DESK_TIMEOUT_MS   = 6000,    /**< 候选累计允许桌高年龄。 */
-    PRESSURE_FILM_AUTO_CONVERGE_DELAY_MS        = 5000,    /**< 静止空闲允许越限自动收敛的延时，单位 ms。 */
-    PRESSURE_FILM_MANUAL_CALIBRATION_TIMEOUT_MS = 2000,    /**< 单路手动校准超时，单位 ms。 */
-    PRESSURE_FILM_STOP_STABLE_MS                = 300,     /**< 小桌板停稳确认时间。 */
-    PRESSURE_FILM_STOP_TIMEOUT_MS               = 3000,    /**< 小桌板停车超时。 */
-    PRESSURE_FILM_STOP_RETRY_MS                 = 500,     /**< 急停输出重发周期。 */
-    PRESSURE_FILM_RETRACT_TIMEOUT_MS            = 6000,    /**< 原生遇阻回退总时限，单位 ms。 */
-    PRESSURE_FILM_RETRACT_START_WINDOW_MS       = 2500,    /**< 回退生效观察窗口，超时判定指令未生效。 */
-    PRESSURE_FILM_RETRACT_STABLE_MS             = 300,     /**< 回退后桌高稳定确认时间，单位 ms。 */
-    PRESSURE_FILM_RETRACT_STILL_MM              = 1,       /**< 桌高变化不超过该值视为静止，单位 mm。 */
-    PRESSURE_FILM_TRAY_EXTENDED_MM              = 50,      /**< 小桌板伸出判定阈值：超过该值视为伸出，单位 mm。 */
-    PRESSURE_FILM_REARM_DESK_MASK               = 1U << 0, /**< 桌面重新准入屏蔽位。 */
-    PRESSURE_FILM_REARM_TRAY_MASK               = 1U << 1, /**< 小桌板重新准入屏蔽位。 */
+    PRESSURE_FILM_SAMPLE_PERIOD_MS            = 10,      /**< 控制任务实际采样周期，单位 ms；与 10 ms 控制拍对齐。 */
+    PRESSURE_FILM_REPORT_PERIOD_MS            = 1000,    /**< 诊断日志周期，单位 ms。 */
+    PRESSURE_FILM_TRIGGER_CONFIRM_SAMPLES     = 3,       /**< 连续越限确认采样点数，约 30 ms，用于剔除短脉冲毛刺。 */
+    PRESSURE_FILM_TRIGGER_LIMIT_MIN_RAW       = 5,       /**< 触发上下限最小有效阈值，避开 ADC 0 饱和边界。 */
+    PRESSURE_FILM_TRIGGER_LIMIT_MAX_RAW       = 4085,    /**< 触发上下限最大有效阈值，避开 ADC 4095 饱和边界。 */
+    PRESSURE_FILM_DELTA_RAW                   = 400,     /**< 默认触发绝对偏差，单位 ADC 计数。 */
+    PRESSURE_FILM_SAMPLE_TIMEOUT_MS           = 500,     /**< 保护采样允许最大年龄。 */
+    PRESSURE_FILM_FEEDBACK_TIMEOUT_MS         = 500,     /**< 位置反馈允许最大年龄。 */
+    PRESSURE_FILM_STATIC_DESK_TIMEOUT_MS      = 6000,    /**< 桌面静止时允许的桌高帧年龄，单位 ms。 */
+    PRESSURE_FILM_FAILED_RETRY_MS             = 1000,    /**< 失败态恢复条件检查周期，单位 ms。 */
+    PRESSURE_FILM_CALIBRATION_DESK_TIMEOUT_MS = 6000,    /**< 候选累计允许桌高年龄。 */
+    PRESSURE_FILM_AUTO_CONVERGE_DELAY_MS      = 5000,    /**< 静止空闲允许越限自动收敛的延时，单位 ms。 */
+    PRESSURE_FILM_STOP_STABLE_MS              = 300,     /**< 小桌板停稳确认时间。 */
+    PRESSURE_FILM_STOP_TIMEOUT_MS             = 3000,    /**< 小桌板停车超时。 */
+    PRESSURE_FILM_STOP_RETRY_MS               = 500,     /**< 急停输出重发周期。 */
+    PRESSURE_FILM_RETRACT_TIMEOUT_MS          = 6000,    /**< 原生遇阻回退总时限，单位 ms。 */
+    PRESSURE_FILM_RETRACT_START_WINDOW_MS     = 2500,    /**< 回退生效观察窗口，超时判定指令未生效。 */
+    PRESSURE_FILM_RETRACT_STABLE_MS           = 300,     /**< 回退后桌高稳定确认时间，单位 ms。 */
+    PRESSURE_FILM_RETRACT_STILL_MM            = 1,       /**< 桌高变化不超过该值视为静止，单位 mm。 */
+    PRESSURE_FILM_TRAY_EXTENDED_MM            = 50,      /**< 小桌板伸出判定阈值：超过该值视为伸出，单位 mm。 */
+    PRESSURE_FILM_REARM_DESK_MASK             = 1U << 0, /**< 桌面重新准入屏蔽位。 */
+    PRESSURE_FILM_REARM_TRAY_MASK             = 1U << 1, /**< 小桌板重新准入屏蔽位。 */
 };
 
 /* 压力膜防撞档位的 NVS 持久化：独立命名空间只保存触发偏差原始值。 */
@@ -64,71 +57,50 @@ typedef enum pressure_film_phase {
 } pressure_film_phase_t;
 
 /** 单路空载基准和稳定候选窗口，单位 ADC 原始计数。 */
-typedef struct pressure_film_calibration {
-    uint32_t stable_sampled_ms; /**< 最近完整候选窗口结束时刻。 */
-    uint32_t sum_raw;           /**< 当前窗口累计计数。 */
-    uint16_t baseline_raw;      /**< 已确认空载基准。 */
-    uint16_t min_raw;           /**< 当前窗口最小值。 */
-    uint16_t max_raw;           /**< 当前窗口最大值。 */
-    uint16_t stable_raw;        /**< 最近完整候选均值。 */
-    uint8_t  sample_count;      /**< 连续稳定样本数。 */
-    bool     ready;             /**< 空载基准已建立。 */
-    bool     stable_ready;      /**< 最近完整候选可消费，饱和候选是否提交由基准状态决定。 */
-} pressure_film_calibration_t;
-
-/** 单路手动空载校准状态，与自动基准候选窗口并行。 */
-typedef struct pressure_film_manual_calibration {
-    uint32_t started_ms; /**< 校准窗口起点，0 表示等待首个控制拍。 */
-    bool     active;     /**< 手动校准进行中。 */
-} pressure_film_manual_calibration_t;
 
 /** 压力膜保护组件的静态状态。 */
 typedef struct pressure_film_guard_state {
-    pressure_film_calibration_t        calibration_a;                           /**< A 路基准与候选。 */
-    pressure_film_calibration_t        calibration_b;                           /**< B 路基准与候选。 */
-    pressure_film_manual_calibration_t manual_a;                                /**< A 路手动校准状态。 */
-    pressure_film_manual_calibration_t manual_b;                                /**< B 路手动校准状态。 */
-    int32_t                            filtered_a_q8;                           /**< A 路 Q8 滤波值，-1 无效。 */
-    int32_t                            filtered_b_q8;                           /**< B 路 Q8 滤波值，-1 无效。 */
-    int32_t               median_a_history[PRESSURE_FILM_MEDIAN_HISTORY_COUNT]; /**< A 路中值历史原始计数，-1 无效。 */
-    int32_t               median_b_history[PRESSURE_FILM_MEDIAN_HISTORY_COUNT]; /**< B 路中值历史原始计数，-1 无效。 */
-    int32_t               raw_a;                                                /**< 最近 A 路计数，-1 无效。 */
-    int32_t               raw_b;                                                /**< 最近 B 路计数，-1 无效。 */
-    uint32_t              sampled_ms;                                           /**< 最近采样时刻。 */
-    uint32_t              last_sample_try_ms;                                   /**< 最近一次采样尝试时刻。 */
-    uint32_t              report_ms;                                            /**< 最近诊断日志时刻。 */
-    uint32_t              trigger_ms;                                           /**< 触发或结束边界时刻。 */
-    uint32_t              phase_started_ms;                                     /**< 当前阶段起点时刻。 */
-    uint32_t              last_stop_emit_ms;                                    /**< 最近急停输出时刻。 */
-    uint32_t              last_recover_check_ms;                                /**< 失败态最近一次恢复条件检查时刻。 */
-    uint32_t              trend_sampled_ms;                                     /**< 最近参与趋势计算的桌高帧时刻。 */
-    uint32_t              tray_still_since_ms;                                  /**< 小桌板停稳窗口起点。 */
-    uint32_t              tray_still_sampled_ms;                                /**< 小桌板停稳窗口最近帧时刻。 */
-    uint32_t              desk_still_since_ms;                                  /**< 回退后桌高稳定窗口起点。 */
-    uint32_t              stationary_idle_since_ms; /**< 连续静止且控制空闲的起点，用于越限自动收敛计时。 */
-    int32_t               trend_height_mm;          /**< 趋势计算中的上一有效桌高。 */
-    int32_t               retract_start_mm;         /**< 触发瞬间桌高，用于判定回退是否生效。 */
-    int32_t               desk_still_height_mm;     /**< 回退阶段稳定窗口参考桌高，单位 mm。 */
-    float                 tray_still_pos_mm;        /**< 停稳窗口起点位置，单位 mm。 */
-    uint16_t              delta_raw;                /**< 本路触发绝对偏差。 */
-    pressure_film_phase_t phase;                    /**< 当前保护阶段。 */
-    uint8_t               trigger_mask;             /**< 触发通道位，位 0 为 A、位 1 为 B。 */
-    uint8_t               trigger_candidate_mask;   /**< 当前连续越限的候选通道位。 */
-    uint8_t               trigger_confirm_count;    /**< 候选通道已连续越限的采样点数。 */
-    uint8_t               rearm_mask;               /**< 结束后等待新运动的轴屏蔽位。 */
-    bool                  trend_valid;              /**< 已有可用于趋势比较的桌高。 */
-    bool                  trend_descending;         /**< 最近两帧真实桌高下降。 */
-    bool                  trend_ascending;          /**< 最近两帧真实桌高上升，用于上顶判定。 */
-    bool                  retract_expected_down;    /**< 本次回退由上升触发，期待桌高反向下降。 */
-    bool                  stationary_idle_valid;    /**< 已建立连续静止空闲计时，允许越限自动收敛判定。 */
-    bool                  tray_still_valid;         /**< 已建立小桌板停稳窗口。 */
-    bool                  desk_still_valid;         /**< 已建立回退后桌高稳定窗口。 */
-    bool                  retract_start_valid;      /**< 触发瞬间桌高有效，可用作回退基准。 */
-    bool                  stop_desk;                /**< 本次事务同时停止桌面。 */
-    bool                  force_stop_requested;     /**< 停止命令请求取消回升。 */
-    bool                  protection_enabled;       /**< 越限保护开关，关闭时仅屏蔽触发保护。 */
-    uint32_t              last_stationary_log_ms;   /**< 最近一次因运动或控制非空闲清零静止计时的日志时刻。 */
-    uint32_t              last_feedback_log_ms;     /**< 最近一次因反馈无效清零静止计时的日志时刻。 */
+    pressure_film_calibration_t        calibration_a; /**< A 路基准与候选。 */
+    pressure_film_calibration_t        calibration_b; /**< B 路基准与候选。 */
+    pressure_film_manual_calibration_t manual_a;      /**< A 路手动校准状态。 */
+    pressure_film_manual_calibration_t manual_b;      /**< B 路手动校准状态。 */
+    od2_pressure_signal_t              signal_a;
+    od2_pressure_signal_t              signal_b;
+    uint32_t                           sampled_ms;            /**< 最近采样时刻。 */
+    uint32_t                           last_sample_try_ms;    /**< 最近一次采样尝试时刻。 */
+    uint32_t                           report_ms;             /**< 最近诊断日志时刻。 */
+    uint32_t                           trigger_ms;            /**< 触发或结束边界时刻。 */
+    uint32_t                           phase_started_ms;      /**< 当前阶段起点时刻。 */
+    uint32_t                           last_stop_emit_ms;     /**< 最近急停输出时刻。 */
+    uint32_t                           last_recover_check_ms; /**< 失败态最近一次恢复条件检查时刻。 */
+    uint32_t                           trend_sampled_ms;      /**< 最近参与趋势计算的桌高帧时刻。 */
+    uint32_t                           tray_still_since_ms;   /**< 小桌板停稳窗口起点。 */
+    uint32_t                           tray_still_sampled_ms; /**< 小桌板停稳窗口最近帧时刻。 */
+    uint32_t                           desk_still_since_ms;   /**< 回退后桌高稳定窗口起点。 */
+    uint32_t              stationary_idle_since_ms;           /**< 连续静止且控制空闲的起点，用于越限自动收敛计时。 */
+    int32_t               trend_height_mm;                    /**< 趋势计算中的上一有效桌高。 */
+    int32_t               retract_start_mm;                   /**< 触发瞬间桌高，用于判定回退是否生效。 */
+    int32_t               desk_still_height_mm;               /**< 回退阶段稳定窗口参考桌高，单位 mm。 */
+    float                 tray_still_pos_mm;                  /**< 停稳窗口起点位置，单位 mm。 */
+    uint16_t              delta_raw;                          /**< 本路触发绝对偏差。 */
+    pressure_film_phase_t phase;                              /**< 当前保护阶段。 */
+    uint8_t               trigger_mask;                       /**< 触发通道位，位 0 为 A、位 1 为 B。 */
+    uint8_t               trigger_candidate_mask;             /**< 当前连续越限的候选通道位。 */
+    uint8_t               trigger_confirm_count;              /**< 候选通道已连续越限的采样点数。 */
+    uint8_t               rearm_mask;                         /**< 结束后等待新运动的轴屏蔽位。 */
+    bool                  trend_valid;                        /**< 已有可用于趋势比较的桌高。 */
+    bool                  trend_descending;                   /**< 最近两帧真实桌高下降。 */
+    bool                  trend_ascending;                    /**< 最近两帧真实桌高上升，用于上顶判定。 */
+    bool                  retract_expected_down;              /**< 本次回退由上升触发，期待桌高反向下降。 */
+    bool                  stationary_idle_valid;              /**< 已建立连续静止空闲计时，允许越限自动收敛判定。 */
+    bool                  tray_still_valid;                   /**< 已建立小桌板停稳窗口。 */
+    bool                  desk_still_valid;                   /**< 已建立回退后桌高稳定窗口。 */
+    bool                  retract_start_valid;                /**< 触发瞬间桌高有效，可用作回退基准。 */
+    bool                  stop_desk;                          /**< 本次事务同时停止桌面。 */
+    bool                  force_stop_requested;               /**< 停止命令请求取消回升。 */
+    bool                  protection_enabled;                 /**< 越限保护开关，关闭时仅屏蔽触发保护。 */
+    uint32_t              last_stationary_log_ms;             /**< 最近一次因运动或控制非空闲清零静止计时的日志时刻。 */
+    uint32_t              last_feedback_log_ms;               /**< 最近一次因反馈无效清零静止计时的日志时刻。 */
 } pressure_film_guard_state_t;
 
 static pressure_film_guard_state_t guard_;
@@ -153,79 +125,10 @@ static od2_pressure_guard_snapshot_t telemetry_ = {
 };
 static osal_critical_t telemetry_lock_ = OSAL_CRITICAL_INITIALIZER;
 
-/* 判断原始计数是否为本轮有效采样；饱和值仍保留用于保护和显示。 */
-static bool prv_raw_is_present(int32_t raw)
-{
-    return raw >= 0 && raw <= PRESSURE_FILM_RAW_MAX;
-}
-
 /* 返回保护使用的整数滤波值；未取得时为 -1。 */
 static int32_t prv_filtered_raw(uint8_t channel_index)
 {
-    const int32_t filtered_q8 = channel_index == 0U ? guard_.filtered_a_q8 : guard_.filtered_b_q8;
-    return filtered_q8 < 0 ? -1 : (filtered_q8 + PRESSURE_FILM_FILTER_SCALE / 2) / PRESSURE_FILM_FILTER_SCALE;
-}
-
-/* 返回 6 帧历史与当前帧共 7 个有效原始计数的中值，用于剔除连续 3 帧以内的脉冲毛刺。 */
-static int32_t prv_median7(const int32_t *history, int32_t raw)
-{
-    int32_t values[PRESSURE_FILM_MEDIAN_HISTORY_COUNT + 1U];
-    for (size_t i = 0U; i < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
-        values[i] = history[i];
-    }
-    values[PRESSURE_FILM_MEDIAN_HISTORY_COUNT] = raw;
-    for (size_t i = 1U; i <= PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
-        const int32_t current = values[i];
-        size_t        j       = i;
-        while (j > 0U && values[j - 1U] > current) {
-            values[j] = values[j - 1U];
-            --j;
-        }
-        values[j] = current;
-    }
-    return values[PRESSURE_FILM_MEDIAN_HISTORY_COUNT / 2U];
-}
-
-/* 更新单路 7 帧中值窗口；采样无效或窗口未填满时直接透传当前值。 */
-static int32_t prv_update_median(int32_t *history, int32_t raw)
-{
-    bool window_ready = prv_raw_is_present(raw);
-    for (size_t i = 0U; i < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
-        if (!prv_raw_is_present(history[i])) {
-            window_ready = false;
-        }
-    }
-    if (!window_ready) {
-        for (size_t i = 0U; i < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
-            history[i] = raw;
-        }
-        return raw;
-    }
-    const int32_t median_raw = prv_median7(history, raw);
-    for (size_t i = 0U; i + 1U < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
-        history[i] = history[i + 1U];
-    }
-    history[PRESSURE_FILM_MEDIAN_HISTORY_COUNT - 1U] = raw;
-    return median_raw;
-}
-
-/* 更新单路 Q8 一阶低通（alpha=0.5）；首值直接建立状态，失败立即失效。 */
-static int32_t prv_update_filter(int32_t previous_q8, int32_t raw)
-{
-    if (!prv_raw_is_present(raw)) {
-        return -1;
-    }
-    const int32_t next_q8 = raw * PRESSURE_FILM_FILTER_SCALE;
-    return previous_q8 < 0 ? next_q8 : previous_q8 + (next_q8 - previous_q8) / PRESSURE_FILM_FILTER_DIVISOR;
-}
-
-/* 清空单路候选窗口，但保留已经确认的空载基准。 */
-static void prv_reset_calibration(pressure_film_calibration_t *calibration)
-{
-    const uint16_t baseline_raw = calibration->baseline_raw;
-    const bool     ready        = calibration->ready;
-
-    *calibration = (pressure_film_calibration_t){ .baseline_raw = baseline_raw, .ready = ready };
+    return od2_pressure_signal_filtered(channel_index == 0U ? &guard_.signal_a : &guard_.signal_b);
 }
 
 /* 通道索引对应的日志名称。 */
@@ -279,10 +182,10 @@ static bool prv_pressure_sample_is_fresh(uint32_t now_ms)
 {
     uint8_t present_mask = 0U;
 
-    if (prv_raw_is_present(guard_.raw_a)) {
+    if (od2_pressure_raw_present(guard_.signal_a.raw)) {
         present_mask |= OD2_PRESSURE_CHANNEL_A_MASK;
     }
-    if (prv_raw_is_present(guard_.raw_b)) {
+    if (od2_pressure_raw_present(guard_.signal_b.raw)) {
         present_mask |= OD2_PRESSURE_CHANNEL_B_MASK;
     }
     if (present_mask == 0U || now_ms - guard_.sampled_ms > PRESSURE_FILM_SAMPLE_TIMEOUT_MS) {
@@ -372,86 +275,16 @@ static uint8_t prv_confirm_trigger_mask(uint8_t raw_mask, bool sample_updated)
 /* 累积单路 10 点稳定窗口并生成去一高一低的均值候选；新膜满量程空载也允许形成候选。 */
 static bool prv_update_calibration(uint8_t channel_index, uint32_t now_ms)
 {
-    pressure_film_calibration_t *calibration = channel_index == 0U ? &guard_.calibration_a : &guard_.calibration_b;
-    const int32_t                raw         = channel_index == 0U ? guard_.raw_a : guard_.raw_b;
-    const int32_t                max_span_raw =
+    pressure_film_calibration_t *calibration = prv_calibration_state(channel_index);
+    const int32_t                raw         = channel_index == 0U ? guard_.signal_a.raw : guard_.signal_b.raw;
+    const int32_t                span =
         channel_index == 0U ? PRESSURE_FILM_CALIBRATION_SPAN_A_RAW : PRESSURE_FILM_CALIBRATION_SPAN_B_RAW;
-
-    if (!prv_raw_is_present(raw)) {
-        prv_reset_calibration(calibration);
-        return false;
-    }
-    const uint16_t raw_value = (uint16_t)raw;
-    if (calibration->stable_ready && (raw > (int32_t)calibration->stable_raw + max_span_raw ||
-                                      raw + max_span_raw < (int32_t)calibration->stable_raw)) {
-        prv_reset_calibration(calibration);
-    }
-    if (calibration->sample_count == 0U) {
-        calibration->min_raw = raw_value;
-        calibration->max_raw = raw_value;
-    }
-    if (raw_value < calibration->min_raw) {
-        calibration->min_raw = raw_value;
-    }
-    if (raw_value > calibration->max_raw) {
-        calibration->max_raw = raw_value;
-    }
-    const uint32_t span_raw = (uint32_t)calibration->max_raw - calibration->min_raw;
-    if (span_raw > (uint32_t)max_span_raw) {
-        /* 窗口极差超限时重置并限频记录原因，便于排查候选长期无法完成导致的基线不更新。 */
-        if (calibration_reset_log_ms_ == 0U || now_ms - calibration_reset_log_ms_ >= 1000U) {
-            calibration_reset_log_ms_ = now_ms;
-            /* 诊断日志：提升到 INFO 以确认候选窗口是否因极差超限被重置。 */
-            APP_LOGI(
-                TAG, "Pressure calibration window reset channel=%s reason=span span=%lu max_span=%ld raw=%ld",
-                prv_channel_name(channel_index), (unsigned long)span_raw, (long)max_span_raw, (long)raw);
-        }
-        prv_reset_calibration(calibration);
-        calibration->min_raw = raw_value;
-        calibration->max_raw = raw_value;
-    }
-    calibration->sum_raw += raw_value;
-    ++calibration->sample_count;
-    if (calibration->sample_count < PRESSURE_FILM_CALIBRATION_SAMPLES) {
-        return false;
-    }
-    const uint16_t candidate_raw = (uint16_t)((calibration->sum_raw - calibration->min_raw - calibration->max_raw +
-                                               PRESSURE_FILM_CALIBRATION_RETAINED / 2U) /
-                                              PRESSURE_FILM_CALIBRATION_RETAINED);
-
-    prv_reset_calibration(calibration);
-    calibration->stable_sampled_ms = now_ms;
-    calibration->stable_raw        = candidate_raw;
-    calibration->stable_ready      = true;
-    return true;
+    return od2_pressure_calibration_update(
+        calibration, raw, span, now_ms, prv_channel_name(channel_index), &calibration_reset_log_ms_);
 }
 
 /* 自动基准支持双向更新：未越限即时跟踪，越限需连续静止空闲满 5 s 收敛；
  * 满量程空载是正常状态，低基准允许被稳定满量程候选恢复到 4095。 */
-static void prv_commit_automatic_calibration(pressure_film_calibration_t *calibration)
-{
-    if (!calibration->stable_ready) {
-        return;
-    }
-    if (calibration->ready && calibration->stable_raw == calibration->baseline_raw) {
-        return;
-    }
-    const uint16_t previous_raw = calibration->baseline_raw;
-    const bool     recovered_from_low =
-        calibration->ready && previous_raw < PRESSURE_FILM_RAW_MAX && calibration->stable_raw == PRESSURE_FILM_RAW_MAX;
-
-    calibration->baseline_raw = calibration->stable_raw;
-    calibration->ready        = true;
-    APP_LOGI(
-        TAG, "Pressure baseline updated previous=%u current=%u saturated=%u", (unsigned)previous_raw,
-        (unsigned)calibration->stable_raw, (unsigned)(calibration->stable_raw == PRESSURE_FILM_RAW_MAX));
-    if (recovered_from_low) {
-        /* 低基准恢复满量程时单独打印日志，确认空载状态已自动解除低基准锁死。 */
-        APP_LOGI(
-            TAG, "Pressure baseline recovered from low value previous=%u current=%u", (unsigned)previous_raw,
-            (unsigned)calibration->stable_raw);
-    }
-}
 
 /* 从新桌高帧更新真实高度方向，同时供下降与上升判定使用。 */
 static void prv_update_height_trend(const od2_pressure_guard_view_t *view)
@@ -494,52 +327,17 @@ static void prv_rearm_stopped_axes(const od2_pressure_guard_view_t *view)
 /* 手动校准失败：清除校准状态，保留旧基准和 ready 状态不变。 */
 static void prv_fail_manual_calibration(uint8_t channel_index, const char *reason)
 {
-    pressure_film_manual_calibration_t *manual      = prv_manual_calibration_state(channel_index);
-    pressure_film_calibration_t        *calibration = prv_calibration_state(channel_index);
-
-    if (!manual->active) {
-        return;
-    }
-    manual->active     = false;
-    manual->started_ms = 0U;
-    prv_reset_calibration(calibration);
-    APP_LOGW(
-        TAG, "Pressure calibration failed channel=%s reason=%s baseline=%d", prv_channel_name(channel_index), reason,
-        calibration->ready ? (int)calibration->baseline_raw : -1);
+    od2_pressure_calibration_fail(
+        prv_calibration_state(channel_index), prv_manual_calibration_state(channel_index),
+        prv_channel_name(channel_index), reason);
 }
 
 /* 推进单路手动校准：完成后允许高/低替换旧基准，饱和或超时失败并保留旧基准。 */
 static void prv_update_manual_calibration(uint8_t channel_index, bool completed, uint32_t now_ms)
 {
-    pressure_film_manual_calibration_t *manual      = prv_manual_calibration_state(channel_index);
-    pressure_film_calibration_t        *calibration = prv_calibration_state(channel_index);
-
-    if (!manual->active) {
-        return;
-    }
-    if (manual->started_ms == 0U) {
-        manual->started_ms = now_ms;
-    }
-    if (completed) {
-        if (!calibration->stable_ready) {
-            prv_fail_manual_calibration(channel_index, "saturated");
-            return;
-        }
-        const uint16_t previous_raw   = calibration->baseline_raw;
-        const bool     previous_ready = calibration->ready;
-
-        calibration->baseline_raw = calibration->stable_raw;
-        calibration->ready        = true;
-        manual->active            = false;
-        manual->started_ms        = 0U;
-        APP_LOGI(
-            TAG, "Pressure calibration done channel=%s previous=%d current=%u", prv_channel_name(channel_index),
-            previous_ready ? (int)previous_raw : -1, (unsigned)calibration->stable_raw);
-        return;
-    }
-    if (now_ms - manual->started_ms >= PRESSURE_FILM_MANUAL_CALIBRATION_TIMEOUT_MS) {
-        prv_fail_manual_calibration(channel_index, "timeout");
-    }
+    od2_pressure_calibration_manual_step(
+        prv_calibration_state(channel_index), prv_manual_calibration_state(channel_index),
+        prv_channel_name(channel_index), completed, now_ms);
 }
 
 /* 判断两路候选窗口的静止前提是否成立。 */
@@ -595,8 +393,8 @@ static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
         }
         prv_fail_manual_calibration(0U, "not stationary");
         prv_fail_manual_calibration(1U, "not stationary");
-        prv_reset_calibration(&guard_.calibration_a);
-        prv_reset_calibration(&guard_.calibration_b);
+        od2_pressure_calibration_reset(&guard_.calibration_a);
+        od2_pressure_calibration_reset(&guard_.calibration_b);
         return;
     }
     const bool feedback_valid = prv_calibration_feedback_is_valid(view);
@@ -673,10 +471,10 @@ static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
     prv_update_manual_calibration(0U, a_completed, view->now_ms);
     prv_update_manual_calibration(1U, b_completed, view->now_ms);
     if (a_completed && automatic_allowed_a) {
-        prv_commit_automatic_calibration(&guard_.calibration_a);
+        od2_pressure_calibration_commit(&guard_.calibration_a);
     }
     if (b_completed && automatic_allowed_b) {
-        prv_commit_automatic_calibration(&guard_.calibration_b);
+        od2_pressure_calibration_commit(&guard_.calibration_b);
     }
 }
 
@@ -689,22 +487,14 @@ static void prv_sample_once(uint32_t now_ms)
     const uint32_t gap_ms = now_ms - guard_.sampled_ms;
 
     if (guard_.sampled_ms != 0U && (gap_ms == 0U || gap_ms > PRESSURE_FILM_SAMPLE_TIMEOUT_MS)) {
-        prv_reset_calibration(&guard_.calibration_a);
-        prv_reset_calibration(&guard_.calibration_b);
-        guard_.filtered_a_q8 = -1;
-        guard_.filtered_b_q8 = -1;
-        for (size_t i = 0U; i < PRESSURE_FILM_MEDIAN_HISTORY_COUNT; ++i) {
-            guard_.median_a_history[i] = -1;
-            guard_.median_b_history[i] = -1;
-        }
+        od2_pressure_calibration_reset(&guard_.calibration_a);
+        od2_pressure_calibration_reset(&guard_.calibration_b);
+        od2_pressure_signal_reset(&guard_.signal_a);
+        od2_pressure_signal_reset(&guard_.signal_b);
     }
-    guard_.raw_a           = sample.raw_a;
-    guard_.raw_b           = sample.raw_b;
-    const int32_t median_a = prv_update_median(guard_.median_a_history, sample.raw_a);
-    const int32_t median_b = prv_update_median(guard_.median_b_history, sample.raw_b);
-    guard_.filtered_a_q8   = prv_update_filter(guard_.filtered_a_q8, median_a);
-    guard_.filtered_b_q8   = prv_update_filter(guard_.filtered_b_q8, median_b);
-    guard_.sampled_ms      = now_ms;
+    od2_pressure_signal_update(&guard_.signal_a, sample.raw_a);
+    od2_pressure_signal_update(&guard_.signal_b, sample.raw_b);
+    guard_.sampled_ms = now_ms;
 }
 
 /* 返回当前保护阶段名称。 */
@@ -736,7 +526,7 @@ static void prv_log_status(uint32_t now_ms)
 
     APP_LOGI(
         TAG, "Pressure raw_a=%ld raw_b=%ld filtered_a=%ld filtered_b=%ld base_a=%ld base_b=%ld delta=%u phase=%s",
-        (long)guard_.raw_a, (long)guard_.raw_b, (long)prv_filtered_raw(0U), (long)prv_filtered_raw(1U),
+        (long)guard_.signal_a.raw, (long)guard_.signal_b.raw, (long)prv_filtered_raw(0U), (long)prv_filtered_raw(1U),
         (long)baseline_a, (long)baseline_b, (unsigned)guard_.delta_raw, prv_phase_name(guard_.phase));
 }
 
@@ -749,8 +539,8 @@ static void prv_start_transaction(
                               (view->desk->moving_up || (!view->desk->moving_down && guard_.trend_ascending));
     prv_fail_manual_calibration(0U, "protection triggered");
     prv_fail_manual_calibration(1U, "protection triggered");
-    prv_reset_calibration(&guard_.calibration_a);
-    prv_reset_calibration(&guard_.calibration_b);
+    od2_pressure_calibration_reset(&guard_.calibration_a);
+    od2_pressure_calibration_reset(&guard_.calibration_b);
     guard_.phase                 = stop_both ? PRESSURE_FILM_PHASE_RETRACTING : PRESSURE_FILM_PHASE_STOPPING_TRAY;
     guard_.trigger_ms            = view->now_ms;
     guard_.phase_started_ms      = view->now_ms;
@@ -995,8 +785,8 @@ bool od2_pressure_guard_blocks_command(const od2_command_t *command)
     }
     if (guard_.phase == PRESSURE_FILM_PHASE_IDLE) {
         if (prv_command_is_motion(command)) {
-            prv_reset_calibration(&guard_.calibration_a);
-            prv_reset_calibration(&guard_.calibration_b);
+            od2_pressure_calibration_reset(&guard_.calibration_a);
+            od2_pressure_calibration_reset(&guard_.calibration_b);
         }
         return false;
     }
@@ -1077,8 +867,8 @@ static void prv_publish_telemetry(void)
     const int32_t                 filtered_a = prv_filtered_raw(0U);
     const int32_t                 filtered_b = prv_filtered_raw(1U);
     od2_pressure_guard_snapshot_t telemetry  = {
-         .raw_a          = prv_raw_is_present(guard_.raw_a) ? (int16_t)guard_.raw_a : -1,
-         .raw_b          = prv_raw_is_present(guard_.raw_b) ? (int16_t)guard_.raw_b : -1,
+         .raw_a          = od2_pressure_raw_present(guard_.signal_a.raw) ? (int16_t)guard_.signal_a.raw : -1,
+         .raw_b          = od2_pressure_raw_present(guard_.signal_b.raw) ? (int16_t)guard_.signal_b.raw : -1,
          .filtered_a_raw = filtered_a >= 0 ? (int16_t)filtered_a : -1,
          .filtered_b_raw = filtered_b >= 0 ? (int16_t)filtered_b : -1,
          .baseline_a_raw =
@@ -1139,7 +929,7 @@ od2_status_t od2_pressure_guard_calibrate(uint8_t channel_index)
     if (manual->active) {
         return OD2_ERR_INVALID_STATE;
     }
-    prv_reset_calibration(prv_calibration_state(channel_index));
+    od2_pressure_calibration_reset(prv_calibration_state(channel_index));
     *manual = (pressure_film_manual_calibration_t){ .active = true };
     APP_LOGI(TAG, "Pressure calibration requested channel=%s", prv_channel_name(channel_index));
     return OD2_OK;
@@ -1262,12 +1052,8 @@ od2_status_t od2_pressure_guard_start(od2_pressure_read_t read, uint16_t stored_
     }
     pressure_read_ = read;
     guard_         = (pressure_film_guard_state_t){
-                .filtered_a_q8      = -1,
-                .filtered_b_q8      = -1,
-                .median_a_history   = { -1, -1, -1, -1 },
-                .median_b_history   = { -1, -1, -1, -1 },
-                .raw_a              = -1,
-                .raw_b              = -1,
+                .signal_a           = { .filtered_q8 = -1, .history = { -1, -1, -1, -1 }, .raw = -1 },
+                .signal_b           = { .filtered_q8 = -1, .history = { -1, -1, -1, -1 }, .raw = -1 },
                 .delta_raw          = prv_restore_delta(stored_raw, restore_error),
                 .phase              = PRESSURE_FILM_PHASE_IDLE,
                 .protection_enabled = true,

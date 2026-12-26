@@ -4,6 +4,8 @@ idf_component_register(
         "od2_follow_service.c"
         "od2_keyboard.c"
         "od2_pressure_guard.c"
+        "od2_pressure_signal.c"
+        "od2_pressure_calibration.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts
     PRIV_REQUIRES logging osal)
