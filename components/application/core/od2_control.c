@@ -12,12 +12,12 @@
 #include <string.h>
 
 #include "app_log.h"
-#include "od2_contracts.h"
 #include "od2_desk_service.h"
 #include "od2_events.h"
 #include "od2_follow_service.h"
 #include "od2_keyboard.h"
 #include "od2_pressure_guard.h"
+#include "od2_product_limits.h"
 
 enum {
     CONTROL_DESK_OPERATION_TIMEOUT_MS     = 65000U,

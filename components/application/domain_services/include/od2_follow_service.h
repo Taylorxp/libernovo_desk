@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "od2_contracts.h"
+#include "od2_keyboard_device_contract.h"
 #include "od2_observation.h"
 #include "od2_status.h"
 

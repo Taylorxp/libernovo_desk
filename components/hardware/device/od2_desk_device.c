@@ -36,6 +36,30 @@ static bool prv_send(od2_desk_output_kind_t kind, uint16_t value)
     return false;
 }
 
+/* 把桌面错误码格式化为三位数码管字形：E01～E13、H01、LOC，其余非零码显示 Err。 */
+static void format_desk_fault(uint8_t error_code, char text[4])
+{
+    if (error_code >= OD2_DESK_ERROR_E01_M1_OVERCURRENT && error_code <= OD2_DESK_ERROR_E13_CTL_LINK) {
+        text[0] = 'E';
+        text[1] = (char)('0' + (error_code / 10U));
+        text[2] = (char)('0' + (error_code % 10U));
+    } else if (error_code == OD2_DESK_ERROR_H01_WORK_PROTECTION || error_code == OD2_DESK_ERROR_H01_OVERHEAT) {
+        text[0] = 'H';
+        text[1] = '0';
+        text[2] = '1';
+    } else if (error_code == OD2_DESK_ERROR_LOC_KEY_LOCK) {
+        text[0] = 'L';
+        text[1] = 'O';
+        text[2] = 'C';
+    } else {
+        // 字库没有小写 r，使用 'R' 段码显示 Err 的两个 r。
+        text[0] = 'E';
+        text[1] = 'R';
+        text[2] = 'R';
+    }
+    text[3] = '\0';
+}
+
 /** @brief 复制真实反馈，不向业务暴露原始帧结构。 */
 static bool prv_poll(od2_desk_feedback_t *feedback)
 {
@@ -48,6 +72,8 @@ static bool prv_poll(od2_desk_feedback_t *feedback)
         .height_mm    = raw.curr_height_mm,
         .error_code   = raw.raw_err,
     };
+    if (raw.err_valid && raw.raw_err != 0U)
+        format_desk_fault(raw.raw_err, feedback->display_fault);
     return true;
 }
 

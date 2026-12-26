@@ -5,6 +5,7 @@ ROOT=Path(__file__).resolve().parents[2]
 C=ROOT/'components'
 HARNESS=r"""
 #include <assert.h>
+#include <string.h>
 #include "od2_device_adapters.h"
 #include "od2_desk_service.h"
 #include "drv_jcb35n_desk.h"
@@ -51,7 +52,11 @@ int main(void){
     assert(command(OD2_CMD_DESK_SPEED_LIMIT,256,false)==OD2_ERR_INVALID_ARG);
     assert(command(OD2_CMD_DESK_MEMORY_SAVE,4,false)==OD2_OK&&last_arg==4);
     assert(command(OD2_CMD_DESK_OBSTACLE_RETRACT,0,false)==OD2_OK&&calls[9]==1);
-    od2_desk_service_stop();assert(stops==1 && calls[3]==2 && !od2_desk_service_snapshot(&snap));
+    const uint8_t codes[]={1,13,14,15,16,0x77};
+    const char *labels[]={"E01","E13","H01","H01","LOC","ERR"};
+    for(unsigned i=0;i<6;i++){raw=(drv_jcb35n_sts_t){.err_valid=true,.raw_err=codes[i]};have=true;
+        od2_desk_service_tick(++ms);assert(od2_desk_service_snapshot(&snap)&&snap.error_valid&&!strcmp(snap.display_fault,labels[i]));}
+    od2_desk_service_stop();assert(stops==1 && calls[3]==8 && !od2_desk_service_snapshot(&snap));
     od2_pressure_sample_t pressure;
     assert(!od2_pressure_device_read(&pressure)&&pressure.raw_a==-1&&pressure.raw_b==4095&&pressure.saturated_mask==2);
     assert(!od2_pressure_device_read(NULL));

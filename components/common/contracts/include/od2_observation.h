@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include "od2_contracts.h"
+#include "od2_state_model.h"
 #include <stddef.h>
 
 /** 桌高变化随动的完整运行状态。 */

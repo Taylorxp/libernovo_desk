@@ -6,7 +6,7 @@
 
 #include <stdbool.h>
 
-#include "od2_contracts.h"
+#include "od2_state_model.h"
 #include "od2_status.h"
 
 void od2_supervisor_record(od2_component_t component, od2_status_t error);

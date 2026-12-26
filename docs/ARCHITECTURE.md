@@ -30,9 +30,9 @@ B `f84945a8`：Control 仲裁、固定类型路由和只读状态投影，快/�
 | 分组 | 负责什么 | 不负责什么 |
 |---|---|---|
 | [application](../components/application/) | 产品输入、受理、状态、领域动作、持久化语义与执行编排。下表按问题定位 | 不在接入层重写控制状态，不在执行器发明产品策略 |
-| [common/contracts](../components/common/contracts/) | 多个组件共享的不带执行资源的值类型和接口契约 | 不持有队列、线程或硬件；固定路由在 application/exchange |
+| [common/contracts](../components/common/contracts/) | 多个组件共享的具体命令、产品参数、只读模型、设备端口、观察值、持久化与诊断契约；旧聚合头只保留兼容，不用于生产 | 不持有队列、线程或硬件；固定路由在 application/exchange |
 | [bsp](../components/bsp/) | 板级 GPIO/UART/I²C/ADC/USB 资源及 IDF 适配 | 不拥有动作事务，不把其他板的接线当作本板配置 |
-| [drivers](../components/drivers/) | 具体器件状态和通信所有权；[JCB35N](../components/drivers/jcb35n/) 和 [M0603](../components/drivers/m0603/) 各自维护[桌轴帧](../components/drivers/jcb35n/protocol.md)和[小桌板帧](../components/drivers/m0603/protocol.md)；桌轴只将[反馈值类型](../components/drivers/jcb35n/include/drv_jcb35n_status.h)公开。GN1650、GP2AP04VT 同样对自己的通信负责 | 不把电机私有协议升级为产品通用中间件；不同驱动不释放对方资源 |
+| [drivers](../components/drivers/) | 具体器件状态和通信所有权；[JCB35N](../components/drivers/jcb35n/) 和 [M0603](../components/drivers/m0603/) 各自维护[桌轴帧](../components/drivers/jcb35n/protocol.md)和[小桌板帧](../components/drivers/m0603/protocol.md)；桌轴只将[反馈值类型](../components/drivers/jcb35n/include/drv_jcb35n_status.h)公开，JCB35N 原始故障码由设备适配转换为三位提示，不再由手控解释。GN1650、GP2AP04VT 同样对自己的通信负责 | 不把电机私有协议升级为产品通用中间件；不同驱动不释放对方资源 |
 | [hardware/device](../components/hardware/device/) | 把 Desk、Tray、Keypad、Pressure Film 适配为领域端口，组织 TOF 设备采样 | 不解析业务 BLE/USB 命令，不替 Control 选择运动目标；原 M0603 专用维护命令是 Device 的诊断插件，由组合根注入通用终端注册接口，独立于普通业务控制通道 |
 | [middleware](../components/middleware/) | 可复用的 Platform、OSAL、IPC、日志、存储机制与 DeskMessage 编解码；[BLE 线上编解码](../components/middleware/desk_ble_protocol/)独立于产品请求映射 | 不决定接不接受某个档位，不持有电机私有协议，不以入队冒充已持久化 |
 | [services/network](../components/services/network/) | 唯一 NimBLE Host 边界及 Mesh、OOB、OTA 的原生端口：GATT/GAP、广播、连接代、SDK 资源、模型/分区句柄及固定 hooks | 不把回调借来的内存交给异步工作者；SDK 接收一帧不代表电机已执行 |
@@ -159,3 +159,11 @@ TOF 服务和板级输入提供采样值与时间；Control 在业务节拍内�
 - **新电机/传感器：**若改变的是帧、寄存器或接线，放器件私有协议/driver 或 BSP；若改变的是“何时允许动作、何时算完成”，归业务域与 Control。新增设备不能成为第二个运动仲裁点。
 - **新业务/接入：**先定义值类型、生产者/唯一消费者、容量、时效、返回与失败，再选 FIFO/latest/事件。需要新持久字段先明确旧设备和回滚语义；需要新线字段先确认对端和编码兼容。
 - **减少线程或 RAM：**先量端到端控制和 M0603 尾延迟、BLE/Mesh/OTA 并发、每线程栈高水位/堆低水位。编译、任务数、静态栈节省均不能取代时序或安全验证；见[同口径测量办法](VERIFICATION.md)。
+
+
+## 架构扩展验收
+
+- 同能力设备替换：Device 端口保持稳定，Driver 实现协议与资源；组合根选择实例。全新的硬件能力仍需新增领域值契约及组合配置，不能保证不修改业务语义。
+- 新接入：编解码、输入映射与输出消费通过 Exchange；使用既有命令无需 Core 修改。新增协议中没有的业务命令才扩展公共契约与 Core。
+- 新业务：在 Core/领域服务定义与仲裁，不允许直接依赖 Driver、BSP 或 SDK；现有设备能力可复用，缺失能力才在独立设备扩展实现。
+- 实际负向检查覆盖 Access→Core/Driver、Domain→Driver、Core→OSAL/Device、Preferences→Tasks、Device→Access；新增接入与替代 Desk 端口主机链接不含具体驱动或 Core。证明接口依赖与现有能力替换，非另一机型整机或新功能实机认证。

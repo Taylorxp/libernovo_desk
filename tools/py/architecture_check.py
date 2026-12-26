@@ -83,6 +83,8 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
             continue
         for inc in re.findall(r'^\s*#\s*include\s*["<]([^">]+)[">]', path.read_text(encoding="utf-8"), re.M):
             name = inc.rsplit("/", 1)[-1]
+            if name == "od2_contracts.h":
+                errors.append(f"{path.relative_to(root)}: use a specific command/model/device contract instead of the legacy umbrella")
             if name not in all_headers:
                 if portable_source(src.name) and inc not in C_LIBRARY:
                     errors.append(f"{path.relative_to(root)}: nonportable external include {inc}")

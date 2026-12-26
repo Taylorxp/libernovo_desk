@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "od2_contracts.h"
+#include "od2_keyboard_device_contract.h"
 #include "od2_status.h"
 
 /** 初始化小桌板应用并注册唯一驱动。 */

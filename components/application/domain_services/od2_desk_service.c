@@ -4,6 +4,7 @@
  */
 #include "od2_desk_service.h"
 #include "osal_api.h"
+#include <string.h>
 
 #include "app_log.h"
 #include "od2_mechanics.h"
@@ -120,8 +121,9 @@ static void consume_feedback(uint32_t now_ms, const od2_desk_feedback_t *status)
         const bool    previous_valid = next.error_valid;
         const uint8_t previous_code  = next.error_code;
         // 清错帧也要刷新时刻，但只有非零错误码才算当前存在故障。
-        next.error_valid      = status->error_code != 0U;
-        next.error_code       = status->error_code;
+        next.error_valid = status->error_code != 0U;
+        next.error_code  = status->error_code;
+        memcpy(next.display_fault, status->display_fault, sizeof(next.display_fault));
         next.error_sampled_ms = now_ms;
         if (next.error_valid != previous_valid || next.error_code != previous_code) {
             if (next.error_valid) {
@@ -148,6 +150,7 @@ static void consume_feedback(uint32_t now_ms, const od2_desk_feedback_t *status)
         const uint8_t previous_code = next.error_code;
         next.error_valid            = false;
         next.error_code             = 0U;
+        next.display_fault[0]       = '\0';
         next.error_sampled_ms       = now_ms;
         if (state_ == DESK_APP_FAULT) {
             state_ = DESK_APP_IDLE;

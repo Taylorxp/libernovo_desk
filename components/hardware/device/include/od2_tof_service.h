@@ -7,8 +7,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "od2_contracts.h"
 #include "od2_observation.h"
+#include "od2_state_model.h"
 #include "od2_status.h"
 
 struct osal_worker;

@@ -10,9 +10,10 @@
 
 #include "app_log.h"
 #include "od2_ble.h"
-#include "od2_contracts.h"
+#include "od2_command_contract.h"
 #include "od2_events.h"
 #include "od2_exchange.h"
+#include "od2_state_model.h"
 #include "od2_work_pool.h"
 
 enum {
@@ -195,30 +196,6 @@ static void begin_child_lock_display(uint32_t now_ms)
     APP_LOGD(TAG, "Child lock display started until_ms=%lu", (unsigned long)child_lock_display_until_ms_);
 }
 
-/* 把桌面错误码格式化为三位数码管字形：E01～E13、H01、LOC，其余非零码显示 Err。 */
-static void format_desk_fault(uint8_t error_code, char text[4])
-{
-    if (error_code >= OD2_DESK_ERROR_E01_M1_OVERCURRENT && error_code <= OD2_DESK_ERROR_E13_CTL_LINK) {
-        text[0] = 'E';
-        text[1] = (char)('0' + (error_code / 10U));
-        text[2] = (char)('0' + (error_code % 10U));
-    } else if (error_code == OD2_DESK_ERROR_H01_WORK_PROTECTION || error_code == OD2_DESK_ERROR_H01_OVERHEAT) {
-        text[0] = 'H';
-        text[1] = '0';
-        text[2] = '1';
-    } else if (error_code == OD2_DESK_ERROR_LOC_KEY_LOCK) {
-        text[0] = 'L';
-        text[1] = 'O';
-        text[2] = 'C';
-    } else {
-        // 字库没有小写 r，使用 'R' 段码显示 Err 的两个 r。
-        text[0] = 'E';
-        text[1] = 'R';
-        text[2] = 'R';
-    }
-    text[3] = '\0';
-}
-
 /* 显示优先级：清配对 bLE、童锁 LOC、RST、桌面故障短提示、档位保存反馈、随动状态，否则显示变精度桌高。 */
 static void update_display(uint32_t now_ms)
 {
@@ -250,8 +227,7 @@ static void update_display(uint32_t now_ms)
     // 只提示桌面控制器故障；小桌板电机故障仍由 BLE/串口上报，暂不上三数码管。
     // 最近一次错误帧后固定窗口内短提示，窗口外回到桌高，不锁存故障。
     if (desk.error_valid && desk.error_code != 0U && now_ms - desk.error_sampled_ms <= HAND_DESK_FAULT_DISPLAY_MS) {
-        char fault_text[4] = { ' ', ' ', ' ', '\0' };
-        format_desk_fault(desk.error_code, fault_text);
+        const char *fault_text = desk.display_fault[0] != '\0' ? desk.display_fault : "ERR";
         if (last_fault_display_code_ != desk.error_code) {
             last_fault_display_code_ = desk.error_code;
             APP_LOGI(TAG, "Desk fault display code=0x%02X text=%s", (unsigned)desk.error_code, fault_text);

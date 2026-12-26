@@ -7,8 +7,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "od2_contracts.h"
 #include "od2_device_ports.h"
+#include "od2_state_model.h"
 #include "od2_status.h"
 
 od2_status_t od2_desk_service_start(const od2_desk_port_t *port);

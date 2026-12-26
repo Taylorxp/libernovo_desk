@@ -2,7 +2,7 @@
  * @file od2_contracts.c
  * @brief 实现契约层中跨模块共用的纯换算函数。
  */
-#include "od2_contracts.h"
+#include "od2_product_limits.h"
 
 /* 档位到母线电流遇阻阈值的唯一映射，档位越界时返回 0 供调用方拒绝。 */
 uint16_t od2_keyboard_stall_level_raw(uint8_t level)

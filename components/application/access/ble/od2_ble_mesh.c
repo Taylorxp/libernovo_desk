@@ -15,7 +15,7 @@
 #include "ble_mesh_protocol.h"
 #include "mesh_port.h"
 #include "mesh_uuid.h"
-#include "od2_contracts.h"
+#include "od2_command_contract.h"
 #include "od2_events.h"
 #include "od2_exchange.h"
 #include "od2_supervisor.h"

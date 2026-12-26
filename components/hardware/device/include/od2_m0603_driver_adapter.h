@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include "od2_contracts.h"
+#include "od2_keyboard_device_contract.h"
 
 struct osal_worker;
 

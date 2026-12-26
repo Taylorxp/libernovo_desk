@@ -4,7 +4,8 @@
  */
 #pragma once
 
-#include "od2_contracts.h"
+#include "od2_command_contract.h"
+#include "od2_state_model.h"
 
 /** 低频事件编号。 */
 typedef enum od2_event_id {

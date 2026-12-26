@@ -3,8 +3,8 @@
  * @brief 控制域共享的运动分类、到位及随动状态查询规则。
  */
 #pragma once
-#include "od2_contracts.h"
 #include "od2_follow_service.h"
+#include "od2_state_model.h"
 #include <math.h>
 #include <stddef.h>
 

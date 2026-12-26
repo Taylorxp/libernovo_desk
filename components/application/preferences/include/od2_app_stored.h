@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 #include "od2_config_store.h"
-#include "od2_contracts.h"
+#include "od2_product_limits.h"
 #include "od2_status.h"
 
 /** 应用配置域的修改位。 */

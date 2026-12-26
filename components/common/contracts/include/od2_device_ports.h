@@ -30,6 +30,7 @@ typedef struct od2_desk_feedback {
     bool    error_valid;
     int32_t height_mm;
     uint8_t error_code;
+    char    display_fault[4];
 } od2_desk_feedback_t;
 
 /** 仅组合/控制上下文使用；输出成功仅表示设备接口受理。 */

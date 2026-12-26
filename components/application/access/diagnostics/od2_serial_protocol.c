@@ -16,9 +16,9 @@
 
 #include "app_log.h"
 #include "od2_console.h"
-#include "od2_contracts.h"
 #include "od2_events.h"
 #include "od2_exchange.h"
+#include "od2_product_limits.h"
 #include "od2_serial_port.h"
 
 enum {
