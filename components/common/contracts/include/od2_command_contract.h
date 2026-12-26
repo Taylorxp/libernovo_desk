@@ -63,6 +63,7 @@ typedef struct od2_command {
     bool                 bool_value; /**< 设备命令布尔参数；位置目标不再用它切换物理回零。 */
     uint32_t             request_id;
     char                 request_text[OD2_REQUEST_ID_BYTES];
+    uint32_t             trace_id; /**< Exchange 本次提交编号；仅本机诊断，不属于线协议。 */
 } od2_command_t;
 /** @brief 只识别停止/取消意图；不得受回零等普通运动准入门控制。 */
 static inline bool od2_command_is_stop(const od2_command_t *command)

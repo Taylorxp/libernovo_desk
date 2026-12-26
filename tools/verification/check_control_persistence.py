@@ -322,7 +322,7 @@ with tempfile.TemporaryDirectory(prefix="od2-control-prefs-") as td:
     incs=[locate(n).parent for n in ("od2_control.h","od2_command_history.h","od2_tof_filter.h","od2_follow_service.h","od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
     exe=t/"control.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(t)]+
-        [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(locate("od2_receipts.c")),str(locate("od2_command_history.c")),str(locate("od2_operation.c")),str(locate("od2_command_traits.c")),str(locate("od2_control_settings.c")),str(locate("od2_tof_filter.c")),str(t/"test.c"),"-lm","-o",str(exe)],
+        [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(locate("od2_receipts.c")),str(locate("od2_trace.c")),str(locate("od2_command_history.c")),str(locate("od2_operation.c")),str(locate("od2_command_traits.c")),str(locate("od2_control_settings.c")),str(locate("od2_tof_filter.c")),str(t/"test.c"),"-lm","-o",str(exe)],
         check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 # Every public enumerator must have an explicit Core ownership row (even unsupported commands).

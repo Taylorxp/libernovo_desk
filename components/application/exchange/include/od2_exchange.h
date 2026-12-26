@@ -44,7 +44,31 @@ typedef struct od2_route_stats {
 bool od2_exchange_start(void);
 /** @brief 由唯一生命周期所有者开关一个端点。关闭会丢弃未受理消息并计数。 */
 void od2_exchange_open(od2_endpoint_t endpoint, bool open);
-/** @brief 非阻塞复制单个输入，true 只表示准入，不表示控制受理或物理运动。 */
+/** @brief 单次入口准入判定，不表示 Control 业务受理或执行终态。 */
+typedef enum od2_admission {
+    OD2_ADMISSION_QUEUED = 0,
+    OD2_ADMISSION_INVALID_ARGUMENT,
+    OD2_ADMISSION_NOT_READY,
+    OD2_ADMISSION_CONTROL_CLOSED,
+    OD2_ADMISSION_DIRECT_CLOSED,
+    OD2_ADMISSION_RECEIPT_UNAVAILABLE, /**< 回执编号重复或相应类预留容量耗尽。 */
+    OD2_ADMISSION_ORDINARY_QUOTA,
+    OD2_ADMISSION_STOP_QUOTA,
+    OD2_ADMISSION_QUEUE_FULL,
+    OD2_ADMISSION_TOKEN_EXHAUSTED, /**< 接入层本机请求编号槽用尽，尚未调用 Exchange。 */
+    OD2_ADMISSION_COUNT
+} od2_admission_t;
+/**
+ * @brief 非阻塞复制单个输入，返回本次准入原因。
+ * @param command 输入命令，可为 NULL（非法参数）。
+ * @param trace_id 可选的本机诊断编号输出；成功和失败均分配。
+ * @return 准入判定，QUEUED 不代表业务受理。
+ * @note 关闭、回执不可用、总队列满、类别配额满依此优先诊断；不改变各类准入规则。
+ */
+od2_admission_t od2_exchange_submit(const od2_command_t *command, uint32_t *trace_id);
+/** @brief 接入编号耗尽时记一次入口失败，不占 Control 队列或路由计数。 */
+uint32_t od2_exchange_note_token_exhausted(const od2_command_t *command);
+/** @brief 兼容布尔入口；true 只表示准入，不表示控制受理或物理运动。 */
 bool od2_exchange_command(const od2_command_t *command);
 typedef struct od2_delivery {
     od2_command_t command;
@@ -66,10 +90,10 @@ bool od2_exchange_result(const od2_command_result_t *result);
 bool od2_exchange_outcome(const od2_operation_outcome_t *outcome);
 /** @brief 仅 Direct 非破坏性读取已保存的受理或终态。 */
 bool od2_exchange_peek_receipt(od2_notice_t *notice);
-/** @brief 完整消息提交成功后释放该阶段容量；失败保持原记录。 */
-bool od2_exchange_finish_receipt(uint32_t request_id, od2_notice_kind_t kind);
-/** @brief 旧连接回执不会发送到新连接；只释放对应已离线槽。 */
-void od2_exchange_drop_receipt(uint32_t request_id);
+/** @brief 完整消息成功后按本机提交编号结算；迟到结算与失败不释放新记录。 */
+bool od2_exchange_finish_receipt(uint32_t request_id, uint32_t trace_id, od2_notice_kind_t kind);
+/** @brief 旧连接只回收相应的请求和本机提交编号；不误释放重用编号的新记录。 */
+bool od2_exchange_drop_receipt(uint32_t request_id, uint32_t trace_id);
 /** @brief 提交最新状态变更提示；合并旧提示的位图和最新序号，不占结果或故障 FIFO。 */
 bool od2_exchange_state(const od2_state_changed_event_t *state);
 /** @brief 提交组件故障通知；与 Mesh 路由及控制队列隔离。 */

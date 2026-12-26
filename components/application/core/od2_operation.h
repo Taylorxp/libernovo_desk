@@ -11,6 +11,7 @@ typedef struct control_operation {
     int32_t                  stop_reference_height;
     od2_command_source_t     source;
     uint32_t                 request_id;
+    uint32_t                 trace_id;
     od2_command_type_t       command_type;
     od2_gear_action_status_t result;
     uint32_t                 os_error;

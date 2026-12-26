@@ -52,6 +52,7 @@ typedef struct pending_request {
     bool     used;
     uint32_t token;
     uint32_t session;
+    uint32_t trace_id;
     char     request_id[65];
 } pending_request_t;
 
@@ -92,6 +93,7 @@ static uint32_t              receipt_retry_ms_;
 static bool                  receipt_retry_pending_;
 static struct {
     uint32_t          id;
+    uint32_t          trace_id;
     od2_notice_kind_t kind;
     bool              final;
 } after_receipt_;
@@ -204,7 +206,7 @@ static void prune_pending_requests(uint32_t session)
 {
     for (size_t i = 0; i < BLE_PENDING_COUNT; ++i) {
         if (pending_[i].used && pending_[i].session != session) {
-            od2_exchange_drop_receipt(pending_[i].token);
+            (void)od2_exchange_drop_receipt(pending_[i].token, pending_[i].trace_id);
             pending_[i].used = false;
         }
     }
@@ -216,8 +218,19 @@ static uint32_t remember_request(const char *request_id, uint32_t session)
     prune_pending_requests(session);
     for (size_t i = 0; i < BLE_PENDING_COUNT; ++i) {
         if (!pending_[i].used) {
-            if (++next_request_token_ == 0U)
-                ++next_request_token_;
+            /* 32位回绕时仍不得重复活动本机编号；最多跳过已有固定槽。 */
+            bool collision;
+            do {
+                if (++next_request_token_ == 0U)
+                    ++next_request_token_;
+                collision = false;
+                for (size_t j = 0U; j < BLE_PENDING_COUNT; ++j) {
+                    if (pending_[j].used && pending_[j].token == next_request_token_) {
+                        collision = true;
+                        break;
+                    }
+                }
+            } while (collision);
             pending_[i] = (pending_request_t){ .used = true, .token = next_request_token_, .session = session };
             (void)snprintf(pending_[i].request_id, sizeof(pending_[i].request_id), "%s", request_id);
             return next_request_token_;
@@ -249,8 +262,9 @@ static void finish_receipt_tx(od2_tx_result_t result, uint32_t now_ms)
     if (!after_receipt_.id || result == OD2_TX_WAIT)
         return;
     if (result == OD2_TX_DONE) {
-        (void)od2_exchange_finish_receipt(after_receipt_.id, after_receipt_.kind);
-        if (after_receipt_.final)
+        (void)od2_exchange_finish_receipt(after_receipt_.id, after_receipt_.trace_id, after_receipt_.kind);
+        const pending_request_t *pending = find_pending(after_receipt_.id);
+        if (after_receipt_.final && pending && pending->trace_id == after_receipt_.trace_id)
             forget_request(after_receipt_.id);
         receipt_retry_pending_ = false;
         receipt_retry_ms_      = now_ms;
@@ -459,9 +473,21 @@ static od2_status_t submit_direct_command(const direct_command_request_t *reques
     }
     (void)snprintf(command.request_text, sizeof(command.request_text), "%s", action_id);
     command.request_id = remember_request(request->request_id, session);
-    if (command.request_id && od2_exchange_command(&command))
-        return OD2_OK;
-    forget_request(command.request_id);
+    if (command.request_id) {
+        uint32_t trace_id = 0U;
+        if (od2_exchange_submit(&command, &trace_id) == OD2_ADMISSION_QUEUED) {
+            pending_request_t *pending = find_pending(command.request_id);
+            if (pending) {
+                pending->trace_id = trace_id;
+                return OD2_OK;
+            }
+            (void)od2_exchange_drop_receipt(command.request_id, trace_id);
+            return OD2_ERR_NOT_FINISHED;
+        }
+        forget_request(command.request_id);
+    } else {
+        (void)od2_exchange_note_token_exhausted(&command);
+    }
     /* 停止不依赖无线回执容量；过载只表示没有可靠关联回执，仍尝试独立停止槽。 */
     if (od2_command_is_stop(&command)) {
         command.request_id = 0U;
@@ -491,7 +517,7 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
 static bool result_callback(const od2_command_result_t *result)
 {
     const pending_request_t *request = find_pending(result->request_id);
-    if (!request || request->session != od2_ble_session_generation())
+    if (!request || request->trace_id != result->trace_id || request->session != od2_ble_session_generation())
         return false;
     const char *error_code = result->error == OD2_OK ? "" : od2_status_name(result->error);
     if (result->error != OD2_OK && result->os_error == OD2_ERROR_HOMING_IN_PROGRESS)
@@ -508,7 +534,8 @@ static bool result_callback(const od2_command_result_t *result)
 static bool operation_outcome_callback(const od2_operation_outcome_t *outcome)
 {
     const pending_request_t *request = find_pending(outcome->request_id);
-    if (!request || request->session != od2_ble_session_generation() || outcome->outcome == OD2_COMMAND_OUTCOME_NONE)
+    if (!request || request->trace_id != outcome->trace_id || request->session != od2_ble_session_generation() ||
+        outcome->outcome == OD2_COMMAND_OUTCOME_NONE)
         return false;
     const char *request_id     = request->request_id;
     char        related_id[65] = { 0 };
@@ -673,19 +700,22 @@ static void poll_notice(void)
     od2_notice_t   notice;
     const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
     if ((!receipt_retry_pending_ || (int32_t)(now_ms - receipt_retry_ms_) >= 0) && od2_exchange_peek_receipt(&notice)) {
-        receipt_retry_pending_ = false;
-        const bool     result  = notice.kind == OD2_NOTICE_RESULT;
-        const uint32_t id      = result ? notice.data.result.request_id : notice.data.outcome.request_id;
-        if (!find_pending(id)) {
-            od2_exchange_drop_receipt(id);
+        receipt_retry_pending_            = false;
+        const bool               result   = notice.kind == OD2_NOTICE_RESULT;
+        const uint32_t           id       = result ? notice.data.result.request_id : notice.data.outcome.request_id;
+        const uint32_t           trace_id = result ? notice.data.result.trace_id : notice.data.outcome.trace_id;
+        const pending_request_t *pending  = find_pending(id);
+        if (!pending || pending->trace_id != trace_id) {
+            (void)od2_exchange_drop_receipt(id, trace_id);
             return;
         }
         const bool queued =
             result ? result_callback(&notice.data.result) : operation_outcome_callback(&notice.data.outcome);
         if (queued) {
-            after_receipt_.id    = id;
-            after_receipt_.kind  = notice.kind;
-            after_receipt_.final = !result || !notice.data.result.terminal_expected;
+            after_receipt_.id       = id;
+            after_receipt_.trace_id = trace_id;
+            after_receipt_.kind     = notice.kind;
+            after_receipt_.final    = !result || !notice.data.result.terminal_expected;
         } else {
             receipt_retry_pending_ = true;
             receipt_retry_ms_      = now_ms + BLE_RECEIPT_RETRY_MS;

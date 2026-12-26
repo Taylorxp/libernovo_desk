@@ -25,6 +25,7 @@ void od2_operation_begin(control_operation_t *operation, const od2_command_t *co
                                         .stop_requested   = od2_command_is_stop(command),
                                         .source           = command->source,
                                         .request_id       = command->request_id,
+                                        .trace_id         = command->trace_id,
                                         .command_type     = command->type,
                                         .result           = OD2_GEAR_ACTION_RUNNING,
                                         .started_ms       = now_ms,

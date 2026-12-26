@@ -4,6 +4,7 @@
  */
 #include "od2_exchange.h"
 #include "od2_receipts.h"
+#include "od2_trace_internal.h"
 
 #include "app_ipc_mailbox.h"
 #include "osal_api.h"
@@ -83,7 +84,7 @@ void od2_exchange_open(od2_endpoint_t id, bool open)
         r->stats.discarded += r->count;
         if (id == OD2_ENDPOINT_DIRECT) {
             r->stats.discarded += od2_receipts_ready(&bus_.receipts);
-            bus_.receipts = (od2_receipt_book_t){ 0 };
+            od2_receipts_discard_all(&bus_.receipts);
         }
         if (id == OD2_ENDPOINT_DIRECT && bus_.state_pending) {
             ++r->stats.discarded;
@@ -92,10 +93,12 @@ void od2_exchange_open(od2_endpoint_t id, bool open)
         if (id == OD2_ENDPOINT_CONTROL) {
             for (unsigned k = 0U; k < r->count; ++k) {
                 const od2_command_t *command = &bus_.commands[bus_.order[(r->head + k) % COMMAND_SLOTS]].value;
+                od2_trace_command(command, OD2_TRACE_PURGED, OD2_ENDPOINT_CONTROL);
                 if (command->source == OD2_SOURCE_BLE_DIRECT && command->request_id) {
                     (void)od2_receipts_result(
                         &bus_.receipts, &(od2_command_result_t){ .source       = command->source,
                                                                  .request_id   = command->request_id,
+                                                                 .trace_id     = command->trace_id,
                                                                  .command_type = command->type,
                                                                  .error        = OD2_ERR_INVALID_STATE,
                                                                  .os_error     = OD2_ERROR_CANCELED_BY_STOP });
@@ -173,35 +176,82 @@ static unsigned command_class(const od2_command_t *cmd)
     }
 }
 
-bool od2_exchange_command(const od2_command_t *value)
+/** @brief 持队列锁区分不准入的先决条件；不改 reserve 计数或策略。 */
+static od2_admission_t admission_reason(unsigned group, bool need_receipt, bool admitted)
+{
+    const route_t *control = &bus_.routes[OD2_ENDPOINT_CONTROL];
+    if (!control->open)
+        return OD2_ADMISSION_CONTROL_CLOSED;
+    if (need_receipt && !bus_.routes[OD2_ENDPOINT_DIRECT].open)
+        return OD2_ADMISSION_DIRECT_CLOSED;
+    if (!admitted)
+        return OD2_ADMISSION_RECEIPT_UNAVAILABLE;
+    if (control->count == COMMAND_SLOTS)
+        return OD2_ADMISSION_QUEUE_FULL;
+    /* reserve 已失败，排除上述原因后是该类的配额不足。 */
+    return group ? OD2_ADMISSION_STOP_QUOTA : OD2_ADMISSION_ORDINARY_QUOTA;
+}
+
+/** @brief 分配提交编号，可选向生产者回传。 */
+static uint32_t record_admission(const od2_command_t *value, od2_admission_t reason, uint32_t *trace_id)
+{
+    const uint32_t id = od2_trace_admission(value, reason);
+    if (trace_id)
+        *trace_id = id;
+    return id;
+}
+
+od2_admission_t od2_exchange_submit(const od2_command_t *value, uint32_t *trace_id)
 {
     if (value == NULL || bus_.wake == NULL) {
-        return false;
+        const od2_admission_t reason = value ? OD2_ADMISSION_NOT_READY : OD2_ADMISSION_INVALID_ARGUMENT;
+        (void)record_admission(value, reason, trace_id);
+        return reason;
     }
     const unsigned     group = command_class(value);
     const osal_ticks_t now   = osal_tick_count();
     app_ipc_lock_enter(&bus_.lock);
-    const bool need_receipt = value->source == OD2_SOURCE_BLE_DIRECT && value->request_id != 0U;
-    const bool admitted     = !need_receipt || (bus_.routes[OD2_ENDPOINT_DIRECT].open &&
-                                            od2_receipts_admit(&bus_.receipts, value->request_id, group));
-    const int  i            = reserve(
+    const bool            need_receipt = value->source == OD2_SOURCE_BLE_DIRECT && value->request_id != 0U;
+    od2_receipt_record_t *receipt      = need_receipt && bus_.routes[OD2_ENDPOINT_DIRECT].open
+                                             ? od2_receipts_admit(&bus_.receipts, value->request_id, group)
+                                             : NULL;
+    const bool            admitted     = !need_receipt || receipt != NULL;
+    const int             i            = reserve(
         &bus_.routes[OD2_ENDPOINT_CONTROL], COMMAND_SLOTS,
         admitted && bus_.usage[group] < (group ? 1U : COMMAND_ORDINARY));
-    if (i < 0 && need_receipt && admitted)
-        od2_receipts_drop(&bus_.receipts, value->request_id);
+    const od2_admission_t reason = i >= 0 ? OD2_ADMISSION_QUEUED : admission_reason(group, need_receipt, admitted);
+    /* 在队列锁释放、唤醒消费者前记录入口；追踪不决定 reserve 是否成功。 */
+    const uint32_t id = record_admission(value, reason, trace_id);
+    if (i < 0 && receipt)
+        od2_receipts_release(receipt);
     if (i >= 0) {
         command_slot_t *slot = &bus_.commands[bus_.order[i]];
         slot->value          = *value;
+        slot->value.trace_id = id;
         slot->tick           = now;
         slot->canceled       = false;
         slot->candidate      = false;
         bus_.usage[group]++;
+        if (receipt) {
+            receipt->trace_id     = id;
+            receipt->command_type = value->type;
+        }
     }
     app_ipc_lock_exit(&bus_.lock);
     if (i >= 0) {
         (void)osal_semaphore_give(bus_.wake);
     }
-    return i >= 0;
+    return reason;
+}
+
+uint32_t od2_exchange_note_token_exhausted(const od2_command_t *value)
+{
+    return od2_trace_admission(value, OD2_ADMISSION_TOKEN_EXHAUSTED);
+}
+
+bool od2_exchange_command(const od2_command_t *value)
+{
+    return od2_exchange_submit(value, NULL) == OD2_ADMISSION_QUEUED;
 }
 
 static bool take_stop_locked(od2_command_t *stop, osal_ticks_t now, bool urgent_only);
@@ -225,6 +275,8 @@ static bool try_command(od2_delivery_t *value, bool *urgent)
         value->canceled      = slot->canceled;
         bus_.usage[command_class(&slot->value)]--;
         release(r, COMMAND_SLOTS, now - slot->tick);
+        od2_trace_command(
+            &value->command, OD2_TRACE_DEQUEUE, value->canceled ? OD2_TRACE_DEQUEUE_CANCELED : OD2_TRACE_DEQUEUE_FIFO);
         ok = true;
     }
     app_ipc_lock_exit(&bus_.lock);
@@ -314,6 +366,7 @@ static bool take_stop_locked(od2_command_t *stop, osal_ticks_t now, bool urgent_
         bus_.order[r->head] = index;
         bus_.usage[group]--;
         release(r, COMMAND_SLOTS, now - slot->tick);
+        od2_trace_command(stop, OD2_TRACE_DEQUEUE, urgent_only ? OD2_TRACE_DEQUEUE_URGENT : OD2_TRACE_DEQUEUE_STOP);
         return true;
     }
     return false;
@@ -377,8 +430,10 @@ bool od2_exchange_result(const od2_command_result_t *value)
     if (value == NULL) {
         return false;
     }
+    const uint32_t expected = value->terminal_expected ? OD2_TRACE_TERMINAL_EXPECTED : 0U;
     if (value->source != OD2_SOURCE_BLE_DIRECT || value->request_id == 0U) {
         /* 非直连请求无此消费者；保持其自己的回执语义。 */
+        od2_trace_result(value, OD2_TRACE_CONTROL_RESULT, expected | OD2_TRACE_NO_RECEIPT);
         return true;
     }
     app_ipc_lock_enter(&bus_.lock);
@@ -387,6 +442,7 @@ bool od2_exchange_result(const od2_command_result_t *value)
     const bool ok = route->open && od2_receipts_result(&bus_.receipts, value);
     if (!ok)
         ++route->stats.discarded;
+    od2_trace_result(value, OD2_TRACE_CONTROL_RESULT, expected | (ok ? 0U : OD2_TRACE_RECEIPT_LOST));
     const unsigned count = route->count + od2_receipts_ready(&bus_.receipts) + (bus_.state_pending ? 1U : 0U);
     if (count > route->stats.peak)
         route->stats.peak = count;
@@ -399,8 +455,10 @@ bool od2_exchange_outcome(const od2_operation_outcome_t *value)
     if (value == NULL) {
         return false;
     }
+    const uint32_t outcome = (uint32_t)value->outcome;
     if (value->source != OD2_SOURCE_BLE_DIRECT || value->request_id == 0U) {
         /* 非直连请求无此消费者；保持其自己的回执语义。 */
+        od2_trace_outcome(value, OD2_TRACE_TERMINAL, outcome | OD2_TRACE_NO_RECEIPT);
         return true;
     }
     app_ipc_lock_enter(&bus_.lock);
@@ -409,6 +467,7 @@ bool od2_exchange_outcome(const od2_operation_outcome_t *value)
     const bool ok = route->open && od2_receipts_outcome(&bus_.receipts, value);
     if (!ok)
         ++route->stats.discarded;
+    od2_trace_outcome(value, OD2_TRACE_TERMINAL, outcome | (ok ? 0U : OD2_TRACE_RECEIPT_LOST));
     const unsigned count = route->count + od2_receipts_ready(&bus_.receipts) + (bus_.state_pending ? 1U : 0U);
     if (count > route->stats.peak)
         route->stats.peak = count;
@@ -426,21 +485,24 @@ bool od2_exchange_peek_receipt(od2_notice_t *notice)
     return ready;
 }
 
-bool od2_exchange_finish_receipt(uint32_t request_id, od2_notice_kind_t kind)
+bool od2_exchange_finish_receipt(uint32_t request_id, uint32_t trace_id, od2_notice_kind_t kind)
 {
     app_ipc_lock_enter(&bus_.lock);
-    const bool done = od2_receipts_finish(&bus_.receipts, request_id, kind);
+    const od2_receipt_identity_t identity = { .request_id = request_id, .trace_id = trace_id };
+    const bool                   done     = od2_receipts_finish(&bus_.receipts, identity, kind);
     if (done)
         ++bus_.routes[OD2_ENDPOINT_DIRECT].stats.delivered;
     app_ipc_lock_exit(&bus_.lock);
     return done;
 }
 
-void od2_exchange_drop_receipt(uint32_t request_id)
+bool od2_exchange_drop_receipt(uint32_t request_id, uint32_t trace_id)
 {
     app_ipc_lock_enter(&bus_.lock);
-    od2_receipts_drop(&bus_.receipts, request_id);
+    const od2_receipt_identity_t identity  = { .request_id = request_id, .trace_id = trace_id };
+    const bool                   discarded = od2_receipts_discard(&bus_.receipts, identity);
     app_ipc_lock_exit(&bus_.lock);
+    return discarded;
 }
 
 bool od2_exchange_state(const od2_state_changed_event_t *value)

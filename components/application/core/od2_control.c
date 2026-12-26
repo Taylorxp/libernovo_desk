@@ -224,6 +224,7 @@ static void publish_result_value(const od2_command_t *command, od2_command_resul
     const uint32_t     os_error = result.os_error;
     result.source               = command->source;
     result.request_id           = command->request_id;
+    result.trace_id             = command->trace_id;
     result.command_type         = command->type;
     prv_record_command_history(command, error, os_error);
     od2_command_history_expect(&command_history_, command, result.terminal_expected);
@@ -262,6 +263,7 @@ static void replay_command_result(const od2_command_t *command, const control_co
 {
     const od2_command_result_t result = { .source            = command->source,
                                           .request_id        = command->request_id,
+                                          .trace_id          = command->trace_id,
                                           .command_type      = command->type,
                                           .error             = history->error,
                                           .os_error          = history->os_error,
@@ -271,6 +273,7 @@ static void replay_command_result(const od2_command_t *command, const control_co
     if (history->terminal_valid) {
         od2_operation_outcome_t outcome = { .source       = command->source,
                                             .request_id   = command->request_id,
+                                            .trace_id     = command->trace_id,
                                             .command_type = history->terminal.command_type,
                                             .error        = history->terminal.error,
                                             .os_error     = history->terminal.os_error,
@@ -293,6 +296,7 @@ static void publish_operation_outcome(const control_operation_t *operation, od2_
     od2_operation_outcome_t     outcome         = {
                     .source       = operation->source,
                     .request_id   = operation->request_id,
+                    .trace_id     = operation->trace_id,
                     .command_type = operation->command_type,
                     .error =
             command_outcome == OD2_COMMAND_OUTCOME_CANCELED_BY_STOP || command_outcome == OD2_COMMAND_OUTCOME_SUPERSEDED

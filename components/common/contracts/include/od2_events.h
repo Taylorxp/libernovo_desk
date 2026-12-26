@@ -45,6 +45,7 @@ typedef struct od2_command_result {
     od2_status_t         error;
     uint32_t             os_error;
     bool                 terminal_expected; /**< 内部回执契约；不改变外部线格式。 */
+    uint32_t             trace_id;          /**< 本机提交编号；回执编码不使用。 */
 } od2_command_result_t;
 
 /** 组件初始化失败事件。 */
@@ -74,7 +75,9 @@ typedef struct od2_operation_outcome {
     uint32_t              os_error;
     od2_command_outcome_t outcome;
     char                  action_id[OD2_REQUEST_ID_BYTES];
+    uint32_t              trace_id; /**< 本机提交编号；回执编码不使用。 */
 } od2_operation_outcome_t;
 
+_Static_assert(sizeof(od2_command_result_t) <= 96U, "command result exceeds notify payload");
 _Static_assert(sizeof(od2_state_changed_event_t) <= 96U, "state change exceeds notify payload");
 _Static_assert(sizeof(od2_operation_outcome_t) <= 96U, "operation outcome exceeds notify payload");

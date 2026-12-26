@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix="od2-extend-") as folder:
     cc=shutil.which("gcc") or shutil.which("clang");assert cc
     inc=[t,C/"application/domain_services/include",C/"application/exchange/include",C/"common/contracts/include",C/"middleware/osal/include",C/"middleware/ipc/include"]
     # No BSP, drivers, hardware, core, preferences or SDK paths on this link.
-    sources=[C/"application/domain_services/od2_desk_service.c",C/"application/exchange/od2_exchange.c",C/"application/exchange/od2_receipts.c",
+    sources=[C/"application/domain_services/od2_desk_service.c",C/"application/exchange/od2_exchange.c",C/"application/exchange/od2_receipts.c",C/"application/exchange/od2_trace.c",
              C/"middleware/osal/src/osal_freertos.c",C/"middleware/osal/src/osal_od2.c"]
     exe=t/"extend.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-variable",*[f"-I{x}" for x in inc],str(t/"h.c"),str(t/"ingress.c"),*[str(x) for x in sources],"-o",str(exe)],check=True,timeout=45)
@@ -205,11 +205,21 @@ int main(void){
     od2_keyboard_tick(530);assert(od2_control_maintenance_reason(530)!=OD2_MAINT_REASON_NONE);
     tray.idle_mode_verified=true;tray.current_loop_active=false;od2_keyboard_tick(530);
     assert(od2_control_maintenance_reason(530)==OD2_MAINT_REASON_NONE);
+    od2_exchange_open(OD2_ENDPOINT_DIRECT,true);
+    const od2_command_t direct={.type=OD2_CMD_DESK_HEIGHT,.source=OD2_SOURCE_BLE_DIRECT,.request_id=17,.request_text="trace-real",.int_value=860};
+    uint32_t trace_id=0;
+    assert(od2_exchange_submit(&direct,&trace_id)==OD2_ADMISSION_QUEUED&&trace_id&&consume());
+    od2_notice_t notice;
+    assert(od2_exchange_peek_receipt(&notice)&&notice.kind==OD2_NOTICE_RESULT&&notice.data.result.trace_id==trace_id);
+    assert(od2_exchange_finish_receipt(17,trace_id,OD2_NOTICE_RESULT));
+    tick(800);
+    assert(od2_exchange_peek_receipt(&notice)&&notice.kind==OD2_NOTICE_OUTCOME&&notice.data.outcome.trace_id==trace_id);
+    assert(od2_exchange_finish_receipt(17,trace_id,OD2_NOTICE_OUTCOME));
     /* Actual desk service honors the alternate device timing; no 200 ms hard-coded refresh remains. */
     assert(od2_desk_service_handle(&(od2_command_t){.type=OD2_CMD_DESK_UP,.bool_value=true})==OD2_OK);
     assert(direction_outputs==1);
-    tick(564);assert(direction_outputs==1);
-    tick(565);assert(direction_outputs==2);
+    tick(834);assert(direction_outputs==1);
+    tick(835);assert(direction_outputs==2);
     od2_control_deactivate();od2_follow_service_stop();od2_keyboard_stop();od2_desk_service_stop();
     assert(!started);
     return 0;
@@ -233,7 +243,7 @@ with tempfile.TemporaryDirectory(prefix="od2-core-extension-") as folder:
     inc=[t,C/"application/core/include",C/"application/domain_services/include",C/"application/exchange/include",
          C/"common/contracts/include",C/"middleware/osal/include",C/"middleware/ipc/include"]
     src=[*sorted((C/"application/core").glob("*.c")),*sorted((C/"application/domain_services").glob("*.c")),
-         C/"common/contracts/od2_contracts.c",C/"application/exchange/od2_exchange.c",C/"application/exchange/od2_receipts.c",
+         C/"common/contracts/od2_contracts.c",C/"application/exchange/od2_exchange.c",C/"application/exchange/od2_receipts.c",C/"application/exchange/od2_trace.c",
          C/"middleware/osal/src/osal_freertos.c",C/"middleware/osal/src/osal_od2.c"]
     exe=t/"core.exe"
     # GCC host reports the legacy pressure diagnostic ternary signedness (ESP compiler uses different flags).
