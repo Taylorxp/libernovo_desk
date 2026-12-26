@@ -41,7 +41,9 @@ void app_main(void)
     const od2_platform_init_result_t platform = od2_platform_init();
     od2_supervisor_record(
         OD2_COMPONENT_PLATFORM,
-        platform.desk_uart && platform.tray_uart && platform.limit_gpio && platform.pressure_adc ? OD2_OK : OD2_FAIL);
+        platform.desk_uart && platform.tray_uart && platform.tray_bridge && platform.limit_gpio && platform.pressure_adc
+            ? OD2_OK
+            : OD2_FAIL);
     od2_supervisor_record(OD2_COMPONENT_DESK, platform.desk_uart ? OD2_OK : OD2_FAIL);
 
     od2_supervisor_record(OD2_COMPONENT_DESK, od2_desk_service_start(od2_desk_device()));

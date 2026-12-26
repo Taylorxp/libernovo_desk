@@ -7,13 +7,8 @@
 #include <string.h>
 
 #include "app_log.h"
-#include "driver/gpio.h"
-#include "esp_err.h"
-#include "esp_rom_sys.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 
-#include "od2_board.h"
+#include "bsp_keypad.h"
 
 enum {
     GN1650_SYSTEM_COMMAND   = 0x48U,
@@ -37,25 +32,25 @@ static uint32_t    unknown_key_count_;
 /* 产生两线协议起始条件。 */
 static void bus_start(void)
 {
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
-    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 0);
-    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
+    bsp_keypad_dio(true);
+    bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
+    bsp_keypad_clk(true);
+    bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
+    bsp_keypad_dio(false);
+    bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
 }
 
 /* 产生两线协议停止条件并释放数据线。 */
 static void bus_stop(void)
 {
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 0);
-    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
-    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
+    bsp_keypad_clk(false);
+    bsp_keypad_delay_us(GN1650_SETUP_DELAY_US);
+    bsp_keypad_dio(false);
+    bsp_keypad_delay_us(GN1650_SETUP_DELAY_US);
+    bsp_keypad_clk(true);
+    bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
+    bsp_keypad_dio(true);
+    bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
 }
 
 /* 主机在时钟低电平期间准备数据，并在第 9 个时钟检查低有效 ACK。 */
@@ -63,22 +58,22 @@ static bool write_byte(uint8_t value)
 {
     for (uint8_t bit = 0U; bit < 8U; ++bit) {
         const bool high = (value & (0x80U >> bit)) != 0U;
-        (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-        esp_rom_delay_us(GN1650_SETUP_DELAY_US);
-        (void)gpio_set_level(OD2_HAND_DIO_GPIO, high ? 1 : 0);
-        esp_rom_delay_us(GN1650_SETUP_DELAY_US);
-        (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-        esp_rom_delay_us(GN1650_PHASE_DELAY_US);
+        bsp_keypad_clk(false);
+        bsp_keypad_delay_us(GN1650_SETUP_DELAY_US);
+        bsp_keypad_dio(high);
+        bsp_keypad_delay_us(GN1650_SETUP_DELAY_US);
+        bsp_keypad_clk(true);
+        bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
     }
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
-    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
-    const bool acknowledged = gpio_get_level(OD2_HAND_DIO_GPIO) == 0;
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
+    bsp_keypad_clk(false);
+    bsp_keypad_delay_us(GN1650_SETUP_DELAY_US);
+    bsp_keypad_dio(true);
+    bsp_keypad_delay_us(GN1650_SETUP_DELAY_US);
+    bsp_keypad_clk(true);
+    bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
+    const bool acknowledged = !bsp_keypad_dio_high();
+    bsp_keypad_clk(false);
+    bsp_keypad_delay_us(GN1650_SETUP_DELAY_US);
     return acknowledged;
 }
 
@@ -86,19 +81,19 @@ static bool write_byte(uint8_t value)
 static uint8_t read_byte(void)
 {
     uint8_t value = 0U;
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
-    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
+    bsp_keypad_dio(true);
+    bsp_keypad_delay_us(GN1650_SETUP_DELAY_US);
     for (uint8_t bit = 0U; bit < 8U; ++bit) {
-        (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-        esp_rom_delay_us(GN1650_PHASE_DELAY_US);
-        value = (uint8_t)((value << 1U) | (gpio_get_level(OD2_HAND_DIO_GPIO) != 0 ? 1U : 0U));
-        (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-        esp_rom_delay_us(GN1650_PHASE_DELAY_US);
+        bsp_keypad_clk(true);
+        bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
+        value = (uint8_t)((value << 1U) | (bsp_keypad_dio_high() ? 1U : 0U));
+        bsp_keypad_clk(false);
+        bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
     }
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    esp_rom_delay_us(GN1650_PHASE_DELAY_US);
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 0);
-    esp_rom_delay_us(GN1650_SETUP_DELAY_US);
+    bsp_keypad_clk(true);
+    bsp_keypad_delay_us(GN1650_PHASE_DELAY_US);
+    bsp_keypad_clk(false);
+    bsp_keypad_delay_us(GN1650_SETUP_DELAY_US);
     return value;
 }
 
@@ -121,31 +116,13 @@ static uint8_t digit_command(uint8_t index)
 od2_status_t od2_gn1650_start(void)
 {
     if (started_) {
-        return ESP_OK;
+        return OD2_OK;
     }
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
-    const gpio_config_t dio_config = {
-        .pin_bit_mask = 1ULL << OD2_HAND_DIO_GPIO,
-        .mode         = GPIO_MODE_INPUT_OUTPUT_OD,
-        .pull_up_en   = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type    = GPIO_INTR_DISABLE,
-    };
-    const gpio_config_t clk_config = {
-        .pin_bit_mask = 1ULL << OD2_HAND_CLK_GPIO,
-        .mode         = GPIO_MODE_OUTPUT_OD,
-        .pull_up_en   = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type    = GPIO_INTR_DISABLE,
-    };
-    if (gpio_config(&dio_config) != ESP_OK || gpio_config(&clk_config) != ESP_OK) {
+    if (!bsp_keypad_init()) {
         APP_LOGE(TAG, "GPIO initialization failed");
-        (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
-        (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
-        return ESP_FAIL;
+        return OD2_FAIL;
     }
-    vTaskDelay(pdMS_TO_TICKS(GN1650_RESET_DELAY_MS) + 1U);
+    bsp_keypad_reset_delay_ms(GN1650_RESET_DELAY_MS);
     bool initialized = write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_OFF);
     for (uint8_t index = 0U; initialized && index < GN1650_DIGIT_COUNT; ++index) {
         initialized = write_command(digit_command(index), 0U);
@@ -154,9 +131,8 @@ od2_status_t od2_gn1650_start(void)
     if (!initialized) {
         APP_LOGE(TAG, "Display initialization failed");
         (void)write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_OFF);
-        (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
-        (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
-        return ESP_FAIL;
+        bsp_keypad_deinit();
+        return OD2_FAIL;
     }
     started_       = true;
     display_valid_ = true;
@@ -165,7 +141,7 @@ od2_status_t od2_gn1650_start(void)
     read_failure_count_ = 0U;
     unknown_key_count_  = 0U;
     APP_LOGI(TAG, "Keypad initialized");
-    return ESP_OK;
+    return OD2_OK;
 }
 
 /* 关闭显示并释放两线 GPIO。 */
@@ -176,8 +152,7 @@ void od2_gn1650_stop(void)
     }
     started_       = false;
     display_valid_ = false;
-    (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
-    (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
+    bsp_keypad_deinit();
 }
 
 /* 把字符转换为共阴数码管段码。 */
@@ -258,13 +233,13 @@ static uint8_t digit_segment_with_point(char value, bool is_decimal_point)
 od2_status_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_mask)
 {
     if (!started_ || text == NULL) {
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
     const uint8_t point_mask = (uint8_t)(decimal_point_mask & 0x07U);
     // 缓存同时比较文本和小数点掩码，避免小数点变化被去重逻辑吞掉。
     if (display_valid_ && decimal_point_mask_ == point_mask &&
         memcmp(display_text_, text, sizeof(display_text_)) == 0) {
-        return ESP_OK;
+        return OD2_OK;
     }
     display_valid_ = false;
     // 先按掩码生成三位段码，第四位 RAM 保持 0，DIG4 只作按键公共基线。
@@ -285,14 +260,14 @@ od2_status_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_m
     } else {
         APP_LOGE(TAG, "Display write failed");
     }
-    return written ? ESP_OK : ESP_FAIL;
+    return written ? OD2_OK : OD2_FAIL;
 }
 
 /* 按原理图把 KI1～KI6 原始码映射为 SW1、SW3、SW5、SW2、SW4、SW6；bit6=0 表示全部释放。 */
 od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask)
 {
     if (!started_ || pressed_mask == NULL) {
-        return ESP_ERR_INVALID_STATE;
+        return OD2_ERR_INVALID_STATE;
     }
     *pressed_mask = 0U;
     bus_start();
@@ -304,10 +279,10 @@ od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask)
         if (read_failure_count_ == 1U || read_failure_count_ % 100U == 0U) {
             APP_LOGW(TAG, "Key read failed: count=%lu", (unsigned long)read_failure_count_);
         }
-        return ESP_FAIL;
+        return OD2_FAIL;
     }
     if ((key_data & 0x40U) == 0U) {
-        return ESP_OK;
+        return OD2_OK;
     }
     switch (key_data) {
     case 0x47U:
@@ -337,7 +312,7 @@ od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask)
             APP_LOGW(
                 TAG, "Unknown key code: raw=0x%02X count=%lu", (unsigned)key_data, (unsigned long)unknown_key_count_);
         }
-        return ESP_ERR_INVALID_RESPONSE;
+        return OD2_ERR_INVALID_RESPONSE;
     }
-    return ESP_OK;
+    return OD2_OK;
 }

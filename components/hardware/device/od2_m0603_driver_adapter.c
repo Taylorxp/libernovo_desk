@@ -8,8 +8,8 @@
 #include <stddef.h>
 
 #include "app_log.h"
-#include "od2_board.h"
 #include "od2_m0603_link.h"
+#include "od2_mechanics.h"
 
 /* 启动 M0603 通信任务。 */
 static od2_status_t prv_start(void *context)

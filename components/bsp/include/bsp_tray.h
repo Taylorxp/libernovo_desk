@@ -13,6 +13,10 @@ bool bsp_tray_limit_init(void);
 void bsp_tray_limit_deinit(void);
 bool bsp_tray_limit_active(bool *active);
 bool bsp_tray_limit_active_from_isr(void);
+/** 启动时预备 UART2，不启用电机供电。 */
+bool bsp_tray_uart_prepare(void);
+/** 尝试设置全部断桥安全电平；任一 GPIO 失败返回 false。 */
+bool bsp_tray_bridge_safe(void);
 bool bsp_tray_m0603b223_init(void);
 void bsp_tray_m0603b223_deinit(void);
 bool bsp_tray_m0603b223_write(const uint8_t *data, size_t size);

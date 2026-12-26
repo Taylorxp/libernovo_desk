@@ -67,7 +67,7 @@ bool od2_work_pool_can_stop(const osal_worker_t *w){(void)w;return true;}
 bool od2_work_pool_stop(const osal_worker_t *w){running[row_id(w)]=false;return true;}
 od2_status_t storage_backend_start(void){mark(STORE);return OD2_OK;}
 od2_platform_init_result_t od2_platform_init(void){
-    mark(PLATFORM);return (od2_platform_init_result_t){.desk_uart=true,.tray_uart=true,.limit_gpio=true,.pressure_adc=true};
+    mark(PLATFORM);return (od2_platform_init_result_t){.desk_uart=true,.tray_uart=true,.limit_gpio=true,.pressure_adc=true,.tray_bridge=true};
 }
 static const od2_desk_port_t fake_desk;
 static const od2_keypad_port_t fake_keypad;

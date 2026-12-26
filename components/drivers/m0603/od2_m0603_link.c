@@ -11,7 +11,7 @@
 
 #include "app_log.h"
 #include "drv_m0603b223_motor.h"
-#include "od2_board.h"
+#include "od2_mechanics.h"
 
 enum {
     /* 母线遇阻只看电流本身，连续 2 个新鲜母线样本超阈值即确认，缩短触发延迟。 */

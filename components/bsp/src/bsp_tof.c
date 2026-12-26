@@ -4,9 +4,9 @@
  */
 #include "bsp_tof.h"
 
+#include "board_cfg.h"
 #include "bsp_i2c.h"
 #include "driver/gpio.h"
-#include "od2_board.h"
 
 enum {
     TOF_I2C_ADDRESS            = 0x29,

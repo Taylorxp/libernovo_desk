@@ -100,11 +100,11 @@
 |供电桥控制|MODE=11、RESET=14、SLEEP=13、FAULT=12；A_EN=9、A_PHASE=10、B_EN=46、B_PHASE=3|启动先将桥置安全；FAULT 为上拉输入，其余为输出。不存在借用压力 GPIO 测电机电流。|
 |两路压力膜|GPIO16＝ADC2_CH5(A)，GPIO15＝ADC2_CH4(B)；ADC2 oneshot、12 位、12 dB|各路每拍取 32 次，去高低各 4 次取 24 次均值，饱和单列。电机 Iq/母线电流从 UART 帧来。|
 |TOF 单路|I²C1，GPIO38 SDA、39 SCL，100 kHz，内部上拉；GPIO40 为拓扑链使能控制|单槽地址 0x29，单事务限时 100 ms，BSP 连读上限 16 B；仅多槽分支做 0x40 起动态寻址。配置 1 并不改变对外三槽占位格式。|
-|GN1650|GPIO5 DIO（双向）、GPIO6 CLK，软件时序；三位显示、DIG4 按键公共线|六键、升降组合扫描；不是与 TOF 共用 I²C 总线。历史说明若把 CLK/DIO 对调，以 od2_board.h 和实际实现为准。|
+|GN1650|GPIO5 DIO（双向）、GPIO6 CLK，软件时序；三位显示、DIG4 按键公共线|六键、升降组合扫描；不是与 TOF 共用 I²C 总线。历史说明若把 CLK/DIO 对调，以 board_cfg.h 和实际实现为准。|
 |USB Serial/JTAG|芯片内建通道，共用 Console / 可选 D2 / 诊断日志；A sdkconfig 关闭次控制台|自建驱动 TX512、RX256 B；D2 不再领第二个读者，不等于 UART0；端口号由现场 PC 枚举。|
 |BLE 射频与地址|一个控制器/Host，直连使用公共身份，Mesh 独立工厂随机静态地址，两个业务共享射频|直连、Mesh 扩展广播资源分别占实例 2、0；Proxy 实例 1；地址写入 NVS 后重启生效。|
 
-依据：`od2_board.h`、`od2_platform.c`（install_uart/init_pressure_film_adc/bridge_safe）、`bsp_tof.c`、`od2_gn1650.c`、`od2_serial_port.c`、`drv_m0603b223_motor.c`、`drv_jcb35n_cmd.c`、`od2_ble.c`、`sdkconfig.defaults`。以上 20 个命名 GPIO 为 OD2 显式板级管脚；USB、Flash、PSRAM 固定功能管脚与芯片内部控制资源不计入该 20 项，不是“空闲脚”清单。未发现本产品需要 Wi‑Fi/IP 协议栈作为控制通路。
+依据：`board_cfg.h`、`od2_platform.c`（install_uart/init_pressure_film_adc/bridge_safe）、`bsp_tof.c`、`od2_gn1650.c`、`od2_serial_port.c`、`drv_m0603b223_motor.c`、`drv_jcb35n_cmd.c`、`od2_ble.c`、`sdkconfig.defaults`。以上 20 个命名 GPIO 为 OD2 显式板级管脚；USB、Flash、PSRAM 固定功能管脚与芯片内部控制资源不计入该 20 项，不是“空闲脚”清单。未发现本产品需要 Wi‑Fi/IP 协议栈作为控制通路。
 
 ## 2. Flash 分区与持久化
 
