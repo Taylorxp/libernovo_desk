@@ -3,6 +3,7 @@
  * @brief Control 执行编排：队列、时间、持久化、设备服务与领域入口。
  */
 #include "od2_control_task.h"
+#include "od2_control_schedule.h"
 #include "osal_worker.h"
 
 #include <stdatomic.h>
@@ -19,10 +20,13 @@
 #include "od2_tof_service.h"
 #include "od2_work_pool.h"
 
-static const char          *TAG = "od2_control";
-static const osal_worker_t *task_;
-static atomic_bool          started_;
-static bool                 persistence_online_;
+static const char               *TAG = "od2_control";
+static const osal_worker_t      *task_;
+static atomic_bool               started_;
+static bool                      persistence_online_;
+static atomic_bool               closing_;
+static osal_critical_t           cycle_lock_ = OSAL_CRITICAL_INITIALIZER;
+static od2_control_cycle_stats_t cycle_stats_;
 
 /** @brief 保持原单调时钟来源，毫秒低 32 位。 */
 static uint32_t now_ms(void)
@@ -82,17 +86,18 @@ static void service_persistence(void)
 }
 
 /** @brief 等待期间保留原停止超车与真实 dispatch 结果。 */
-static void service_input(uint32_t period_ms)
+static bool service_input(uint32_t period_ms)
 {
     if (od2_control_pending()) {
         od2_command_t stop;
         if (od2_exchange_take_stop(&stop)) {
             const bool dispatched = od2_control_process(&stop, false);
             od2_exchange_finish_stop(dispatched);
-        } else {
-            osal_delay_ticks(osal_ticks_from_ms(period_ms));
+            return true;
         }
-        return;
+        if (period_ms)
+            osal_delay_ticks(1U);
+        return false;
     }
     od2_delivery_t delivery;
     bool           urgent;
@@ -100,7 +105,9 @@ static void service_input(uint32_t period_ms)
         const bool dispatched = od2_control_process(&delivery.command, delivery.canceled);
         if (urgent)
             od2_exchange_finish_stop(dispatched);
+        return true;
     }
+    return false;
 }
 
 /** @brief 先关闭普通运动入口，再发放维护许可；撤销后等待持有者实际结束 SDK 操作。 */
@@ -120,36 +127,76 @@ static void service_maintenance(uint32_t now)
     }
 }
 
+/** @brief 普通配额耗尽时，急停仍独立入场。 */
+static void service_urgent(void)
+{
+    od2_command_t stop;
+    if (od2_control_pending() ? od2_exchange_take_stop(&stop) : od2_exchange_take_urgent(&stop)) {
+        const bool dispatched = od2_control_process(&stop, false);
+        od2_exchange_finish_stop(dispatched);
+    }
+}
+
+void od2_control_cycle_statistics(od2_control_cycle_stats_t *stats)
+{
+    if (!stats)
+        return;
+    osal_critical_enter(&cycle_lock_);
+    *stats = cycle_stats_;
+    osal_critical_exit(&cycle_lock_);
+}
+
 /** @copydoc od2_control_run */
 void od2_control_run(void *context)
 {
-    const osal_worker_t *worker           = context;
-    uint32_t             last_resource_ms = 0U;
+    const osal_worker_t   *worker           = context;
+    uint32_t               last_resource_ms = 0U;
+    od2_control_schedule_t schedule;
+    od2_control_schedule_init(&schedule, now_ms(), worker->period_ms);
     while (started_ || od2_control_pending()) {
+        if (closing_)
+            od2_control_maintenance_set(true);
         bool locked;
         if (od2_exchange_take_hand_lock(&locked))
             od2_control_hand_lock(locked);
         service_persistence();
-        if (started_) {
-            service_input(worker->period_ms);
-        } else {
-            osal_delay_ticks(1);
-        }
         const uint32_t now = now_ms();
-        od2_desk_service_tick(now);
-        od2_keyboard_tick(now);
-        od2_control_tick(now);
-        if (started_)
-            service_maintenance(now);
-        if (last_resource_ms == 0U || now - last_resource_ms >= 30000U) {
-            last_resource_ms = now;
-            APP_LOGD(
-                TAG, "Resource heap=%lu min_heap=%lu stack_hwm=%u",
-                (unsigned long)osal_heap_free_bytes(OSAL_HEAP_INTERNAL),
-                (unsigned long)osal_heap_minimum_bytes(OSAL_HEAP_INTERNAL),
-                (unsigned)osal_task_stack_high_water_mark(NULL));
+        if (od2_control_schedule_wait(&schedule, now) == 0U) {
+            const int64_t start_us = osal_now_us();
+            od2_desk_service_tick(now);
+            od2_keyboard_tick(now);
+            od2_control_tick(now);
+            if (!closing_)
+                service_maintenance(now);
+            if (last_resource_ms == 0U || now - last_resource_ms >= 30000U) {
+                last_resource_ms = now;
+                APP_LOGD(
+                    TAG, "Resource heap=%lu min_heap=%lu stack_hwm=%u",
+                    (unsigned long)osal_heap_free_bytes(OSAL_HEAP_INTERNAL),
+                    (unsigned long)osal_heap_minimum_bytes(OSAL_HEAP_INTERNAL),
+                    (unsigned)osal_task_stack_high_water_mark(NULL));
+            }
+            osal_worker_heartbeat(worker);
+            const uint64_t elapsed = (uint64_t)(osal_now_us() - start_us);
+            od2_control_schedule_cycle(&schedule, now, elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed);
+            osal_critical_enter(&cycle_lock_);
+            cycle_stats_ = schedule.stats;
+            osal_critical_exit(&cycle_lock_);
         }
-        osal_worker_heartbeat(worker);
+        if (closing_) {
+            osal_delay_ticks(1U);
+            continue;
+        }
+        const uint32_t wait = od2_control_schedule_wait(&schedule, now_ms());
+        if (!wait)
+            continue;
+        if (schedule.quota) {
+            if (service_input(wait))
+                od2_control_schedule_consume(&schedule);
+        } else {
+            service_urgent();
+            osal_delay_ticks(1U);
+        }
     }
 }
 
@@ -186,10 +233,24 @@ od2_status_t od2_control_task_prepare(const osal_worker_t *worker, od2_pressure_
     if (!prepare(pressure_read))
         return OD2_ERR_INVALID_ARG;
     persistence_online_ = start_persistence();
+    closing_            = false;
+    osal_critical_enter(&cycle_lock_);
+    cycle_stats_ = (od2_control_cycle_stats_t){ 0 };
+    osal_critical_exit(&cycle_lock_);
     od2_exchange_open(OD2_ENDPOINT_CONTROL, true);
     started_ = true;
     od2_control_activate(persistence_online_);
     return OD2_OK;
+}
+
+/** @copydoc od2_control_close_ingress */
+void od2_control_close_ingress(void)
+{
+    closing_ = true;
+    od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
+    const od2_maintenance_view_t view = od2_maintenance_read();
+    od2_maintenance_revoke(view.token);
+    (void)od2_maintenance_decide(view.token, false);
 }
 
 /** @copydoc od2_control_request_stop */
@@ -197,11 +258,8 @@ void od2_control_request_stop(void)
 {
     if (!started_)
         return;
-    started_                          = false;
-    const od2_maintenance_view_t view = od2_maintenance_read();
-    od2_maintenance_revoke(view.token);
-    (void)od2_maintenance_decide(view.token, false);
-    od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
+    od2_control_close_ingress();
+    started_ = false;
 }
 
 void od2_control_release(void)

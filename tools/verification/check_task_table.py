@@ -71,13 +71,16 @@ static bool fixture_stop(const osal_worker_t *row){
     stop_order[stop_count++]=id;configs[id].entry(configs[id].parameter);return true;
 }
 static bool fixture_can_stop(const osal_worker_t *row){return (int)row_id(row)!=reject_preflight;}
+static unsigned close_count;
+static void fixture_close_group(od2_task_group_t group){assert(group<OD2_TASK_GROUP_COUNT);++close_count;}
+#define OD2_FIXTURE_CLOSE_GROUP(group) fixture_close_group(group)
 #define OD2_FIXTURE_START(worker) fixture_start(worker)
 #define OD2_FIXTURE_STOP(worker) fixture_stop(worker)
 #define OD2_FIXTURE_CAN_STOP(worker) fixture_can_stop(worker)
 static void test_manager(void){
     assert(od2_task_table_validate(&od2_tasks));
     od2_task_descriptor_t invalid[OD2_TASK_COUNT];memcpy(invalid,od2_task_table,sizeof invalid);
-    od2_task_table_t copy={invalid,OD2_TASK_COUNT,od2_tasks.state};
+    od2_task_table_t copy={.rows=invalid,.count=OD2_TASK_COUNT,.state=od2_tasks.state};
     invalid[1].worker.stack=invalid[0].worker.stack;assert(!od2_task_table_validate(&copy));
     invalid[1]=od2_task_table[1];invalid[1].stop_rank=invalid[0].stop_rank;assert(!od2_task_table_validate(&copy));
     invalid[1]=od2_task_table[1];invalid[1].id=invalid[0].id;assert(!od2_task_table_validate(&copy));
@@ -102,15 +105,16 @@ static void test_manager(void){
     assert(!od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_APPLICATION)&&stop_count==0);
     current_handle=&od2_task_table[OD2_TASK_BACKGROUND].worker.state->storage;
     assert(!od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_APPLICATION)&&stop_count==0);current_handle=NULL;
+    assert(close_count==0);
     reject_stop=OD2_TASK_CONTROL;
     assert(!od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_APPLICATION));
-    assert(stop_count==1 && stop_order[0]==OD2_TASK_USB && osal_worker_running(&od2_task_table[OD2_TASK_TOF].worker));
+    assert(close_count==1 && stop_count==1 && stop_order[0]==OD2_TASK_USB && osal_worker_running(&od2_task_table[OD2_TASK_TOF].worker));
     reject_stop=-1;assert(od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_APPLICATION));
-    assert(stop_count==4 && stop_order[1]==OD2_TASK_CONTROL && stop_order[2]==OD2_TASK_TOF && stop_order[3]==OD2_TASK_MOTOR);
+    assert(close_count==2 && stop_count==4 && stop_order[1]==OD2_TASK_CONTROL && stop_order[2]==OD2_TASK_TOF && stop_order[3]==OD2_TASK_MOTOR);
     reject_preflight=OD2_TASK_FAST;
     assert(!od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_BACKGROUND)&&stop_count==4);
     reject_preflight=-1;assert(od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_BACKGROUND));
-    assert(stop_count==6 && stop_order[4]==OD2_TASK_BACKGROUND && stop_order[5]==OD2_TASK_FAST);
+    assert(close_count==3 && stop_count==6 && stop_order[4]==OD2_TASK_BACKGROUND && stop_order[5]==OD2_TASK_FAST);
     assert(!od2_tasks.state->attempted_phases);
     assert(!od2_task_table_start_phase(&od2_tasks,OD2_TASK_PHASE_USB));
     assert(od2_task_table_start_phase(&od2_tasks,OD2_TASK_PHASE_POOLS));

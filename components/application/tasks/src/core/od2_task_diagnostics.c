@@ -1,4 +1,5 @@
 /** @file od2_task_diagnostics.c @brief 只读任务和共享池诊断，使用实际静态表。 */
+#include "od2_control_task.h"
 #include "od2_task_table.h"
 #include "od2_work_pool.h"
 
@@ -32,9 +33,18 @@ void od2_tasks_print_diagnostics(void)
         od2_work_stats_t              member;
         od2_work_pool_statistics((od2_work_slot_t)i, &member);
         printf(
-            "%s.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu\r\n", spec->lane_name, spec->name,
-            (unsigned long)member.calls, (unsigned long)member.max_step_us, (unsigned long)member.max_gap_ms);
+            "%s.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu budget_us=%lu overruns=%lu\r\n", spec->lane_name,
+            spec->name, (unsigned long)member.calls, (unsigned long)member.max_step_us,
+            (unsigned long)member.max_gap_ms, (unsigned long)spec->budget_us, (unsigned long)member.overruns);
     }
+    od2_control_cycle_stats_t cycle;
+    od2_control_cycle_statistics(&cycle);
+    printf(
+        "control.cycle: cycles=%lu max_gap_ms=%lu max_lateness_ms=%lu max_step_us=%lu missed=%lu overruns=%lu "
+        "quota_hits=%lu\r\n",
+        (unsigned long)cycle.cycles, (unsigned long)cycle.max_gap_ms, (unsigned long)cycle.max_lateness_ms,
+        (unsigned long)cycle.max_step_us, (unsigned long)cycle.missed_releases, (unsigned long)cycle.overruns,
+        (unsigned long)cycle.quota_hits);
     for (size_t i = 0; i < od2_tasks.count; ++i)
         print_task_status(&od2_tasks.rows[i]);
     printf("od2_fast.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_fast_stack_free());

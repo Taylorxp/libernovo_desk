@@ -56,6 +56,8 @@ bool od2_exchange_take_command(od2_delivery_t *delivery, uint32_t timeout_ms);
 bool od2_exchange_take_priority(od2_delivery_t *delivery, uint32_t timeout_ms, bool *urgent);
 /** @brief 仅 Control 等待配置写时使用；dispatch 成败必须随后交给 finish_stop。 */
 bool od2_exchange_take_stop(od2_command_t *stop);
+/** @brief 普通配额耗尽时仅取急停，不阻塞；须调用 finish_stop。 */
+bool od2_exchange_take_urgent(od2_command_t *stop);
 /** @brief 仅 Control 回填紧急通道的实际分发结果；成功才使被超越的旧运动失效。 */
 void od2_exchange_finish_stop(bool dispatched);
 /** @brief Direct 且带请求 ID 时尝试入队；非 Direct 或无请求 ID 是无需路由的成功空操作。 */

@@ -31,12 +31,13 @@ typedef struct od2_work_member_spec {
     const char *lane_name;
     uint32_t    interval_ms;
     bool        deadline_wakeup;
+    uint32_t    budget_us; /**< 软诊断预算，不代表可强制中断。 */
 } od2_work_member_spec_t;
 
 /** @brief 从唯一成员表读取诊断配置，无效成员返回 NULL。 */
 const od2_work_member_spec_t *od2_work_pool_member_spec(od2_work_slot_t id);
 typedef struct od2_work_stats {
-    uint32_t calls, max_step_us, max_gap_ms;
+    uint32_t calls, max_step_us, max_gap_ms, overruns;
 } od2_work_stats_t;
 
 /** @brief 统一管理器准备唯一后台任务，静态栈、固定优先级；重复调用返回已启动状态。 */

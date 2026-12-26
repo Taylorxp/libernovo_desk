@@ -42,6 +42,7 @@ typedef struct od2_task_table {
     const od2_task_descriptor_t *rows;
     size_t                       count;
     od2_task_table_state_t      *state;
+    void (*before_stop_group)(od2_task_group_t group); /**< 通过预检后、首个 join 前关闭入场。 */
 } od2_task_table_t;
 
 /** @brief 管理器唯一实际创建入口：准备成功后创建，失败关闭并释放资源。 */

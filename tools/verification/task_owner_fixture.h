@@ -25,3 +25,8 @@ void od2_task_owner_report(const osal_worker_t *w, od2_status_t result){(void)w;
 #undef RELEASE
 #undef START
 #undef STOP
+
+#ifndef OD2_FIXTURE_CLOSE_GROUP
+#define OD2_FIXTURE_CLOSE_GROUP(group) ((void)(group))
+#endif
+void od2_task_owner_close_group(od2_task_group_t group){OD2_FIXTURE_CLOSE_GROUP(group);}

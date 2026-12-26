@@ -133,6 +133,8 @@ bool od2_task_table_stop_group(const od2_task_table_t *table, od2_task_group_t g
 {
     if (!od2_task_table_validate(table) || (unsigned)group >= OD2_TASK_GROUP_COUNT || !group_can_stop(table, group))
         return false;
+    if (table->before_stop_group)
+        table->before_stop_group(group);
     for (size_t rank = table->count; rank > 0U; --rank) {
         for (size_t i = 0U; i < table->count; ++i) {
             const od2_task_descriptor_t *row = &table->rows[i];

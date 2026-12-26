@@ -30,3 +30,6 @@ void od2_task_owner_release_control(const osal_worker_t *worker);
 void od2_task_owner_release_tof(const osal_worker_t *worker);
 void od2_task_owner_release_usb(const osal_worker_t *worker);
 void od2_task_owner_report(const osal_worker_t *worker, od2_status_t result);
+
+/** @brief 预检成功后先关闭该组业务入场，不回收任务。 */
+void od2_task_owner_close_group(od2_task_group_t group);

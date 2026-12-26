@@ -7,65 +7,128 @@
 #include "od2_task_owners.h"
 #include "od2_work_pool.h"
 
-/* 按启动顺序排列。回收顺序独立：Control 必须先于 TOF 和电机回收。 */
-#define OD2_TASKS(X)                                                                                                  \
-    X(FAST, od2_fast, od2_work_pool_fast_run, 5U, 8192U, 5U, 3000U, BACKGROUND, POOLS, 0U, od2_task_owner_start_fast, \
-      od2_work_pool_request_stop, NULL, od2_work_pool_can_stop)                                                       \
-    X(BACKGROUND, od2_bg, od2_work_pool_slow_run, 3U, 8192U, 10U, 0U, BACKGROUND, POOLS, 1U,                          \
-      od2_task_owner_start_background, od2_work_pool_request_stop, NULL, od2_work_pool_can_stop)                      \
-    X(MOTOR, m0603_link, od2_motor_task_run, 7U, 4096U, 10U, 3000U, APPLICATION, MOTOR, 2U,                           \
-      od2_task_owner_start_motor, od2_task_owner_stop_motor, od2_task_owner_release_motor, NULL)                      \
-    X(CONTROL, od2_control, od2_control_run, 6U, 6144U, 10U, 3000U, APPLICATION, CONTROL, 4U,                         \
-      od2_task_owner_start_control, od2_task_owner_stop_control, od2_task_owner_release_control, NULL)                \
-    X(TOF, tof_service, od2_tof_task_run, 4U, 4096U, 20U, 3000U, APPLICATION, TOF, 3U, od2_task_owner_start_tof,      \
-      od2_task_owner_stop_tof, od2_task_owner_release_tof, NULL)                                                      \
-    X(USB, usb_console, od2_usb_task_run, 5U, 4096U, 100U, 0U, APPLICATION, USB, 5U, od2_task_owner_start_usb,        \
-      od2_task_owner_stop_usb, od2_task_owner_release_usb, NULL)
-
-#define STACK(                                                                                                     \
-    role, task_name, run_fn, prio, bytes, period, timeout, grp, ph, rank, start_fn, stop_fn, release_fn, check_fn) \
-    alignas(OSAL_STACK_ALIGNMENT) osal_stack_word_t task_name[(bytes) / sizeof(osal_stack_word_t)];
+/* 每个任务的静态资源及生命周期在此展开，运行时不分配任务栈。 */
 static struct {
-    OD2_TASKS(STACK)
+    alignas(OSAL_STACK_ALIGNMENT) osal_stack_word_t od2_fast[8192U / sizeof(osal_stack_word_t)];
+    alignas(OSAL_STACK_ALIGNMENT) osal_stack_word_t od2_bg[8192U / sizeof(osal_stack_word_t)];
+    alignas(OSAL_STACK_ALIGNMENT) osal_stack_word_t m0603_link[4096U / sizeof(osal_stack_word_t)];
+    alignas(OSAL_STACK_ALIGNMENT) osal_stack_word_t od2_control[6144U / sizeof(osal_stack_word_t)];
+    alignas(OSAL_STACK_ALIGNMENT) osal_stack_word_t tof_service[4096U / sizeof(osal_stack_word_t)];
+    alignas(OSAL_STACK_ALIGNMENT) osal_stack_word_t usb_console[4096U / sizeof(osal_stack_word_t)];
 } stacks_;
-#undef STACK
-
-#define CHECK_SIZE(                                                                                                \
-    role, task_name, run_fn, prio, bytes, period, timeout, grp, ph, rank, start_fn, stop_fn, release_fn, check_fn) \
-    _Static_assert(                                                                                                \
-        sizeof(stacks_.task_name) == (bytes) && (bytes) % OSAL_STACK_ALIGNMENT == 0, "invalid task stack budget");
-OD2_TASKS(CHECK_SIZE)
-#undef CHECK_SIZE
 
 static osal_worker_state_t    states_[OD2_TASK_COUNT];
 static od2_task_table_state_t lifecycle_;
 
-#define ROW(                                                                                                       \
-    role, task_name, run_fn, prio, bytes, period, timeout, grp, ph, rank, start_fn, stop_fn, release_fn, check_fn) \
-    [OD2_TASK_##role] = {                                                                                          \
-        .worker       = { .name                 = #task_name,                                                      \
-                         .entry                = run_fn,                                                          \
-                         .priority             = prio,                                                            \
-                         .stack_bytes          = bytes,                                                           \
-                         .stack                = stacks_.task_name,                                               \
-                         .state                = &states_[OD2_TASK_##role],                                       \
-                         .period_ms            = period,                                                          \
-                         .heartbeat_timeout_ms = timeout },                                                       \
-        .prepare      = start_fn,                                                                                  \
-        .request_stop = stop_fn,                                                                                   \
-        .release      = release_fn,                                                                                \
-        .report       = od2_task_owner_report,                                                                     \
-        .can_stop     = check_fn,                                                                                  \
-        .id           = OD2_TASK_##role,                                                                           \
-        .group        = OD2_TASK_GROUP_##grp,                                                                      \
-        .phase        = OD2_TASK_PHASE_##ph,                                                                       \
-        .stop_rank    = rank                                                                                       \
-    },
-const od2_task_descriptor_t od2_task_table[OD2_TASK_COUNT] = { OD2_TASKS(ROW) };
-#undef ROW
-#undef OD2_TASKS
+const od2_task_descriptor_t od2_task_table[OD2_TASK_COUNT] = {
+    [OD2_TASK_FAST]       = { .worker       = { .name                 = "od2_fast",
+                                                .entry                = od2_work_pool_fast_run,
+                                                .priority             = 5U,
+                                                .stack_bytes          = sizeof(stacks_.od2_fast),
+                                                .stack                = stacks_.od2_fast,
+                                                .state                = &states_[OD2_TASK_FAST],
+                                                .period_ms            = 5U,
+                                                .heartbeat_timeout_ms = 3000U },
+                             .prepare      = od2_task_owner_start_fast,
+                             .request_stop = od2_work_pool_request_stop,
+                             .release      = NULL,
+                             .report       = od2_task_owner_report,
+                             .can_stop     = od2_work_pool_can_stop,
+                             .id           = OD2_TASK_FAST,
+                             .group        = OD2_TASK_GROUP_BACKGROUND,
+                             .phase        = OD2_TASK_PHASE_POOLS,
+                             .stop_rank    = 0U },
+    [OD2_TASK_BACKGROUND] = { .worker       = { .name                 = "od2_bg",
+                                                .entry                = od2_work_pool_slow_run,
+                                                .priority             = 3U,
+                                                .stack_bytes          = sizeof(stacks_.od2_bg),
+                                                .stack                = stacks_.od2_bg,
+                                                .state                = &states_[OD2_TASK_BACKGROUND],
+                                                .period_ms            = 10U,
+                                                .heartbeat_timeout_ms = 0U },
+                             .prepare      = od2_task_owner_start_background,
+                             .request_stop = od2_work_pool_request_stop,
+                             .release      = NULL,
+                             .report       = od2_task_owner_report,
+                             .can_stop     = od2_work_pool_can_stop,
+                             .id           = OD2_TASK_BACKGROUND,
+                             .group        = OD2_TASK_GROUP_BACKGROUND,
+                             .phase        = OD2_TASK_PHASE_POOLS,
+                             .stop_rank    = 1U },
+    [OD2_TASK_MOTOR]      = { .worker       = { .name                 = "m0603_link",
+                                                .entry                = od2_motor_task_run,
+                                                .priority             = 7U,
+                                                .stack_bytes          = sizeof(stacks_.m0603_link),
+                                                .stack                = stacks_.m0603_link,
+                                                .state                = &states_[OD2_TASK_MOTOR],
+                                                .period_ms            = 10U,
+                                                .heartbeat_timeout_ms = 3000U },
+                             .prepare      = od2_task_owner_start_motor,
+                             .request_stop = od2_task_owner_stop_motor,
+                             .release      = od2_task_owner_release_motor,
+                             .report       = od2_task_owner_report,
+                             .can_stop     = NULL,
+                             .id           = OD2_TASK_MOTOR,
+                             .group        = OD2_TASK_GROUP_APPLICATION,
+                             .phase        = OD2_TASK_PHASE_MOTOR,
+                             .stop_rank    = 2U },
+    [OD2_TASK_CONTROL]    = { .worker       = { .name                 = "od2_control",
+                                                .entry                = od2_control_run,
+                                                .priority             = 6U,
+                                                .stack_bytes          = sizeof(stacks_.od2_control),
+                                                .stack                = stacks_.od2_control,
+                                                .state                = &states_[OD2_TASK_CONTROL],
+                                                .period_ms            = 10U,
+                                                .heartbeat_timeout_ms = 3000U },
+                             .prepare      = od2_task_owner_start_control,
+                             .request_stop = od2_task_owner_stop_control,
+                             .release      = od2_task_owner_release_control,
+                             .report       = od2_task_owner_report,
+                             .can_stop     = NULL,
+                             .id           = OD2_TASK_CONTROL,
+                             .group        = OD2_TASK_GROUP_APPLICATION,
+                             .phase        = OD2_TASK_PHASE_CONTROL,
+                             .stop_rank    = 4U },
+    [OD2_TASK_TOF]        = { .worker       = { .name                 = "tof_service",
+                                                .entry                = od2_tof_task_run,
+                                                .priority             = 4U,
+                                                .stack_bytes          = sizeof(stacks_.tof_service),
+                                                .stack                = stacks_.tof_service,
+                                                .state                = &states_[OD2_TASK_TOF],
+                                                .period_ms            = 20U,
+                                                .heartbeat_timeout_ms = 3000U },
+                             .prepare      = od2_task_owner_start_tof,
+                             .request_stop = od2_task_owner_stop_tof,
+                             .release      = od2_task_owner_release_tof,
+                             .report       = od2_task_owner_report,
+                             .can_stop     = NULL,
+                             .id           = OD2_TASK_TOF,
+                             .group        = OD2_TASK_GROUP_APPLICATION,
+                             .phase        = OD2_TASK_PHASE_TOF,
+                             .stop_rank    = 3U },
+    [OD2_TASK_USB]        = { .worker       = { .name                 = "usb_console",
+                                                .entry                = od2_usb_task_run,
+                                                .priority             = 5U,
+                                                .stack_bytes          = sizeof(stacks_.usb_console),
+                                                .stack                = stacks_.usb_console,
+                                                .state                = &states_[OD2_TASK_USB],
+                                                .period_ms            = 100U,
+                                                .heartbeat_timeout_ms = 0U },
+                             .prepare      = od2_task_owner_start_usb,
+                             .request_stop = od2_task_owner_stop_usb,
+                             .release      = od2_task_owner_release_usb,
+                             .report       = od2_task_owner_report,
+                             .can_stop     = NULL,
+                             .id           = OD2_TASK_USB,
+                             .group        = OD2_TASK_GROUP_APPLICATION,
+                             .phase        = OD2_TASK_PHASE_USB,
+                             .stop_rank    = 5U },
+};
 
-const od2_task_table_t od2_tasks = { .rows = od2_task_table, .count = OD2_TASK_COUNT, .state = &lifecycle_ };
+const od2_task_table_t od2_tasks = { .rows              = od2_task_table,
+                                     .count             = OD2_TASK_COUNT,
+                                     .state             = &lifecycle_,
+                                     .before_stop_group = od2_task_owner_close_group };
 
 bool od2_tasks_init(void)
 {

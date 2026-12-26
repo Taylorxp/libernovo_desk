@@ -112,6 +112,7 @@ od2_status_t od2_control_register_console_commands(void (*diagnostics)(void)){
 }
 od2_status_t od2_control_task_prepare(const osal_worker_t *w,od2_pressure_read_t read){assert(read==od2_pressure_device_read);return launch(w,OD2_TASK_CONTROL,CONTROL,false)?OD2_OK:OD2_FAIL;}
 void od2_control_request_stop(void){}
+void od2_control_close_ingress(void){}
 od2_status_t od2_hand_controller_start(const od2_keypad_port_t *port){assert(port==&fake_keypad);mark(HAND);return OD2_OK;}
 od2_status_t od2_ble_start(void){mark(BLE);return OD2_OK;}
 od2_status_t od2_ble_register_console_commands(void){mark(BLE_CONSOLE);return OD2_OK;}

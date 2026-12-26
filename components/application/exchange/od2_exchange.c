@@ -330,6 +330,17 @@ bool od2_exchange_take_stop(od2_command_t *stop)
     return found;
 }
 
+bool od2_exchange_take_urgent(od2_command_t *stop)
+{
+    if (!stop)
+        return false;
+    const osal_ticks_t now = osal_tick_count();
+    app_ipc_lock_enter(&bus_.lock);
+    const bool found = take_stop_locked(stop, now, true);
+    app_ipc_lock_exit(&bus_.lock);
+    return found;
+}
+
 void od2_exchange_finish_stop(bool dispatched)
 {
     app_ipc_lock_enter(&bus_.lock);

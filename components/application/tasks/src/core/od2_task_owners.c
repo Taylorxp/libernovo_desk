@@ -154,3 +154,9 @@ void od2_task_owner_report(const osal_worker_t *worker, od2_status_t result)
         od2_supervisor_record(OD2_COMPONENT_SYSTEM, result);
     }
 }
+
+void od2_task_owner_close_group(od2_task_group_t group)
+{
+    if (group == OD2_TASK_GROUP_APPLICATION)
+        od2_control_close_ingress();
+}

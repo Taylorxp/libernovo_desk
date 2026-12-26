@@ -219,9 +219,9 @@
       }
     },
     "components/application/exchange/od2_exchange.c": {
-      "sha256": "53dbc597e96d8e62c7eca9cac889ddb5e92b8e019cedfcac28e83f9732566e7e",
+      "sha256": "e1fa53b7fcbabda4064182df92ec978528bdc9472aa1b980c640bd52dd4bc48a",
       "findings": {
-        "file": " 固定路由锁内原子预留命令和独立回执额度，纯记录模块负责准入、保留与结算；故障/状态与可靠回执互不挤占。关闭 Control 明确回填未取命令拒绝，保留旧连接关闭清理。"
+        "file": "固定路由原子准入、回执预留、优先停止及正常 FIFO 依赖同一队列锁；普通配额用完后仅独立领取急停，保持实际分发后的作废规则。"
       }
     },
     "components/drivers/m0603/m0603_mode.c": {
@@ -246,6 +246,12 @@
       "sha256": "d73b3f7bc69f71871d2d4a86de20d39bc166cba208a844fa1c50cff9a043a04e",
       "findings": {
         "function:update_speed_loop_progress_stall": "按实际运动、观测到的原始位置和时间窗判断速度环进度堵转，需保留 A 的启动宽限和制动结果。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。 只分离准备、关入场与停机释放，实际创建/等待移入统一 Tasks；运动循环、邮箱、阻塞检测与配置保存行为不变。 将周期、句柄、心跳和资源诊断交给 Tasks，通信所有者仅提供一次推进及唤醒回调；原邮箱接收、驱动轮询、快照、NVS 保存与遇阻保护执行顺序不变。 完整进度保护逻辑保持原阈值和时序，未修改。 原进度监测阈值与代码不变。 进度阈值按原正常/随动/回零条件推进，状态归同一监测所有者；动作通过有限回调，避免公开可写快照。"
+      }
+    },
+    "components/application/tasks/src/control_task/od2_control_task.c": {
+      "sha256": "cb860bb4cf6ed21e6a1d85b3d903f116113d0dbab4c9462445191479ec0fafd7",
+      "findings": {
+        "state": "Control 执行边界持有生命周期、静态任务行、持久化成员标志及诊断快照/锁；业务状态仍归 Core；周期和配额位于无 SDK 的独立 schedule 上下文。"
       }
     }
   }
