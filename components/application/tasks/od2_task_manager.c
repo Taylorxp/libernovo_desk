@@ -1,0 +1,124 @@
+/** @file od2_task_manager.c @brief 统一阶段协调、分组停止和健康遍历，不持有业务资源。 */
+#include "od2_task_manager.h"
+
+#include <string.h>
+
+/** @brief 验证单行必填属性和栈范围。 @param row 静态行。 @param count 总行数。 @return 完整有效。 */
+static bool row_valid(const od2_task_descriptor_t *row, size_t count)
+{
+    const osal_worker_t *worker = &row->worker;
+    const uintptr_t      base   = (uintptr_t)worker->stack;
+    return row->start && row->stop && row->id < count && row->stop_rank < count && row->group < OD2_TASK_GROUP_COUNT &&
+           row->phase < OD2_TASK_PHASE_COUNT && worker->name && worker->name[0] && worker->entry && worker->stack &&
+           worker->state && worker->stack_bytes && worker->period_ms &&
+           worker->heartbeat_timeout_ms < UINT32_C(0x80000000) &&
+           (!worker->heartbeat_timeout_ms || worker->heartbeat_timeout_ms >= worker->period_ms) &&
+           worker->stack_bytes % OSAL_STACK_ALIGNMENT == 0U && base % OSAL_STACK_ALIGNMENT == 0U &&
+           base <= UINTPTR_MAX - worker->stack_bytes;
+}
+
+/** @brief 验证两行不共享栈、运行态或回收序号。 @param a 静态行。 @param b 静态行。 @return 独立。 */
+static bool rows_independent(const od2_task_descriptor_t *a, const od2_task_descriptor_t *b)
+{
+    const uintptr_t left  = (uintptr_t)a->worker.stack;
+    const uintptr_t right = (uintptr_t)b->worker.stack;
+    return a->worker.state != b->worker.state && a->stop_rank != b->stop_rank &&
+           strcmp(a->worker.name, b->worker.name) != 0 &&
+           (left + a->worker.stack_bytes <= right || right + b->worker.stack_bytes <= left);
+}
+
+/** @copydoc od2_task_table_validate */
+bool od2_task_table_validate(const od2_task_table_t *table)
+{
+    if (!table || !table->rows || !table->state || !table->count || table->count > 32U)
+        return false;
+    uint32_t phases = 0U;
+    for (size_t i = 0U; i < table->count; ++i) {
+        const od2_task_descriptor_t *row = &table->rows[i];
+        if (!row_valid(row, table->count) || row->id != i || (i != 0U && row->phase < table->rows[i - 1U].phase))
+            return false;
+        phases |= UINT32_C(1) << row->phase;
+        for (size_t j = 0U; j < i; ++j) {
+            if (!rows_independent(row, &table->rows[j]))
+                return false;
+        }
+    }
+    return phases == (UINT32_C(1) << OD2_TASK_PHASE_COUNT) - 1U;
+}
+
+/** @copydoc od2_task_table_start_phase */
+bool od2_task_table_start_phase(const od2_task_table_t *table, od2_task_phase_t phase)
+{
+    if (!od2_task_table_validate(table) || (unsigned)phase >= OD2_TASK_PHASE_COUNT)
+        return false;
+    const uint32_t bit = UINT32_C(1) << phase;
+    if ((table->state->attempted_phases & (bit - 1U)) != bit - 1U)
+        return false;
+    bool success = true;
+    for (size_t i = 0U; i < table->count; ++i) {
+        const od2_task_descriptor_t *row = &table->rows[i];
+        if (row->phase != phase)
+            continue;
+        if (!osal_worker_running(&row->worker) && row->start(&row->worker) != OD2_OK) {
+            success = false;
+            continue;
+        }
+        osal_worker_health_t health;
+        if (!osal_worker_read_health(&row->worker, &health) || !health.running)
+            success = false; /* 已返回但尚未回收的槽不能报告启动成功或复用。 */
+    }
+    table->state->attempted_phases |= bit;
+    return success;
+}
+
+/** @brief 检查本组是否允许回收。 @param table 固定任务表。 @param group 待停止组。 @return 预检通过。 */
+static bool group_can_stop(const od2_task_table_t *table, od2_task_group_t group)
+{
+    for (size_t i = 0U; i < table->count; ++i) {
+        const od2_task_descriptor_t *row = &table->rows[i];
+        if (!osal_worker_running(&row->worker))
+            continue;
+        if (group == OD2_TASK_GROUP_BACKGROUND && row->group == OD2_TASK_GROUP_APPLICATION)
+            return false;
+        if (osal_worker_is_current(&row->worker))
+            return false; /* 特别禁止在慢池内等待依赖该池的 Control 退出。 */
+        if (row->group == group && row->can_stop && !row->can_stop(&row->worker))
+            return false;
+    }
+    return true;
+}
+
+/** @copydoc od2_task_table_stop_group */
+bool od2_task_table_stop_group(const od2_task_table_t *table, od2_task_group_t group)
+{
+    if (!od2_task_table_validate(table) || (unsigned)group >= OD2_TASK_GROUP_COUNT || !group_can_stop(table, group))
+        return false;
+    for (size_t rank = table->count; rank > 0U; --rank) {
+        for (size_t i = 0U; i < table->count; ++i) {
+            const od2_task_descriptor_t *row = &table->rows[i];
+            if (row->group == group && row->stop_rank == rank - 1U && osal_worker_running(&row->worker)) {
+                if (!row->stop(&row->worker) || osal_worker_running(&row->worker))
+                    return false; /* 发生非预期拒绝时保留余下依赖，允许回收调用者处理后重试。 */
+                break;
+            }
+        }
+    }
+    if (group == OD2_TASK_GROUP_BACKGROUND)
+        table->state->attempted_phases = 0U; /* 全部执行资源退出；下一次装配从第一阶段开始。 */
+    else
+        table->state->attempted_phases &= UINT32_C(1) << OD2_TASK_PHASE_POOLS;
+    return true;
+}
+
+/** @copydoc od2_task_table_check_health */
+uint32_t od2_task_table_check_health(const od2_task_table_t *table, uint32_t now_ms)
+{
+    if (!table || !table->rows || table->count > 32U)
+        return 0U;
+    uint32_t faults = 0U;
+    for (size_t i = 0U; i < table->count; ++i) {
+        if (osal_worker_check_health(&table->rows[i].worker, now_ms))
+            faults |= UINT32_C(1) << i;
+    }
+    return faults;
+}

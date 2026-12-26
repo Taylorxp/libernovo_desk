@@ -3,7 +3,7 @@
  * @brief 将 USB 终端命令转换为控制事件并输出系统状态。
  */
 #include "od2_control_console.h"
-#include "osal_worker.h"
+#include "od2_task_manager.h"
 
 #include <ctype.h>
 #include <stdbool.h>
@@ -25,8 +25,7 @@
 #include "od2_work_pool.h"
 #include "osal_api.h"
 
-static const osal_worker_t *task_rows_;
-static size_t               task_count_;
+static const od2_task_table_t *task_table_;
 
 /* 从可修改输入行取出下一个空白分隔字段。 */
 static char *next_token(char **cursor)
@@ -250,14 +249,18 @@ static void handle_pressure_command(char *line)
     puts("usage: pressure level <1..3> | pressure calibrate a|b");
 }
 
-/** @brief 输出单行任务资源与本代心跳诊断，保留原有资源输出字段。 @param row 静态任务行。 */
-static void print_task_status(const osal_worker_t *row)
+/** @brief 输出单行任务资源与本代心跳诊断，保留原有资源输出字段。 @param descriptor 静态任务描述行。 */
+static void print_task_status(const od2_task_descriptor_t *descriptor)
 {
-    uint32_t   free_bytes;
-    const bool running = osal_worker_measure(row, &free_bytes);
+    const osal_worker_t *row = &descriptor->worker;
+    uint32_t             free_bytes;
+    const bool           running = osal_worker_measure(row, &free_bytes);
     printf(
         "task.%s: running=%u priority=%u stack_bytes=%lu stack_free_bytes=%lu\r\n", row->name, (unsigned)running,
         (unsigned)row->priority, (unsigned long)row->stack_bytes, (unsigned long)free_bytes);
+    printf(
+        "task.%s.manager: id=%u group=%u phase=%u stop_rank=%u\r\n", row->name, (unsigned)descriptor->id,
+        (unsigned)descriptor->group, (unsigned)descriptor->phase, (unsigned)descriptor->stop_rank);
     osal_worker_health_t health;
     if (osal_worker_read_health(row, &health)) {
         printf(
@@ -332,8 +335,9 @@ static void handle_status_command(char *line)
             workers[i], (unsigned long)member.calls, (unsigned long)member.max_step_us,
             (unsigned long)member.max_gap_ms);
     }
-    for (size_t i = 0; i < task_count_; ++i) {
-        print_task_status(&task_rows_[i]);
+    if (task_table_) {
+        for (size_t i = 0; i < task_table_->count; ++i)
+            print_task_status(&task_table_->rows[i]);
     }
     printf("od2_fast.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_fast_stack_free());
     printf("od2_bg.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_stack_free());
@@ -353,15 +357,14 @@ static const od2_console_command_t console_commands_[] = {
 
 static bool commands_registered_;
 
-od2_status_t od2_control_register_console_commands(const osal_worker_t *rows, size_t count)
+od2_status_t od2_control_register_console_commands(const od2_task_table_t *table)
 {
-    if (!rows || !count)
+    if (!table || !table->rows || !table->count)
         return OD2_ERR_INVALID_ARG;
     if (commands_registered_) {
         return OD2_OK;
     }
-    task_rows_  = rows;
-    task_count_ = count;
+    task_table_ = table;
     for (size_t index = 0U; index < sizeof(console_commands_) / sizeof(console_commands_[0]); ++index) {
         const od2_status_t error = od2_console_register_command(&console_commands_[index]);
         if (error != OD2_OK) {

@@ -31,6 +31,12 @@ typedef struct od2_work_stats {
 bool od2_work_pool_start(const struct osal_worker *worker);
 /** @brief 独立启动 P5 快组，不等待慢组 SDK。 */
 bool od2_work_pool_fast_start(const struct osal_worker *worker);
+/** @brief 行政回收预检，全部所属成员须已解绑且不在途。 @param worker 池任务行。 @return 可回收。 */
+bool od2_work_pool_can_stop(const struct osal_worker *worker);
+/** @brief 关闭空池入场，等待执行循环自然返回再回收静态槽。 @param worker 池任务行。 @return 已回收。
+ * @note 仅串行生命周期上下文；不会代替业务模块解绑或强制中断 SDK。
+ */
+bool od2_work_pool_stop(const struct osal_worker *worker);
 /** @brief 单一生命周期所有者安装一个固定成员；槽位忙、关闭中或执行器缺失则返回 false。 */
 bool od2_work_pool_bind(od2_work_slot_t slot, od2_work_step_t step);
 /** @brief 由生命周期线程解绑并等待该成员退出；不得在后台步骤内自我解绑。 */

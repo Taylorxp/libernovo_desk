@@ -6,6 +6,7 @@
 #include "osal_worker.h"
 #include <assert.h>
 #include <limits.h>
+#include <stdatomic.h>
 enum {
     HAND_TICK_MS = 10U
 };
@@ -15,11 +16,26 @@ typedef struct work_member {
     uint32_t         last_ms;
     od2_work_stats_t stats;
 } work_member_t;
-static work_member_t        members_[OD2_WORK_COUNT];
-static const osal_worker_t *worker_;
-static osal_critical_t      lock_ = OSAL_CRITICAL_INITIALIZER;
+typedef enum work_lane_id {
+    WORK_LANE_SLOW,
+    WORK_LANE_FAST,
+    WORK_LANE_COUNT
+} work_lane_id_t;
 
-static const osal_worker_t *fast_;
+typedef struct work_lane {
+    const osal_worker_t *worker; /**< 仅装配生命周期绑定，之后保持地址稳定。 */
+    atomic_bool          live;   /**< 进入回收时关闭成员入场并让执行循环自然退出。 */
+} work_lane_t;
+
+static work_member_t   members_[OD2_WORK_COUNT];
+static work_lane_t     lanes_[WORK_LANE_COUNT];
+static osal_critical_t lock_ = OSAL_CRITICAL_INITIALIZER;
+
+/** @brief 固定成员的执行组。 @param id 合法成员编号。 @return 组状态。 */
+static work_lane_t *member_lane(od2_work_slot_t id)
+{
+    return &lanes_[id >= OD2_WORK_HAND ? WORK_LANE_FAST : WORK_LANE_SLOW];
+}
 
 /** @brief 采样真正开始的到期成员；调度锁不跨业务步骤。 */
 static void run_member(od2_work_slot_t id, uint32_t period)
@@ -55,7 +71,7 @@ static void run_member(od2_work_slot_t id, uint32_t period)
 void od2_work_pool_slow_run(void *context)
 {
     const osal_worker_t *worker = context;
-    for (;;) {
+    while (atomic_load(&lanes_[WORK_LANE_SLOW].live)) {
         for (unsigned i = OD2_WORK_OTA; i <= OD2_WORK_PREFS; ++i)
             run_member((od2_work_slot_t)i, 0U);
         osal_worker_heartbeat(worker);
@@ -84,7 +100,7 @@ static uint32_t hand_wait(uint32_t now, uint32_t idle_wait_ms)
 void od2_work_pool_fast_run(void *context)
 {
     const osal_worker_t *worker = context;
-    for (;;) {
+    while (atomic_load(&lanes_[WORK_LANE_FAST].live)) {
         run_member(OD2_WORK_HAND, HAND_TICK_MS);
         run_member(OD2_WORK_DIRECT, 1U);
         osal_worker_heartbeat(worker);
@@ -93,43 +109,103 @@ void od2_work_pool_fast_run(void *context)
     }
 }
 
+/** @brief 装配上下文准备并启动同一静态执行器。 @param lane 组状态。 @param worker 表中资源行。 @param entry 预期入口。 @return 启动成功。 */
+static bool start_lane(work_lane_t *lane, const osal_worker_t *worker, osal_task_entry_t entry)
+{
+    if (!worker || (lane->worker && lane->worker != worker) || worker->entry != entry)
+        return false;
+    if (!lane->worker)
+        lane->worker = worker;
+    atomic_store(&lane->live, true);
+    if (!osal_worker_start(worker, entry)) {
+        atomic_store(&lane->live, false);
+        return false;
+    }
+    return true;
+}
+
+/** @copydoc od2_work_pool_fast_start */
 bool od2_work_pool_fast_start(const osal_worker_t *worker)
 {
-    if (!worker || (fast_ && fast_ != worker) || worker->entry != od2_work_pool_fast_run)
-        return false;
-    if (!fast_)
-        fast_ = worker;
-    return osal_worker_start(worker, od2_work_pool_fast_run);
+    return start_lane(&lanes_[WORK_LANE_FAST], worker, od2_work_pool_fast_run);
 }
 
 void od2_work_pool_fast_kick(void)
 {
-    osal_worker_kick(fast_);
+    osal_worker_kick(lanes_[WORK_LANE_FAST].worker);
 }
 
-/* 组合根在任何 worker 客户端启动前且只在单一上下文中调用。 */
+/** @copydoc od2_work_pool_start */
 bool od2_work_pool_start(const osal_worker_t *worker)
 {
-    if (!worker || (worker_ && worker_ != worker) || worker->entry != od2_work_pool_slow_run)
-        return false;
-    if (!worker_)
-        worker_ = worker;
-    return osal_worker_start(worker, od2_work_pool_slow_run);
+    return start_lane(&lanes_[WORK_LANE_SLOW], worker, od2_work_pool_slow_run);
 }
 
 void od2_work_pool_kick(void)
 {
-    osal_worker_kick(worker_);
+    osal_worker_kick(lanes_[WORK_LANE_SLOW].worker);
+}
+
+/** @brief 由固定行查找执行组。 @param worker 产品表的任务行。 @return 匹配的组或空。 */
+static work_lane_t *find_lane(const osal_worker_t *worker)
+{
+    if (!worker)
+        return NULL;
+    for (unsigned i = 0U; i < WORK_LANE_COUNT; ++i) {
+        if (lanes_[i].worker == worker)
+            return &lanes_[i];
+    }
+    return NULL;
+}
+
+/** @brief 检查组的业务成员均被解绑且不在途。 @param lane 组状态；调用者持调度锁。 @return 可回收。 */
+static bool lane_empty(const work_lane_t *lane)
+{
+    for (unsigned i = 0U; i < OD2_WORK_COUNT; ++i) {
+        if (member_lane((od2_work_slot_t)i) == lane && (members_[i].step || members_[i].active || members_[i].closing))
+            return false;
+    }
+    return true;
+}
+
+/** @copydoc od2_work_pool_can_stop */
+bool od2_work_pool_can_stop(const osal_worker_t *worker)
+{
+    const work_lane_t *lane = find_lane(worker);
+    if (!lane || osal_worker_is_current(worker))
+        return false;
+    osal_critical_enter(&lock_);
+    const bool empty = lane_empty(lane);
+    osal_critical_exit(&lock_);
+    return empty;
+}
+
+/** @copydoc od2_work_pool_stop */
+bool od2_work_pool_stop(const osal_worker_t *worker)
+{
+    work_lane_t *lane = find_lane(worker);
+    if (!lane || osal_worker_is_current(worker))
+        return false;
+    osal_critical_enter(&lock_);
+    const bool empty = lane_empty(lane);
+    if (empty)
+        atomic_store(&lane->live, false); /* 与 bind 共用调度锁关闭入场。 */
+    osal_critical_exit(&lock_);
+    if (!empty)
+        return false;
+    osal_worker_kick(worker);
+    osal_worker_join(worker);
+    return !osal_worker_running(worker);
 }
 
 bool od2_work_pool_bind(od2_work_slot_t id, od2_work_step_t step)
 {
-    if ((unsigned)id >= OD2_WORK_COUNT || step == NULL || !osal_worker_running(id >= OD2_WORK_HAND ? fast_ : worker_)) {
+    if ((unsigned)id >= OD2_WORK_COUNT || step == NULL || !osal_worker_running(member_lane(id)->worker)) {
         return false;
     }
     osal_critical_enter(&lock_);
     work_member_t *member = &members_[id];
-    const bool     ok     = !member->closing && !member->active && member->step == NULL;
+    const bool ok = atomic_load(&member_lane(id)->live) && !member->closing && !member->active && member->step == NULL;
     if (ok) {
         *member = (work_member_t){ .step = step };
     }
@@ -145,10 +221,10 @@ bool od2_work_pool_bind(od2_work_slot_t id, od2_work_step_t step)
 
 void od2_work_pool_unbind(od2_work_slot_t id)
 {
-    if ((unsigned)id >= OD2_WORK_COUNT || !osal_worker_running(id >= OD2_WORK_HAND ? fast_ : worker_)) {
+    if ((unsigned)id >= OD2_WORK_COUNT || !osal_worker_running(member_lane(id)->worker)) {
         return;
     }
-    assert(!osal_worker_is_current(id >= OD2_WORK_HAND ? fast_ : worker_));
+    assert(!osal_worker_is_current(member_lane(id)->worker));
     osal_critical_enter(&lock_);
     work_member_t *member = &members_[id];
     member->closing       = true;
@@ -177,10 +253,10 @@ void od2_work_pool_statistics(od2_work_slot_t id, od2_work_stats_t *out)
 
 uint32_t od2_work_pool_stack_free(void)
 {
-    return osal_worker_stack_free(worker_);
+    return osal_worker_stack_free(lanes_[WORK_LANE_SLOW].worker);
 }
 
 uint32_t od2_work_pool_fast_stack_free(void)
 {
-    return osal_worker_stack_free(fast_);
+    return osal_worker_stack_free(lanes_[WORK_LANE_FAST].worker);
 }

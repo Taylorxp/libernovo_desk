@@ -89,7 +89,7 @@ HARNESS=r'''
 #include "od2_work_pool.h"
 #include "od2_task_table.h"
 
-typedef struct {TaskFunction_t fn; void *arg; unsigned prio;} recorded_task_t;
+typedef struct {TaskFunction_t fn; void *arg; unsigned prio; bool parked,deleted;} recorded_task_t;
 static recorded_task_t tasks[2]; static _Thread_local recorded_task_t *here;
 static pthread_mutex_t gate=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t signal_ready=PTHREAD_COND_INITIALIZER;
@@ -99,6 +99,8 @@ static void block_direct(uint32_t n);
 static _Thread_local jmp_buf escaped;
 static _Thread_local unsigned until;
 static bool slow_entered,slow_leave;
+static bool admin_stop;
+static unsigned retired;
 static unsigned created,kicks,waits,t,scan_count,seen_up,seen_stop,ble_steps,ota_steps,mesh_steps,pref_steps;
 static uint32_t scans[128], fragment_times[16],start_ms;
 static unsigned fragments, device_starts,device_stops;
@@ -108,11 +110,23 @@ int64_t esp_timer_get_time(void){return ((int64_t)start_ms+t)*1000;}
 TickType_t xTaskGetTickCount(void){return (TickType_t)((uint32_t)start_ms+t);}
 TaskHandle_t xTaskCreateStatic(TaskFunction_t f,const char*n,unsigned stack,void*a,unsigned prio,
                                 StackType_t*buf, StaticTask_t*ctl){
-    assert(f&&n&&stack&&buf&&ctl&&created<2); tasks[created]=(recorded_task_t){f,a,prio};return &tasks[created++];
+    assert(f&&n&&stack&&buf&&ctl);
+    for(unsigned i=0;i<2;i++)if(!tasks[i].fn || tasks[i].deleted){
+        tasks[i]=(recorded_task_t){.fn=f,.arg=a,.prio=prio};++created;return &tasks[i];
+    }
+    assert(0);return NULL;
 }
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return here;}
 uint32_t uxTaskGetStackHighWaterMark(TaskHandle_t x){(void)x;return 0;}
-uint32_t xTaskNotifyGive(TaskHandle_t h){assert(h);return ++kicks;}
+uint32_t xTaskNotifyGive(TaskHandle_t h){
+    assert(h);
+    if(admin_stop){
+        recorded_task_t *task=h;assert(!here && !task->deleted);
+        assert(!od2_work_pool_bind(task->prio==5?OD2_WORK_DIRECT:OD2_WORK_OTA,block_direct));
+        here=task;task->fn(task->arg);here=NULL;assert(task->parked);
+    }
+    return ++kicks;
+}
 void vTaskDelay(TickType_t n){
     /* Lifecycle caller must wait outside the slot/worker critical section. Release the instrumented
        callback only after we observe that unbind has really closed the slot and entered its wait. */
@@ -149,7 +163,7 @@ uint32_t ulTaskNotifyTake(int clear, TickType_t ticks){
     t+=(jump_gap && t==145)?43:1;return 1; /* wake earlier than requested on every pass */
 }
 static void execute(unsigned prio,unsigned length){
-    here=NULL;for(unsigned i=0;i<created;i++)if(tasks[i].prio==prio)here=&tasks[i];
+    here=NULL;for(unsigned i=0;i<2;i++)if(tasks[i].fn&&!tasks[i].deleted&&tasks[i].prio==prio)here=&tasks[i];
     assert(here && here->fn);until=t+length;
     if(setjmp(escaped)==0){here->fn(here->arg); assert(!"worker returned");}
     here=NULL;
@@ -217,15 +231,15 @@ osal_task_handle_t osal_task_current(void){return here;}
 void osal_task_notify_give(osal_task_handle_t h){(void)xTaskNotifyGive(h);}
 uint32_t osal_task_notify_take(bool clear,osal_ticks_t t){return ulTaskNotifyTake(clear,t);}
 uint32_t osal_task_stack_high_water_mark(osal_task_handle_t h){return uxTaskGetStackHighWaterMark(h);}
-bool osal_task_is_suspended(osal_task_handle_t h){(void)h;assert(0);return false;}
-void osal_task_delete(osal_task_handle_t h){(void)h;assert(0);}
-void osal_task_suspend(osal_task_handle_t h){(void)h;assert(0); /* permanent pool must never exit */}
+bool osal_task_is_suspended(osal_task_handle_t h){assert(admin_stop&&h);return ((recorded_task_t*)h)->parked;}
+void osal_task_delete(osal_task_handle_t h){assert(admin_stop&&h&&((recorded_task_t*)h)->parked);((recorded_task_t*)h)->deleted=true;++retired;}
+void osal_task_suspend(osal_task_handle_t h){assert(admin_stop&&!h&&here);here->parked=true;}
 void osal_delay_ticks(osal_ticks_t t){vTaskDelay(t);}
 int64_t osal_now_us(void){return esp_timer_get_time();}
 int main(void){
     start_ms=UINT32_MAX-65; /* cross 32-bit millisecond rollover between press and release */
-    assert(od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND]) && od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND]));
-    assert(od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST]) && od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST]) && created==2);
+    assert(od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker) && od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker));
+    assert(od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST].worker) && od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST].worker) && created==2);
     assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);
     assert(od2_work_pool_bind(OD2_WORK_OTA,ota));
     assert(od2_work_pool_bind(OD2_WORK_MESH,mesh));
@@ -265,6 +279,16 @@ int main(void){
     od2_work_pool_unbind(OD2_WORK_DIRECT);assert(!pthread_join(worker,NULL) && returns==1 && release_waits>0);
     drain_mode=false;execute(5,10);assert(returns==1);
     assert(od2_work_pool_bind(OD2_WORK_DIRECT,direct));od2_work_pool_unbind(OD2_WORK_DIRECT);
+    const osal_worker_t *fast=&od2_task_table[OD2_TASK_FAST].worker;
+    const osal_worker_t *slow_row=&od2_task_table[OD2_TASK_BACKGROUND].worker;
+    assert(!od2_work_pool_can_stop(slow_row)&&!od2_work_pool_stop(slow_row)); /* clients still bound */
+    assert(od2_work_pool_can_stop(fast));
+    admin_stop=true;assert(od2_work_pool_stop(fast)&&retired==1);admin_stop=false;
+    assert(!od2_work_pool_bind(OD2_WORK_DIRECT,direct) && od2_work_pool_fast_start(fast)&&created==3);
+    assert(od2_work_pool_bind(OD2_WORK_DIRECT,direct));od2_work_pool_unbind(OD2_WORK_DIRECT);
+    od2_work_pool_unbind(OD2_WORK_OTA);od2_work_pool_unbind(OD2_WORK_MESH);od2_work_pool_unbind(OD2_WORK_PREFS);
+    assert(od2_work_pool_can_stop(slow_row));admin_stop=true;
+    assert(od2_work_pool_stop(slow_row)&&od2_work_pool_stop(fast)&&retired==3);admin_stop=false;
     return 0;
 }
 
@@ -283,7 +307,7 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
     d=Path(td)
     for name,content in HEADERS.items():
         p=d/name;p.parent.mkdir(exist_ok=True);p.write_text(content,encoding="utf-8")
-    (d/"harness.c").write_text(HARNESS,encoding="utf-8")
+    (d/"harness.c").write_text(HARNESS+"\n#define OD2_TEST_REAL_POOLS 1\n"+(COMP.parent/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"),encoding="utf-8")
     names=("od2_work_pool.c","od2_hand_controller.c","od2_exchange.c","od2_ble_tx.c","desk_ble_frame.c","desk_ble_message.c")
     headers=("osal_api.h","app_ipc_lock.h","od2_work_pool.h","od2_hand_controller.h","od2_exchange.h","od2_contracts.h","od2_ble_host.h",
              "od2_ble_tx.h","desk_ble_message.h","desk_ble_frame.h","od2_desk_service.h","od2_control.h",
@@ -300,4 +324,4 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
     subprocess.run(args+[str(COMP.parent/"main/od2_task_table.c"),str(locate("osal_worker.c"))]+[str(locate(n)) for n in names]+[str(d/"harness.c"),"-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real dual-pool workers + hand scan + exchange + paced BLE cursor: isolated lanes, wrap, "
-      "wake storm, debounced release with full normal queue, no catch-up burst and in-flight drain/rebind.")
+      "wake storm, debounced release with full normal queue, no catch-up burst, in-flight drain/rebind, bound-client stop rejection, real pool exit/join/restart.")

@@ -15,11 +15,25 @@
 |OTA 输入所有权|协议任务把完整重组后的只读数据借给唯一 OTA 作业，持有至完成/回收；保留 session 标识。没有另开一份 8 KiB 入站缓冲。|不是流式并发接收任意多个更新，也不是断线可以撤销已经由 SDK 接纳的 Flash 操作。|
 |独立实时轴与诊断|M0603 P7/4096 B、Control P6/6144 B、TOF P4/4096 B、USB P5/4096 B。D2 10ms 状态流开关只改变 USB 所有者的工作，不再有独立数组或任务。|加上两池共 6 条应用 worker，总栈 34,816 B；SDK main/idle/BT/timer 等另计。|
 
-**任务创建与查询：** [装配任务表](../main/od2_task_table.c)逐行固定入口、RTOS 名称、优先级、栈预算、TCB 与句柄状态。单表不等于同时创建：装配层把指定行交给对应 owner，设备准备、控制端点和 USB 注册仍按原顺序；创建失败只回退该 owner。快、慢共享池各占一行，成员不占独立任务栈。USB 的 `status` 显示每行 `running`、`priority`、`stack_bytes`、`stack_free_bytes`；未启动或回收中显示未运行，剩余栈 0 不表示溢出。诊断和通知在短暂借用句柄期间执行。设备管理 stop 须等原循环返回、统一入口确认退出、任务实际自挂起并离开全部 CPU 核，同时所有句柄借用已归还，才回收 TCB 和设备；I/O 不返回时行政 deinit 没有硬时限。业务 STOP、紧停及保护不走这条等待路径。SDK 创建的任务不在本表。任务行同时配置 period_ms（实际循环等待基准）和 heartbeat_timeout_ms（4 个执行器为 3000 ms，慢池与 USB 为 0，只观测）；USB 另输出 task.<name>.health，含 seen、last_ms、expired、returned。原资源输出格式保持，诊断超时不执行运动命令或自动重启。
+**任务创建与查询：** [装配任务表](../main/od2_task_table.c)逐行固定入口、RTOS 名称、优先级、栈预算、TCB 与句柄状态。单表不等于同时创建：tasks 层统一管理阶段和执行组；产品描述行持有 ID/回收序号及所有者启停回调，五个启动阶段中设备准备、控制端点和 USB 注册仍按原顺序，创建失败只回退该 owner。快、慢共享池各占一行，成员不占独立任务栈。USB 的 `status` 显示每行 `running`、`priority`、`stack_bytes`、`stack_free_bytes`；未启动或回收中显示未运行，剩余栈 0 不表示溢出。诊断和通知在短暂借用句柄期间执行。设备管理 stop 须等原循环返回、统一入口确认退出、任务实际自挂起并离开全部 CPU 核，同时所有句柄借用已归还，才回收 TCB 和设备；I/O 不返回时行政 deinit 没有硬时限。业务 STOP、紧停及保护不走这条等待路径。SDK 创建的任务不在本表。任务行同时配置 period_ms（实际循环等待基准）和 heartbeat_timeout_ms（4 个执行器为 3000 ms，慢池与 USB 为 0，只观测）；USB 另输出 task.<name>.health，含 seen、last_ms、expired、returned。原资源输出格式保持，新增 task.<name>.manager 输出 ID、组（0=应用、1=后台）、阶段（0..4）及回收顺序。诊断超时不执行运动命令或自动重启。共享池只在成员全部解除后才允许行政退出，不形成新执行者。
 
 源码：[固定路由](../components/application/exchange/)、[执行组](../components/application/tasks/)、[BLE 产品接入](../components/application/access/ble/)、[Host](../components/services/network/)、[偏好事务](../components/application/preferences/)及 [Control](../components/application/core/)。软实时改进先看阻塞隔离与可诊断性，不能据此宣称延迟已降低或 RAM 已节省。
 
 - 基础机制归属：[OSAL](../components/middleware/osal/) 持有 FreeRTOS 适配；调用者拥有静态执行资源，[IPC](../components/middleware/ipc/) 封装短临界区/最新值邮箱而不新建通用 broker；[storage](../components/middleware/storage/) 仅拥有访问会话机制与本地 NVS 后端，业务数据由其原有模块拥有；原生 Mesh/OTA 句柄和 SHA-256 上下文在 [services/network](../components/services/network/)。适配模块数量不是新增任务数量。日志后端选择见 [features.cmake](../features.cmake)。
+
+## 完整任务表管理：本轮资源实数
+
+以单分支合并基线 6c2dcc5 对比本轮周期/健康与生命周期管理交付源码，ESP-IDF 6.0.3、ESP32-S3 同一构建配置。任务数仍 6，栈总预算仍 34,816 B；不新增监控线程。当前表与管理视图只读 288 + 12 B，相对原六行 144 B 增加 156 B，只读任务表不占静态 DRAM。六行运行态含 TCB 720 B（原 672 B），生命周期阶段位 4 B，池静态组状态 16 B。实际 ELF 总资源：
+
+| 指标 | 6c2dcc5 | 本轮 |
+|---|---:|---:|
+| 应用镜像 | 913,952 B | 916,560 B（+2,608 B） |
+| 静态 DRAM | 115,671 B | 24,135 + 91,584 = 115,719 B（+48 B） |
+| IRAM（vectors + text） | 83,839 B | 83,839 B |
+| 应用线程及总栈预算 | 6 / 34,816 B | 6 / 34,816 B |
+| SDK 生效设置 | 1,842 项 | 差异 0；分区表 SHA256 不变 |
+
+数值来自正常构建的 BIN、ELF、配置和静态链接图，不是运行时最低堆或栈高水位的实际测量。诊断心跳有固定短临界区和常数时间记录开销，控制周期、BLE/OTA/Mesh 并发与现场机电响应需继续测量。
 
 ## 平台与任务表迁移后的构建实数
 

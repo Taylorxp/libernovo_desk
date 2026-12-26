@@ -1,0 +1,25 @@
+/** @file od2_task_owners.h @brief 组合根的任务所有者启动与回收适配。 */
+#pragma once
+
+#include "od2_task_manager.h"
+
+/** @brief 启动快池并记录原故障语义。 @param worker 静态任务行。 @return 启动结果。 */
+od2_status_t od2_task_owner_start_fast(const osal_worker_t *worker);
+/** @brief 启动慢池并记录原故障语义。 @param worker 静态任务行。 @return 启动结果。 */
+od2_status_t od2_task_owner_start_background(const osal_worker_t *worker);
+/** @brief 通过小桌板注册接口准备电机及启动任务。 @param worker 静态任务行。 @return 启动结果。 */
+od2_status_t od2_task_owner_start_motor(const osal_worker_t *worker);
+/** @brief 注册控制诊断后启动 Control。 @param worker 静态任务行。 @return 启动结果。 */
+od2_status_t od2_task_owner_start_control(const osal_worker_t *worker);
+/** @brief 初始化测距设备并启动采样任务。 @param worker 静态任务行。 @return 启动结果。 */
+od2_status_t od2_task_owner_start_tof(const osal_worker_t *worker);
+/** @brief 启动唯一 USB/D2 工作任务。 @param worker 静态任务行。 @return 启动结果。 */
+od2_status_t od2_task_owner_start_usb(const osal_worker_t *worker);
+/** @brief 关闭小桌板服务并回收通信任务。 @param worker 静态任务行。 @return 已回收。 */
+bool od2_task_owner_stop_motor(const osal_worker_t *worker);
+/** @brief 关闭 Control 并等待原持久化续接完成。 @param worker 静态任务行。 @return 已回收。 */
+bool od2_task_owner_stop_control(const osal_worker_t *worker);
+/** @brief 停止采样并回收 I2C 服务。 @param worker 静态任务行。 @return 已回收。 */
+bool od2_task_owner_stop_tof(const osal_worker_t *worker);
+/** @brief 关闭 USB/D2 工作任务。 @param worker 静态任务行。 @return 已回收。 */
+bool od2_task_owner_stop_usb(const osal_worker_t *worker);

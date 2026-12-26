@@ -7,7 +7,7 @@
 #include "od2_status.h"
 #include <stddef.h>
 
-struct osal_worker;
+struct od2_task_table;
 
 /** 注册桌面、键盘、档位、跟随和状态命令。 */
-od2_status_t od2_control_register_console_commands(const struct osal_worker *rows, size_t count);
+od2_status_t od2_control_register_console_commands(const struct od2_task_table *table);

@@ -25,10 +25,10 @@
       }
     },
     "components/application/access/diagnostics/od2_control_console.c": {
-      "sha256": "96a1f42b13cd74e2866a35f53532c66ab213403c1e1208c9566753af19675d71",
+      "sha256": "b973ce2c8248650bad94e5bf59989de46a0db950093fba4774380a88e4a78fe0",
       "findings": {
         "function:handle_keyboard_command": "文本命令解析位置/速度/加速度/回零等子命令，再提交到控制入口；保留用户命令拼写及参数含义。",
-        "function:handle_status_command": "只读输出路由/池成员和装配层注入的完整任务表；逐行借用句柄读取剩余栈，避免诊断与静态 TCB 回收竞争。 本次抽取逐行任务资源/心跳诊断，原命令分发和状态查询保持，不在读取时改变心跳锁存。"
+        "function:handle_status_command": "只读输出路由/池成员和装配层注入的完整任务表；逐行借用句柄读取剩余栈，避免诊断与静态 TCB 回收竞争。 本次抽取逐行任务资源/心跳诊断，原命令分发和状态查询保持，不在读取时改变心跳锁存。 本次把资源行数组及数量合并为只读任务表引用；增加阶段/组/回收序号输出，命令解析不变。"
       }
     },
     "components/application/access/od2_hand_controller.c": {

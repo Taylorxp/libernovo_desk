@@ -59,6 +59,6 @@ bool osal_worker_is_current(const osal_worker_t *worker);
 /** @brief 读取历史最小剩余栈。 @param worker 静态描述。 @return 字节数；未运行返回零。 */
 uint32_t osal_worker_stack_free(const osal_worker_t *worker);
 /** @brief 所有者发出退出请求后，等待工作者最终自挂起并回收静态 TCB。 @param worker 静态描述。
- * @note 生命周期由所有者串行执行；不得从目标任务内调用，也不得用于常驻池。底层 I/O 未返回时不强删。
+ * @note 生命周期由所有者串行执行；不得从目标任务内调用；常驻池须先关闭成员入场并请求循环退出。底层 I/O 未返回时不强删。
  */
 void osal_worker_join(const osal_worker_t *worker);

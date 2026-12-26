@@ -72,10 +72,10 @@ UNUSED_BOOL(reset_config,(void)) UNUSED_BOOL(save_config,(void))
 static void (*stop_owner)(void);
 static void *end_owner(void *unused){(void)unused;stop_owner();return NULL;}
 static void test_owner(od2_task_role_t id, od2_status_t (*start)(const osal_worker_t *), void (*stop)(void)){
-    const osal_worker_t *r=od2_task_table+id; const unsigned base=deinit_calls, dbase=deletes;
+    const osal_worker_t *r=&od2_task_table[id].worker; const unsigned base=deinit_calls, dbase=deletes;
     const unsigned initial_create=create_calls, initial_init=init_calls;
     stop_owner=stop;
-    assert(start(od2_task_table+OD2_TASK_USB)==OD2_ERR_INVALID_ARG && init_calls==initial_init);
+    assert(start(&od2_task_table[OD2_TASK_USB].worker)==OD2_ERR_INVALID_ARG && init_calls==initial_init);
     fail_init=true;assert(start(r)==OD2_FAIL && create_calls==initial_create);fail_init=false;
     fail_create=true;assert(start(r)==OD2_ERR_NO_MEM && deinit_calls==base+1);fail_create=false;
     assert(!osal_worker_running(r));stop();
@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix="od2-owner-join-") as td:
     d=Path(td)
     (d/"esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n",encoding="utf-8")
     (d/"app_log.h").write_text("#pragma once\nstatic inline void test_log(const char*t,const char*f,...){}\n"+"".join(f"#define APP_LOG{k}(...) do {{if(0) test_log(__VA_ARGS__);}} while(0)\n" for k in "EWDI"),encoding="utf-8")
-    (d/"test.c").write_text(HARNESS,encoding="utf-8")
+    (d/"test.c").write_text(HARNESS+"\n"+(ROOT/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"),encoding="utf-8")
     cc=shutil.which("gcc") or shutil.which("clang")
     assert cc,"Install a C11 host compiler"
     incs=[d,ROOT/"main",C/"drivers/m0603",*sorted(C.rglob("include"))]

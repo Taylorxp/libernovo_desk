@@ -1,0 +1,135 @@
+"""Execute the real composition root, manifest, phase manager and owner wrappers against fake devices."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+C = ROOT / "components"
+HARNESS = r"""
+#include <assert.h>
+#include <setjmp.h>
+#include <string.h>
+#include "od2_task_table.h"
+#include "od2_ble.h"
+#include "od2_console.h"
+#include "od2_control.h"
+#include "od2_control_console.h"
+#include "od2_desk_service.h"
+#include "od2_exchange.h"
+#include "od2_follow_service.h"
+#include "od2_hand_controller.h"
+#include "od2_keyboard.h"
+#include "od2_m0603_driver_adapter.h"
+#include "od2_motor_console.h"
+#include "od2_platform.h"
+#include "od2_serial_protocol.h"
+#include "od2_supervisor.h"
+#include "od2_tof_service.h"
+#include "od2_work_pool.h"
+#include "storage_backend.h"
+
+enum {EXCHANGE,FAST,SLOW,STORE,PLATFORM,DESK,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,CONTROL_CONSOLE,
+      CONTROL,HAND,BLE,BLE_CONSOLE,TOF,D2,USB,CONFIRM};
+static unsigned trace[32], count, failures[OD2_COMPONENT_COUNT], observed;
+static bool running[OD2_TASK_COUNT], degraded;
+static jmp_buf done;
+static void mark(unsigned event){assert(count<32);trace[count++]=event;}
+static unsigned row_id(const osal_worker_t *worker){
+    for(unsigned i=0;i<OD2_TASK_COUNT;i++)if(worker==&od2_task_table[i].worker)return i;
+    assert(0);return 0;
+}
+static bool launch(const osal_worker_t *worker,unsigned role,unsigned event,bool fail){
+    assert(row_id(worker)==role && !running[role]);mark(event);
+    if(fail)return false;
+    running[role]=true;return true;
+}
+void app_main(void);
+#define RUN(name) void name(void *ctx){(void)ctx;assert(!"no worker or device execution in composition test");}
+RUN(od2_work_pool_fast_run) RUN(od2_work_pool_slow_run) RUN(od2_m0603_link_run)
+RUN(od2_control_run) RUN(od2_tof_service_run) RUN(od2_console_run)
+bool osal_worker_running(const osal_worker_t *worker){return running[row_id(worker)];}
+bool osal_worker_read_health(const osal_worker_t *worker,osal_worker_health_t *out){*out=(osal_worker_health_t){.running=running[row_id(worker)]};return true;}
+bool osal_worker_is_current(const osal_worker_t *worker){(void)worker;return false;}
+bool osal_worker_check_health(const osal_worker_t *worker,uint32_t now){assert(now==0);assert(row_id(worker)==observed++);return false;}
+int64_t osal_now_us(void){return 0;}
+osal_ticks_t osal_ticks_from_ms(uint32_t ms){return ms;}
+void osal_delay_ticks(osal_ticks_t ticks){assert(ticks==1000 && observed==OD2_TASK_COUNT);longjmp(done,1);}
+void od2_supervisor_record(od2_component_t component,od2_status_t status){
+    assert((unsigned)component<OD2_COMPONENT_COUNT);
+    if(status!=OD2_OK)++failures[component];
+}
+bool od2_exchange_start(void){mark(EXCHANGE);return true;}
+bool od2_work_pool_fast_start(const osal_worker_t *w){return launch(w,OD2_TASK_FAST,FAST,degraded);}
+bool od2_work_pool_start(const osal_worker_t *w){return launch(w,OD2_TASK_BACKGROUND,SLOW,false);}
+bool od2_work_pool_can_stop(const osal_worker_t *w){(void)w;return true;}
+bool od2_work_pool_stop(const osal_worker_t *w){running[row_id(w)]=false;return true;}
+od2_status_t storage_backend_start(void){mark(STORE);return OD2_OK;}
+od2_platform_init_result_t od2_platform_init(void){
+    mark(PLATFORM);return (od2_platform_init_result_t){.desk_uart=true,.tray_uart=true,.limit_gpio=true,.pressure_adc=true};
+}
+od2_status_t od2_desk_service_start(void){mark(DESK);return OD2_OK;}
+static const od2_keyboard_driver_t dummy;
+const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(const osal_worker_t *w){
+    assert(row_id(w)==OD2_TASK_MOTOR);mark(ADAPTER);return &dummy;
+}
+od2_status_t od2_keyboard_start(const od2_keyboard_driver_t *driver){
+    assert(driver==&dummy);return launch(&od2_task_table[OD2_TASK_MOTOR].worker,OD2_TASK_MOTOR,MOTOR,degraded)?OD2_OK:OD2_FAIL;
+}
+void od2_keyboard_stop(void){running[OD2_TASK_MOTOR]=false;}
+od2_status_t od2_m0603_driver_adapter_register_console(void){mark(MOTOR_CONSOLE);return OD2_OK;}
+od2_status_t od2_follow_service_start(void){mark(FOLLOW);return OD2_OK;}
+od2_status_t od2_control_register_console_commands(const od2_task_table_t *table){
+    assert(table==&od2_tasks);mark(CONTROL_CONSOLE);return degraded?OD2_ERR_NO_MEM:OD2_OK;
+}
+od2_status_t od2_control_start(const osal_worker_t *w){return launch(w,OD2_TASK_CONTROL,CONTROL,false)?OD2_OK:OD2_FAIL;}
+void od2_control_stop(void){running[OD2_TASK_CONTROL]=false;}
+od2_status_t od2_hand_controller_start(void){mark(HAND);return OD2_OK;}
+od2_status_t od2_ble_start(void){mark(BLE);return OD2_OK;}
+od2_status_t od2_ble_register_console_commands(void){mark(BLE_CONSOLE);return OD2_OK;}
+od2_status_t od2_tof_service_start(const osal_worker_t *w){return launch(w,OD2_TASK_TOF,TOF,false)?OD2_OK:OD2_FAIL;}
+void od2_tof_service_stop(void){running[OD2_TASK_TOF]=false;}
+od2_status_t od2_serial_protocol_register(void){mark(D2);return OD2_OK;}
+od2_status_t od2_console_start(const osal_worker_t *w){return launch(w,OD2_TASK_USB,USB,false)?OD2_OK:OD2_FAIL;}
+void od2_console_stop(void){running[OD2_TASK_USB]=false;}
+void od2_ble_confirm_running_image(void){mark(CONFIRM);}
+int main(int argc,char **argv){
+    (void)argv;degraded=argc>1;
+    if(setjmp(done)==0){app_main();assert(!"app_main rejected valid table");}
+    const unsigned sequence[]={EXCHANGE,FAST,SLOW,STORE,PLATFORM,DESK,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,
+                               CONTROL_CONSOLE,CONTROL,HAND,BLE,BLE_CONSOLE,TOF,D2,USB,CONFIRM};
+    unsigned j=0;
+    for(unsigned i=0;i<sizeof(sequence)/sizeof(*sequence);++i){
+        if(degraded && sequence[i]==CONTROL)continue;
+        assert(j<count && trace[j++]==sequence[i]);
+    }
+    assert(j==count);
+    if(degraded){
+        assert(!running[OD2_TASK_FAST] && !running[OD2_TASK_MOTOR] && !running[OD2_TASK_CONTROL]);
+        assert(running[OD2_TASK_BACKGROUND] && running[OD2_TASK_TOF] && running[OD2_TASK_USB]);
+        assert(failures[OD2_COMPONENT_KEYBOARD_DRIVER]==1 && failures[OD2_COMPONENT_KEYBOARD]==1 &&
+               failures[OD2_COMPONENT_SYSTEM]==2);
+    }else{
+        for(unsigned i=0;i<OD2_TASK_COUNT;++i)assert(running[i]);
+        for(unsigned i=0;i<OD2_COMPONENT_COUNT;++i)assert(!failures[i]);
+    }
+    assert(od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_APPLICATION));
+    assert(od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_BACKGROUND));
+    for(unsigned i=0;i<OD2_TASK_COUNT;++i)assert(!running[i]);
+    return 0;
+}
+"""
+cc = shutil.which("gcc") or shutil.which("clang")
+assert cc, "Install a C11 host compiler"
+with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
+    t = Path(folder)
+    (t/"boot.c").write_text(HARNESS,encoding="utf-8")
+    (t/"app_log.h").write_text("#pragma once\n"+"".join(f"#define APP_LOG{k}(tag,...) ((void)(tag))\n" for k in "EWID"),encoding="utf-8")
+    inc = [t, ROOT/"main", *sorted(C.rglob("include"))]
+    exe = t/"boot.exe"
+    src = [ROOT/"main"/x for x in ("app_main.c","od2_task_table.c","od2_task_owners.c")]
+    subprocess.run([cc,"-std=c11","-Wall","-Werror",*[f"-I{x}" for x in inc],str(t/"boot.c"),*[str(x) for x in src],
+                    str(C/"application/tasks/od2_task_manager.c"),"-o",str(exe)],check=True,timeout=40)
+    for params in ([],["degraded"]):
+        subprocess.run([str(exe),*params],check=True,timeout=10)
+print("PASS: real app_main + owner adapters + phase table; original normal and degraded boot order and status recording; no device execution.")

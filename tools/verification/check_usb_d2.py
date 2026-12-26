@@ -162,7 +162,7 @@ od2_status_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t tim
     return OD2_OK;
 }
 static void run_session(void){
-    atomic_store(&waiting,false);assert(od2_console_start(&od2_task_table[OD2_TASK_USB])==OD2_OK && installed);
+    atomic_store(&waiting,false);assert(od2_console_start(&od2_task_table[OD2_TASK_USB].worker)==OD2_OK && installed);
     while(!atomic_load(&waiting))sched_yield();
     od2_console_stop();assert(!installed && head==tail);
     od2_console_stop();assert(joins==creates && closes==opens);
@@ -218,7 +218,7 @@ with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
         file = tmp / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8")
-    (tmp / "test.c").write_text(HARNESS, encoding="utf-8")
+    (tmp / "test.c").write_text(HARNESS + "\n" + (ROOT/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"), encoding="utf-8")
     sources = ROOT / "components"
     includes = [tmp, sources / "application/access/diagnostics", sources / "application/access/include",
                 sources / "bsp/include", sources / "application/domain_services/include",
