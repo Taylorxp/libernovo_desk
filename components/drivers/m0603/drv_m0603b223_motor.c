@@ -10,26 +10,22 @@
 #include "app_log.h"
 #include "bsp_tray.h"
 #include "m0603_assist.h"
+#include "m0603_config_sync.h"
+#include "m0603_mode.h"
 #include "m0603_transport.h"
 #include "m0603b223_proto.h"
 #include "od2_m0603_config.h"
 
-#define MOTOR_ID               1U
-#define POSITION_QUERY_MS      20U
-#define MODE_QUERY_MS          1000U
-#define MODE_QUERY_PENDING_MS  50U
-#define MODE_COMMAND_RETRY_MS  100U
-#define MODE_COMMAND_RETRY_MAX 3U
+#define MOTOR_ID              1U
+#define POSITION_QUERY_MS     20U
+#define MODE_QUERY_MS         1000U
+#define MODE_QUERY_PENDING_MS 50U
 /* 电流环模式确认窗口不超过 200 ms，避免拉长动作终态。 */
-#define CURRENT_MODE_CONFIRM_TIMEOUT_MS 200U
-#define MODE_SWITCH_POWER_OFF_DELAY_MS  50U
-#define MODE_FAILED_RETRY_MS            500U
-#define ID_SETTLE_MS                    50U
-#define VERSION_QUERY_MS                5000U
-#define ONLINE_TIMEOUT_MS               1500U
-#define POSITION_TIMEOUT_MS             300U
-#define CONTROL_RETRY_MS                300U
-#define TARGET_TOLERANCE_UM             1000
+#define VERSION_QUERY_MS    5000U
+#define ONLINE_TIMEOUT_MS   1500U
+#define POSITION_TIMEOUT_MS 300U
+#define CONTROL_RETRY_MS    300U
+#define TARGET_TOLERANCE_UM 1000
 /* 普通定位近目标最低爬行速度，避免比例减速到 2 rpm 附近被静摩擦卡在容差外，待实机标定。 */
 #define POSITION_CREEP_MIN_SPEED_RAW 60
 #define TARGET_SETTLE_MS             200U
@@ -52,12 +48,10 @@
 #define HOMING_LIMIT_DEBOUNCE_MS     50U
 #define M0603_STALL_FAULT_CODE       0x08U
 
-#define SPEED_PI_SEGMENT_COUNT    8U
-#define SPEED_PI_SELECTOR_BASE    0x50U
-#define SPEED_PI_QUERY_MS         100U
-#define SPEED_PI_START_DELAY_MS   1000U
-#define SPEED_PI_CONFIG_RETRY_MS  200U
-#define SPEED_PI_CONFIG_RETRY_MAX 3U
+#define SPEED_PI_SEGMENT_COUNT  8U
+#define SPEED_PI_SELECTOR_BASE  0x50U
+#define SPEED_PI_QUERY_MS       100U
+#define SPEED_PI_START_DELAY_MS 1000U
 /* 次反馈槽交替请求 Iq/位置与母线电流，刷新周期约为原两倍，超时放宽到 250 ms。 */
 #define IQ_CURRENT_FEEDBACK_TIMEOUT_MS    250U
 #define BUS_CURRENT_FEEDBACK_TIMEOUT_MS   250U
@@ -69,22 +63,6 @@
 static const char     *TAG               = "m0603b223";
 static osal_critical_t uart_log_lock_    = OSAL_CRITICAL_INITIALIZER;
 static bool            uart_log_enabled_ = false;
-
-typedef enum motor_mode_switch_phase {
-    MODE_SWITCH_IDLE = 0,
-    MODE_SWITCH_DISABLING,
-    MODE_SWITCH_DELAY,
-    MODE_SWITCH_ENABLING,
-    MODE_SWITCH_MODE,
-    MODE_SWITCH_CONFIRMED,
-    MODE_SWITCH_FAILED,
-} motor_mode_switch_phase_t;
-
-typedef enum motor_loop_mode {
-    MOTOR_LOOP_MODE_UNKNOWN = 0,
-    MOTOR_LOOP_MODE_CURRENT,
-    MOTOR_LOOP_MODE_SPEED,
-} motor_loop_mode_t;
 
 typedef struct motor_comm {
     motor_tx_queue_t  tx;
@@ -109,24 +87,6 @@ typedef struct motor_comm {
     uint8_t  last_feedback_1_type;
     uint8_t  last_feedback_2_type;
 } motor_comm_t;
-
-typedef struct motor_control {
-    motor_loop_mode_t confirmed_mode;
-    motor_loop_mode_t desired_mode;
-    uint32_t          mode_requested_ms;
-    uint32_t          last_mode_command_ms;
-    uint32_t          mode_failed_since_ms;
-    uint8_t           mode_retry_count;
-    bool              mode_failed;
-    uint8_t           mode_switch_phase;
-    uint32_t          mode_switch_started_ms;
-    uint8_t           config_index;
-    uint8_t           config_retry_count;
-    uint32_t          last_config_command_ms;
-    bool              config_command_pending;
-    bool              config_sync_done;
-    bool              config_sync_failed;
-} motor_control_t;
 
 typedef struct motor_tuning {
     uint32_t speed_p[SPEED_PI_SEGMENT_COUNT];
@@ -201,6 +161,7 @@ typedef struct motor_state {
     od2_m0603_config_t        config;
     motor_comm_t              comm;
     motor_control_t           control;
+    motor_config_sync_t       config_sync;
     motor_assist_t            assist;
     motor_tuning_t            tuning;
     motor_motion_t            motion;
@@ -399,270 +360,57 @@ static const char *speed_loop_stop_reason_text(drv_m0603b223_speed_loop_stop_rea
 }
 
 /** @brief 请求目标控制模式；互切时先失能、延时、再使能并确认模式。 */
-static void request_loop_mode(motor_loop_mode_t mode, const char *reason, uint32_t now_ms)
-{
-    /* 失败等待阶段只能失能；限位恢复状态机负责解除该门禁。 */
-    if (motor_.homing.phase == MOTOR_HOMING_FAILED) {
-        APP_LOGW(TAG, "Motor mode request rejected: waiting for GPIO41 reason=%s", reason);
-        return;
-    }
-    if (mode == MOTOR_LOOP_MODE_UNKNOWN) {
-        return;
-    }
-    if (motor_.control.mode_switch_phase == MODE_SWITCH_CONFIRMED && motor_.control.confirmed_mode == mode) {
-        return;
-    }
-    if (motor_.control.desired_mode == mode && (motor_.control.mode_switch_phase == MODE_SWITCH_DISABLING ||
-                                                motor_.control.mode_switch_phase == MODE_SWITCH_DELAY ||
-                                                motor_.control.mode_switch_phase == MODE_SWITCH_ENABLING ||
-                                                motor_.control.mode_switch_phase == MODE_SWITCH_MODE)) {
-        return;
-    }
-    m0603_tx_clear(&motor_.comm.tx);
-    motor_.control.desired_mode           = mode;
-    motor_.control.mode_requested_ms      = now_ms;
-    motor_.control.mode_switch_started_ms = now_ms;
-    motor_.control.last_mode_command_ms   = now_ms - MODE_COMMAND_RETRY_MS;
-    motor_.control.mode_failed_since_ms   = now_ms;
-    motor_.control.mode_retry_count       = 0U;
-    motor_.control.mode_failed            = false;
-    motor_.control.mode_switch_phase      = MODE_SWITCH_DISABLING;
-    motor_.telemetry.mode_ready           = false;
-    if (!enqueue_motor_action(M0603B223_PROTO_MOTOR_DISABLE)) {
-        motor_.control.mode_switch_phase    = MODE_SWITCH_FAILED;
-        motor_.control.mode_failed          = true;
-        motor_.control.mode_failed_since_ms = now_ms;
-        return;
-    }
-    APP_LOGI(
-        TAG, "Motor mode switch start: from=%u to=%u reason=%s", (unsigned int)motor_.control.confirmed_mode,
-        (unsigned int)mode, reason);
-}
-
-/** @brief 获取上电参数同步中的目标速度段和 P/I 类型。 */
-static void get_config_selector(uint8_t index, uint8_t *segment, bool *integral)
-{
-    if (segment != NULL) {
-        *segment = (uint8_t)(index / 2U);
-    }
-    if (integral != NULL) {
-        *integral = (index & 0x01U) != 0U;
-    }
-}
-
-/** @brief 重新开始参数表下发握手。 */
 static void reset_config_sync_state(void)
 {
-    motor_.control.config_index           = 0U;
-    motor_.control.config_retry_count     = 0U;
-    motor_.control.config_command_pending = false;
-    motor_.control.config_sync_done       = false;
-    motor_.control.config_sync_failed     = false;
+    m0603_config_sync_reset(&motor_.config_sync);
 }
 
-/** @brief 逐项发送 ESP32 参数表中的速度环 PI，并等待电机确认。 */
 static void process_config_sync(uint32_t now_ms)
 {
-    if (motor_.control.config_sync_done || motor_.control.config_sync_failed) {
-        return;
-    }
-    if (motor_.control.config_index >= SPEED_PI_SEGMENT_COUNT * 2U) {
-        motor_.control.config_sync_done = true;
-        APP_LOGI(TAG, "Motor parameter table applied");
-        return;
-    }
-    if (motor_.control.config_command_pending &&
-        !elapsed(now_ms, motor_.control.last_config_command_ms + SPEED_PI_CONFIG_RETRY_MS)) {
-        return;
-    }
-    if (motor_.control.config_retry_count >= SPEED_PI_CONFIG_RETRY_MAX) {
-        motor_.control.config_sync_failed = true;
-        (void)stop_motion_safely();
-        APP_LOGE(TAG, "Motor parameter sync failed: index=%u", (unsigned int)motor_.control.config_index);
-        return;
-    }
-    uint8_t segment  = 0U;
-    bool    integral = false;
-    get_config_selector(motor_.control.config_index, &segment, &integral);
-    const m0603b223_speed_pi_config_t request = {
-        .motor_id = MOTOR_ID,
-        .segment  = segment,
-        .integral = integral,
-        .value    = integral ? motor_.config.speed_i_num[segment] : motor_.config.speed_p_num[segment],
-        .action   = M0603B223_SPEED_PI_WRITE,
-    };
-    if (!enqueue_speed_pi_config(&request)) {
-        return;
-    }
-    motor_.control.config_command_pending = true;
-    motor_.control.last_config_command_ms = now_ms;
-    ++motor_.control.config_retry_count;
-    if (uart_log_enabled()) {
-        APP_LOGI(
-            TAG, "Motor parameter send: index=%u segment=%u type=%c retry=%u",
-            (unsigned int)motor_.control.config_index, (unsigned int)segment, integral ? 'I' : 'P',
-            (unsigned int)motor_.control.config_retry_count);
-    }
+    const m0603_config_sync_context_t context = { .state            = &motor_.config_sync,
+                                                  .config           = &motor_.config,
+                                                  .motor_id         = MOTOR_ID,
+                                                  .send             = enqueue_speed_pi_config,
+                                                  .stop             = stop_motion_safely,
+                                                  .uart_log_enabled = uart_log_enabled() };
+    m0603_config_sync_step(&context, now_ms);
 }
 
-/** @brief 记录电流环从请求到确认的实际耗时。 */
-static void log_current_loop_restored(uint32_t now_ms)
+static void clear_mode_tx(void)
 {
-    APP_LOGI(TAG, "Current loop restored: elapsed_ms=%lu", (unsigned long)(now_ms - motor_.control.mode_requested_ms));
+    m0603_tx_clear(&motor_.comm.tx);
 }
-
-/** @brief 推进失能、使能与目标模式握手。 */
+static bool disable_frame_pending(void)
+{
+    return m0603_tx_contains_action(
+        &motor_.comm.tx, MOTOR_ID, (uint8_t)M0603B223_PROTO_CMD_SET_MODE, (uint8_t)M0603B223_PROTO_MOTOR_DISABLE);
+}
+static m0603_mode_context_t mode_context(void)
+{
+    static const m0603_mode_ops_t ops = { .clear_tx       = clear_mode_tx,
+                                          .disable_queued = disable_frame_pending,
+                                          .action         = enqueue_motor_action,
+                                          .mode           = enqueue_mode,
+                                          .stop           = stop_motion_safely,
+                                          .sync_config    = process_config_sync };
+    return (m0603_mode_context_t){ .state         = &motor_.control,
+                                   .telemetry     = &motor_.telemetry,
+                                   .ops           = &ops,
+                                   .homing_failed = motor_.homing.phase == MOTOR_HOMING_FAILED,
+                                   .id_busy       = motor_.comm.id_frames_pending != 0U || motor_.comm.id_write_failed,
+                                   .fault_latched = motor_.motion.fault_latched,
+                                   .config_sync_done = motor_.config_sync.config_sync_done,
+                                   .id_done_ms       = motor_.comm.id_done_ms };
+}
+static void request_loop_mode(motor_loop_mode_t mode, const char *reason, uint32_t now_ms)
+{
+    const m0603_mode_context_t context = mode_context();
+    m0603_mode_request(&context, &(m0603_mode_request_t){ .mode = mode, .reason = reason, .now_ms = now_ms });
+}
 static void process_mode_control(uint32_t now_ms)
 {
-    /* 已失能的回零失败状态禁止自动模式重试重新使能电机。 */
-    if (motor_.homing.phase == MOTOR_HOMING_FAILED) {
-        return;
-    }
-    if (motor_.comm.id_frames_pending != 0U || motor_.comm.id_write_failed ||
-        now_ms - motor_.comm.id_done_ms < ID_SETTLE_MS ||
-        (motor_.motion.fault_latched && motor_.control.desired_mode != MOTOR_LOOP_MODE_CURRENT)) {
-        return;
-    }
-    const uint8_t desired_mode   = (uint8_t)motor_.control.desired_mode;
-    const bool    mode_confirmed = motor_.telemetry.motor_enabled && motor_.telemetry.mode == desired_mode;
-    if (motor_.control.mode_failed) {
-        if (mode_confirmed) {
-            motor_.control.mode_failed       = false;
-            motor_.control.mode_retry_count  = 0U;
-            motor_.control.confirmed_mode    = motor_.control.desired_mode;
-            motor_.control.mode_switch_phase = MODE_SWITCH_CONFIRMED;
-            motor_.telemetry.mode_ready      = true;
-            return;
-        }
-        if (!elapsed(now_ms, motor_.control.mode_failed_since_ms + MODE_FAILED_RETRY_MS)) {
-            return;
-        }
-        motor_.control.mode_failed            = false;
-        motor_.control.mode_retry_count       = 0U;
-        motor_.control.mode_requested_ms      = now_ms;
-        motor_.control.mode_switch_started_ms = now_ms;
-        motor_.control.last_mode_command_ms   = now_ms - MODE_COMMAND_RETRY_MS;
-        motor_.control.mode_switch_phase      = MODE_SWITCH_DISABLING;
-        (void)enqueue_motor_action(M0603B223_PROTO_MOTOR_DISABLE);
-        return;
-    }
-    if (!motor_.telemetry.motor_enabled && motor_.control.mode_switch_phase != MODE_SWITCH_DISABLING &&
-        motor_.control.mode_switch_phase != MODE_SWITCH_DELAY) {
-        motor_.telemetry.mode_ready = false;
-    }
-    if (!motor_.control.config_sync_done && motor_.control.mode_switch_phase == MODE_SWITCH_CONFIRMED) {
-        motor_.telemetry.mode_ready = false;
-        process_config_sync(now_ms);
-        return;
-    }
-    switch ((motor_mode_switch_phase_t)motor_.control.mode_switch_phase) {
-    case MODE_SWITCH_DISABLING: {
-        /* 失能帧可能被清队列操作移除：超时未发出时补发，重试耗尽后按切换失败处理。 */
-        if (!elapsed(now_ms, motor_.control.last_mode_command_ms + MODE_COMMAND_RETRY_MS)) {
-            return;
-        }
-        if (m0603_tx_contains_action(
-                &motor_.comm.tx, MOTOR_ID, (uint8_t)M0603B223_PROTO_CMD_SET_MODE,
-                (uint8_t)M0603B223_PROTO_MOTOR_DISABLE)) {
-            /* 失能帧仍在队列中，说明发送节拍尚未到达，顺延重试计时即可。 */
-            motor_.control.last_mode_command_ms = now_ms;
-            return;
-        }
-        if (motor_.control.mode_retry_count >= MODE_COMMAND_RETRY_MAX) {
-            motor_.control.mode_switch_phase    = MODE_SWITCH_FAILED;
-            motor_.control.mode_failed          = true;
-            motor_.control.mode_failed_since_ms = now_ms;
-            (void)stop_motion_safely();
-            APP_LOGE(TAG, "Motor mode switch failed: disable frame retry exhausted");
-            return;
-        }
-        ++motor_.control.mode_retry_count;
-        motor_.control.last_mode_command_ms = now_ms;
-        const bool queued                   = enqueue_motor_action(M0603B223_PROTO_MOTOR_DISABLE);
-        APP_LOGW(
-            TAG, "Motor disable frame resent: retry=%u queued=%u", (unsigned int)motor_.control.mode_retry_count,
-            (unsigned int)queued);
-        break;
-    }
-    case MODE_SWITCH_DELAY:
-        if (!elapsed(now_ms, motor_.control.mode_switch_started_ms + MODE_SWITCH_POWER_OFF_DELAY_MS)) {
-            return;
-        }
-        motor_.control.mode_switch_phase    = MODE_SWITCH_ENABLING;
-        motor_.control.last_mode_command_ms = now_ms;
-        motor_.control.mode_retry_count     = 0U;
-        if (!enqueue_motor_action(M0603B223_PROTO_MOTOR_ENABLE)) {
-            motor_.control.mode_switch_phase    = MODE_SWITCH_FAILED;
-            motor_.control.mode_failed          = true;
-            motor_.control.mode_failed_since_ms = now_ms;
-        }
-        break;
-    case MODE_SWITCH_ENABLING:
-        if (!motor_.telemetry.motor_enabled) {
-            if (elapsed(now_ms, motor_.control.last_mode_command_ms + MODE_COMMAND_RETRY_MS)) {
-                if (motor_.control.mode_retry_count >= MODE_COMMAND_RETRY_MAX) {
-                    motor_.control.mode_switch_phase    = MODE_SWITCH_FAILED;
-                    motor_.control.mode_failed          = true;
-                    motor_.control.mode_failed_since_ms = now_ms;
-                } else {
-                    ++motor_.control.mode_retry_count;
-                    motor_.control.last_mode_command_ms = now_ms;
-                    (void)enqueue_motor_action(M0603B223_PROTO_MOTOR_ENABLE);
-                }
-            }
-            return;
-        }
-        motor_.control.mode_switch_phase    = MODE_SWITCH_MODE;
-        motor_.control.last_mode_command_ms = now_ms;
-        if (!enqueue_mode((m0603b223_proto_mode_t)desired_mode)) {
-            motor_.control.mode_switch_phase    = MODE_SWITCH_FAILED;
-            motor_.control.mode_failed          = true;
-            motor_.control.mode_failed_since_ms = now_ms;
-        }
-        break;
-    case MODE_SWITCH_MODE:
-        if (mode_confirmed) {
-            motor_.control.confirmed_mode    = motor_.control.desired_mode;
-            motor_.control.mode_switch_phase = MODE_SWITCH_CONFIRMED;
-            motor_.control.mode_retry_count  = 0U;
-            motor_.control.mode_failed       = false;
-            motor_.telemetry.mode_ready      = true;
-            APP_LOGI(
-                TAG, "Motor mode switch confirmed: mode=%u elapsed_ms=%lu", (unsigned int)desired_mode,
-                (unsigned long)(now_ms - motor_.control.mode_requested_ms));
-            if (desired_mode == (uint8_t)MOTOR_LOOP_MODE_CURRENT) {
-                log_current_loop_restored(now_ms);
-            }
-            return;
-        }
-        if (!elapsed(now_ms, motor_.control.last_mode_command_ms + MODE_COMMAND_RETRY_MS)) {
-            return;
-        }
-        const bool timeout = desired_mode == (uint8_t)MOTOR_LOOP_MODE_CURRENT
-                                 ? elapsed(now_ms, motor_.control.mode_requested_ms + CURRENT_MODE_CONFIRM_TIMEOUT_MS)
-                                 : motor_.control.mode_retry_count >= MODE_COMMAND_RETRY_MAX;
-        if (timeout) {
-            motor_.control.mode_switch_phase    = MODE_SWITCH_FAILED;
-            motor_.control.mode_failed          = true;
-            motor_.control.mode_failed_since_ms = now_ms;
-            (void)stop_motion_safely();
-            APP_LOGE(
-                TAG, "Motor mode switch failed: desired_mode=%u enabled=%u mode=%u", (unsigned int)desired_mode,
-                (unsigned int)motor_.telemetry.motor_enabled, (unsigned int)motor_.telemetry.mode);
-            return;
-        }
-        ++motor_.control.mode_retry_count;
-        motor_.control.last_mode_command_ms = now_ms;
-        (void)enqueue_mode((m0603b223_proto_mode_t)desired_mode);
-        break;
-    case MODE_SWITCH_FAILED:
-        motor_.telemetry.mode_ready = false;
-        break;
-    case MODE_SWITCH_IDLE:
-    case MODE_SWITCH_CONFIRMED:
-    default:
-        break;
-    }
+    const m0603_mode_context_t context = mode_context();
+    m0603_mode_step(&context, now_ms);
 }
 
 /** @brief 判断故障码是否仅包含堵转故障位。 */
@@ -750,7 +498,7 @@ static bool homing_feedback_ready(uint32_t now_ms)
     const bool raw_valid    = motor_.position.raw_valid;
     const bool id_done      = motor_.comm.id_frames_pending == 0U && !motor_.comm.id_write_failed;
     const bool feedback_new = now_ms - motor_.comm.last_position_ms < POSITION_TIMEOUT_MS;
-    return online && mode_ready && motor_.control.config_sync_done && raw_valid && id_done && feedback_new;
+    return online && mode_ready && motor_.config_sync.config_sync_done && raw_valid && id_done && feedback_new;
 }
 
 /* 仅认可真实读取成功、完成去抖且仍保持触发的机械限位。 */
@@ -901,11 +649,11 @@ static void prv_process_homing_recovery(uint32_t now_ms)
 {
     if (motor_.homing.limit_read_failed || !motor_.homing.limit_candidate_active ||
         !motor_.homing.limit_stable_active || motor_.motion.fault_latched || motor_.control.mode_failed ||
-        motor_.control.config_sync_failed || elapsed(now_ms, motor_.homing.deadline_ms)) {
+        motor_.config_sync.config_sync_failed || elapsed(now_ms, motor_.homing.deadline_ms)) {
         fail_homing("GPIO41 recovery handshake failed or limit released");
         return;
     }
-    if (!current_mode_ready() || !motor_.control.config_sync_done || !motor_.position.raw_valid ||
+    if (!current_mode_ready() || !motor_.config_sync.config_sync_done || !motor_.position.raw_valid ||
         now_ms - motor_.comm.last_position_ms >= POSITION_TIMEOUT_MS) {
         return;
     }
@@ -1055,7 +803,7 @@ static void process_homing(uint32_t now_ms)
         fail_homing("mode switch failed");
         return;
     }
-    if (motor_.control.config_sync_failed) {
+    if (motor_.config_sync.config_sync_failed) {
         fail_homing("parameter sync failed");
         return;
     }
@@ -1530,14 +1278,7 @@ static void accept_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t n
         const uint8_t selector = feedback->speed_pi_selector;
         const bool    integral = (selector & 0x01U) != 0U;
         const uint8_t segment  = (uint8_t)((selector - SPEED_PI_SELECTOR_BASE) / 2U);
-        if (!motor_.control.config_sync_done && motor_.control.config_command_pending) {
-            const uint8_t expected_selector = (uint8_t)(SPEED_PI_SELECTOR_BASE + motor_.control.config_index);
-            if (selector == expected_selector) {
-                ++motor_.control.config_index;
-                motor_.control.config_retry_count     = 0U;
-                motor_.control.config_command_pending = false;
-            }
-        }
+        m0603_config_sync_accept(&motor_.config_sync, selector);
         if (integral) {
             motor_.tuning.speed_i[segment] = feedback->speed_pi_value;
         } else {
@@ -1928,7 +1669,7 @@ bool drv_m0603b223_motor_start_homing(void)
 {
     const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
     if (!motor_.initialized || motor_.motion.fault_latched || motor_.comm.id_write_failed ||
-        motor_.control.config_sync_failed) {
+        motor_.config_sync.config_sync_failed) {
         return false;
     }
     if (motor_.homing.phase == MOTOR_HOMING_FAILED) {
@@ -2000,8 +1741,8 @@ bool drv_m0603b223_motor_set_motion(const drv_m0603b223_motion_request_t *reques
                                 (motor_.telemetry.motor_enabled || switching_mode) && motor_.position.origin_valid &&
                                 (motor_.homing.phase == MOTOR_HOMING_DONE || ordinary_retract);
     const bool setup_ready = !motor_.motion.fault_latched && motor_.comm.id_frames_pending == 0U &&
-                             !motor_.comm.id_write_failed && motor_.control.config_sync_done &&
-                             !motor_.control.config_sync_failed;
+                             !motor_.comm.id_write_failed && motor_.config_sync.config_sync_done &&
+                             !motor_.config_sync.config_sync_failed;
     const bool target_in_range = target_um >= 0 && target_um <= TRAVEL_UM;
     const bool feedback_fresh  = now_ms - motor_.comm.last_position_ms < POSITION_TIMEOUT_MS;
     if (!feedback_ready || !setup_ready || !target_in_range || !feedback_fresh) {
@@ -2012,7 +1753,7 @@ bool drv_m0603b223_motor_set_motion(const drv_m0603b223_motion_request_t *reques
             (unsigned int)motor_.telemetry.online, (unsigned int)motor_.telemetry.motor_enabled,
             (unsigned int)motor_.position.origin_valid, (unsigned int)(motor_.homing.phase == MOTOR_HOMING_DONE),
             (unsigned int)motor_.motion.fault_latched, (unsigned int)motor_.control.mode_failed,
-            (unsigned int)motor_.control.config_sync_done);
+            (unsigned int)motor_.config_sync.config_sync_done);
         return false;
     }
     /* 普通零目标确认可被新位置接管，保留已有原点。 */
@@ -2279,7 +2020,7 @@ bool drv_m0603b223_motor_set_speed_pi(uint8_t segment, bool integral, uint32_t v
         .value    = value,
         .action   = M0603B223_SPEED_PI_WRITE,
     };
-    if (!motor_.initialized || !motor_.control.config_sync_done || motor_.control.config_sync_failed ||
+    if (!motor_.initialized || !motor_.config_sync.config_sync_done || motor_.config_sync.config_sync_failed ||
         segment >= OD2_M0603_SPEED_PI_SEGMENTS || (integral && value > UINT16_MAX)) {
         return false;
     }
@@ -2366,7 +2107,7 @@ bool drv_m0603b223_motor_reset_config(void)
 bool drv_m0603b223_motor_save_snapshot(od2_m0603_config_t *snapshot)
 {
     const bool safe_to_save = snapshot && motor_.initialized && motor_.homing.phase == MOTOR_HOMING_DONE &&
-                              motor_.control.config_sync_done && !motor_.control.config_sync_failed &&
+                              motor_.config_sync.config_sync_done && !motor_.config_sync.config_sync_failed &&
                               !motor_.motion.moving && !motor_.motion.settling && !motor_.telemetry.assist_active;
     if (!safe_to_save)
         return false;
