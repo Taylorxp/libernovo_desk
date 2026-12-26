@@ -107,6 +107,7 @@ void od2_exchange_open(od2_endpoint_t id,bool state){assert(id==OD2_ENDPOINT_MES
 bool od2_exchange_take_gear(od2_mesh_gear_event_t *out){if(!gear)return false;gear=false;out->gear=2;return true;}
 bool od2_exchange_command(const od2_command_t *c){
     assert(!depth && c->type==OD2_CMD_DESK_GEAR_RUN && c->source==OD2_SOURCE_BLE_MESH && c->int_value==2);
+    assert(c->intent_flags==OD2_INTENT_SUPPRESS_REBROADCAST);
     assert(c->request_id==37 || c->request_id==38);++cmd;return admit;
 }
 void od2_supervisor_record(od2_component_t c,od2_status_t e){assert(c==OD2_COMPONENT_MESH && e==OD2_OK);}

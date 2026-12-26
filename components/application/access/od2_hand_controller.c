@@ -94,10 +94,11 @@ static void publish_command(const od2_command_t *source_command)
 static void publish_simple_command(od2_command_type_t type, int32_t int_value, bool bool_value)
 {
     const od2_command_t command = {
-        .type       = type,
-        .source     = OD2_SOURCE_HAND_CONTROLLER,
-        .int_value  = int_value,
-        .bool_value = bool_value,
+        .type         = type,
+        .source       = OD2_SOURCE_HAND_CONTROLLER,
+        .int_value    = int_value,
+        .bool_value   = bool_value,
+        .intent_flags = type == OD2_CMD_DESK_GEAR_SAVE ? OD2_INTENT_LOCAL_SAVE_INDICATION : 0U,
     };
     publish_command(&command);
 }

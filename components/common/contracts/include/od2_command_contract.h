@@ -54,13 +54,20 @@ typedef enum od2_command_type {
     OD2_CMD_PRESSURE_CALIBRATE_B, /**< 重新采集压力膜 B 路空载基准（无参数）；追加在末尾以免位移既有数值。 */
 } od2_command_type_t;
 
+/** @brief 产品意图附属策略，接入层显式赋值，Control 不根据来源推导业务行为。 */
+enum {
+    OD2_INTENT_SUPPRESS_REBROADCAST  = 1U << 0, /**< 已由外部联动传播的档位运行，不再广播。 */
+    OD2_INTENT_LOCAL_SAVE_INDICATION = 1U << 1, /**< 档位持久化成功后需要本地保存提示。 */
+};
+
 /** 统一命令对象，尺寸固定以便跨队列和系统通知传递。 */
 typedef struct od2_command {
     od2_command_type_t   type;
     od2_command_source_t source;
     int32_t              int_value;
     float                float_value;
-    bool                 bool_value; /**< 设备命令布尔参数；位置目标不再用它切换物理回零。 */
+    bool                 bool_value;   /**< 设备命令布尔参数；位置目标不再用它切换物理回零。 */
+    uint8_t              intent_flags; /**< 仅本机产品策略，不属于线协议；零保留默认行为。 */
     uint32_t             request_id;
     char                 request_text[OD2_REQUEST_ID_BYTES];
     uint32_t             trace_id; /**< Exchange 本次提交编号；仅本机诊断，不属于线协议。 */

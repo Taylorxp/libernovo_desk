@@ -18,6 +18,7 @@ def locate(filename):
 control = locate("od2_control.c").read_text(encoding="utf-8")
 task = locate("od2_control_task.c").read_text(encoding="utf-8")
 gear = locate("od2_gear.c").read_text(encoding="utf-8")
+hand = locate("od2_hand_controller.c").read_text(encoding="utf-8")
 functions = ["prv_command_fingerprint", "prv_find_command_history", "prv_record_command_history",
              "desk_motion_ready","is_reserved_gear_command","publish_result_value","publish_result","publish_result_only",
              "replay_command_result","publish_operation_outcome","finish_operation","begin_operation",
@@ -29,6 +30,8 @@ for name in functions:
     if not found:
         raise RuntimeError(f"Cannot locate real production function {name}")
     parts.append(found.group())
+for name in ("publish_command", "publish_simple_command"):
+    parts.append(re.search(r"^static void "+name+r"\s*\([^;{}]*\)\s*\{.*?^}",hand,re.M|re.S).group())
 types = []
 for tag in ("control_step",):
     types.append(re.search(r"^typedef struct " + tag + r"\s*\{.*?^}\s*" + tag + r"_t;",control,re.M|re.S).group())
@@ -123,6 +126,51 @@ static void complete(int result){assert(queued);done=true;store_result=result;se
 static od2_command_t make(od2_command_type_t t,unsigned id,int v){
     od2_command_t c={.type=t,.source=OD2_SOURCE_HAND_CONTROLLER,.int_value=v,.request_id=id};
     snprintf(c.request_text,sizeof(c.request_text),"s%u",id);return c;
+}
+static void test_ingress_policy(void){
+    /* Actual Hand construction through the real fixed route; no product policy inferred from source. */
+    od2_delivery_t delivery;
+    publish_simple_command(OD2_CMD_DESK_GEAR_SAVE,2,true);
+    assert(od2_exchange_take_command(&delivery,0)&&delivery.command.source==OD2_SOURCE_HAND_CONTROLLER&&
+           delivery.command.intent_flags==OD2_INTENT_LOCAL_SAVE_INDICATION);
+    od2_command_t local_save=delivery.command;
+    publish_simple_command(OD2_CMD_DESK_GEAR_RUN,2,true);
+    assert(od2_exchange_take_command(&delivery,0)&&delivery.command.intent_flags==0);
+    publish_simple_command(OD2_CMD_DESK_UP,0,true);
+    assert(od2_exchange_take_command(&delivery,0)&&delivery.command.intent_flags==0);
+
+    od2_exchange_open(OD2_ENDPOINT_MESH,true);
+    od2_mesh_gear_event_t gear_event;
+    const od2_command_source_t sources[]={OD2_SOURCE_BLE_MESH,OD2_SOURCE_BLE_MESH,
+                                         (od2_command_source_t)77,(od2_command_source_t)77};
+    for(unsigned i=0;i<4;i++){
+        od2_command_t run=make(OD2_CMD_DESK_GEAR_RUN,230+i,2);
+        run.source=sources[i];run.intent_flags=(i&1)?0:OD2_INTENT_SUPPRESS_REBROADCAST;
+        unsigned before=dc;
+        assert(execute_command(&run,true)&&dc==before+1&&ackerr==OD2_OK);
+        assert(od2_exchange_take_gear(&gear_event)==((i&1)!=0));
+        if(i&1)assert(gear_event.gear==2);
+        finish_operation(&gear_operation_,OD2_OK,OD2_ERROR_NONE);
+        /* Transport retry with irrelevant save flag replays, while a changed relevant intent conflicts. */
+        od2_command_t same=run;same.request_id=240+i;same.intent_flags|=OD2_INTENT_LOCAL_SAVE_INDICATION;
+        assert(!execute_command(&same,true)&&ackerr==OD2_OK&&dc==before+1&&!od2_exchange_take_gear(&gear_event));
+        same.request_id=250+i;same.intent_flags^=OD2_INTENT_SUPPRESS_REBROADCAST;
+        assert(!execute_command(&same,true)&&last_os==OD2_ERROR_COMMAND_ID_CONFLICT&&dc==before+1&&!od2_exchange_take_gear(&gear_event));
+    }
+
+    unsigned n=notes;
+    /* Actual Hand-produced command requests a local indication only after durable success. */
+    assert(!execute_command(&local_save,true)&&queued&&notes==n);complete(OD2_OK);assert(notes==++n);
+    od2_command_t arbitrary=make(OD2_CMD_DESK_GEAR_SAVE,260,2);
+    arbitrary.source=(od2_command_source_t)77;arbitrary.intent_flags=OD2_INTENT_LOCAL_SAVE_INDICATION;
+    assert(!execute_command(&arbitrary,true)&&queued&&notes==n);complete(OD2_OK);assert(notes==++n);
+    od2_command_t same=arbitrary;same.request_id=261;same.intent_flags=0;
+    assert(!execute_command(&same,true)&&last_os==OD2_ERROR_COMMAND_ID_CONFLICT&&!queued&&notes==n);
+    /* HAND source without the explicit intent does not implicitly flash a local display. */
+    od2_command_t no_hint=make(OD2_CMD_DESK_GEAR_SAVE,262,2);
+    assert(no_hint.source==OD2_SOURCE_HAND_CONTROLLER);
+    assert(!execute_command(&no_hint,true)&&queued&&notes==n);complete(OD2_OK);assert(notes==n);
+    od2_exchange_open(OD2_ENDPOINT_MESH,false);
 }
 static void test_history(void){
     od2_command_history_t h={0};
@@ -280,6 +328,7 @@ int main(void){
     assert(execute_command(&again,true)&&queued);complete(OD2_OK);
     for(unsigned i=0;i<2;i++){
         od2_command_t gear=make(OD2_CMD_DESK_GEAR_SAVE,40+i,2);
+        gear.intent_flags=OD2_INTENT_LOCAL_SAVE_INDICATION;
         unsigned a=ac,n=notes,f=fc;const uint16_t h=gear_height_mm_[1];float pos=gear_keyboard_mm_[1];
         (void)execute_command(&gear,true);assert(queued && job.heights[1]==799 && job.positions[1]==82.5f);
         service_persistence();assert(gear_height_mm_[1]==h && gear_keyboard_mm_[1]==pos && ac==a && notes==n);
@@ -298,6 +347,8 @@ int main(void){
         assert(fc==f+i && terminal_expected==(i!=0U));od2_command_t same=pressure;same.request_id=220+i;
         assert(!execute_command(&same,true)&&!queued&&ackerr==result&&terminal_expected==(i!=0U)&&fc==f+2*i);
     }
+    assert(sizeof(od2_command_t)==96U); /* policy fits the existing padding, no queue growth */
+    test_ingress_policy();
     /* Physical I/O mocked: prove stop can overtake old queued motion while flash is outstanding;
        old motion is reported canceled but motion admitted later is not suppressed/replayed. */
     od2_command_t saved=make(OD2_CMD_KEYBOARD_SPEED,60,151),old=make(OD2_CMD_DESK_HEIGHT,61,850),
@@ -330,4 +381,4 @@ enum_text=locate("od2_command_contract.h").read_text(encoding="utf-8").split("ty
 types=set(re.findall(r"^\s*(OD2_CMD_[A-Z0-9_]+)\b", enum_text,re.M))
 mapped=set(re.findall(r"^\s*\[(OD2_CMD_[A-Z0-9_]+)\]\s*=",locate("od2_command_traits.c").read_text(encoding="utf-8"),re.M))
 assert types==mapped,(types-mapped,mapped-types)
-print("PASS: exhaustive explicit Core command ownership; five early ACKs vs durable outcomes; new-ID save retry, actual immutable acceptance + terminal replay, active-duplicate no extra terminal, prewrite rejection, directional release and stop/old/new motion order.")
+print("PASS: exhaustive explicit Core command ownership; five early ACKs vs durable outcomes; new-ID save retry, actual immutable acceptance + terminal replay, active-duplicate no extra terminal, prewrite rejection, directional release, transport-independent gear policy, policy fingerprint conflict and stop/old/new motion order.")

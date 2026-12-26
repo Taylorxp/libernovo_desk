@@ -6,12 +6,18 @@
 
 uint32_t od2_command_history_fingerprint(const od2_command_t *command)
 {
-    uint32_t       hash = 2166136261U;
-    uint32_t       bits;
+    uint32_t hash = 2166136261U;
+    uint32_t bits;
+    /* 只关联对当前命令有业务影响的策略，诊断来源和 transport ID 仍不进入指纹。 */
+    const uint8_t policy =
+        command->type == OD2_CMD_DESK_GEAR_RUN    ? command->intent_flags & OD2_INTENT_SUPPRESS_REBROADCAST
+        : command->type == OD2_CMD_DESK_GEAR_SAVE ? command->intent_flags & OD2_INTENT_LOCAL_SAVE_INDICATION
+                                                  : 0U;
     const uint32_t values[] = {
         (uint32_t)command->type,
         (uint32_t)command->int_value,
         (uint32_t)command->bool_value,
+        (uint32_t)policy,
     };
 
     memcpy(&bits, &command->float_value, sizeof(bits));

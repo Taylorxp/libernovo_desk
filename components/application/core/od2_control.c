@@ -720,7 +720,7 @@ static void after_dispatch(control_step_t step, bool publish, od2_status_t error
         APP_LOGI(
             TAG, "Gear run accepted source=%u gear=%u request_id=%lu", (unsigned)command->source,
             (unsigned)command->int_value, (unsigned long)command->request_id);
-        if (command->source != OD2_SOURCE_BLE_MESH) {
+        if (!(command->intent_flags & OD2_INTENT_SUPPRESS_REBROADCAST)) {
             const od2_mesh_gear_event_t gear_event = { .gear = (uint8_t)command->int_value };
             (void)io_->gear(&gear_event);
         }
@@ -755,7 +755,7 @@ static void finish_effects(control_step_t step, od2_status_t error, uint32_t os_
         finish_operation(&failed, error, os_error);
         return;
     }
-    if (command->type == OD2_CMD_DESK_GEAR_SAVE && command->source == OD2_SOURCE_HAND_CONTROLLER) {
+    if (command->type == OD2_CMD_DESK_GEAR_SAVE && (command->intent_flags & OD2_INTENT_LOCAL_SAVE_INDICATION)) {
         note_hand_gear_save((uint8_t)command->int_value);
     }
     od2_desk_snapshot_t pressure_desk = { 0 };

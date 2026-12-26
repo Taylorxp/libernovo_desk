@@ -277,10 +277,11 @@ static void model_callback(const mesh_port_packet_t *packet_view)
         TAG, "Mesh gear RX source=0x%04x tid=%lu gear=%u", (unsigned)packet_view->source, (unsigned long)packet.tid,
         (unsigned)packet.gear);
     od2_command_t command = {
-        .type       = OD2_CMD_DESK_GEAR_RUN,
-        .source     = OD2_SOURCE_BLE_MESH,
-        .int_value  = packet.gear,
-        .request_id = packet.tid,
+        .type         = OD2_CMD_DESK_GEAR_RUN,
+        .source       = OD2_SOURCE_BLE_MESH,
+        .intent_flags = OD2_INTENT_SUPPRESS_REBROADCAST,
+        .int_value    = packet.gear,
+        .request_id   = packet.tid,
     };
     const bool routed = od2_exchange_command(&command);
     if (!routed) {
