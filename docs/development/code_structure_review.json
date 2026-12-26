@@ -187,11 +187,11 @@
       }
     },
     "components/application/core/od2_gear.c": {
-      "sha256": "1797906b497321b55d6cdf1dff64376e806f6f5d9183abc68d6a71b3278d9b08",
+      "sha256": "e060d17fdc08510cb7f1e83f468e32fbd23df927416608664cb657ab95e1c4c0",
       "findings": {
-        "function:od2_gear_start": "只围绕一次双轴档位受理，保留 A 的跟随所有权、先收回还是直接移动、原替换和失败次序。",
-        "function:od2_gear_tick": "完整档位状态机的一拍，包含实时反馈、剩余时间估计、阶段转换与收尾；原始时序与保护不改，主机模拟覆盖三阶段。",
-        "state": "档位八类旧运行与表状态集中在唯一控制拥有者；只读 IO 回调连接统一动作记录，不共享可变状态或新增线程。"
+        "function:od2_gear_start": "只围绕一次双轴档位受理，保留 A 的跟随所有权、先收回还是直接移动、原替换和失败次序。 每轴真实受理之后才允许新鲜有效反馈推进、重叠及终态；保留原 timeout/STOP/fault、重叠阈值及唯一状态 owner。",
+        "function:od2_gear_tick": "完整档位状态机的一拍，包含实时反馈、剩余时间估计、阶段转换与收尾；原始时序与保护不改，主机模拟覆盖三阶段。 每轴真实受理之后才允许新鲜有效反馈推进、重叠及终态；保留原 timeout/STOP/fault、重叠阈值及唯一状态 owner。",
+        "state": "档位八类旧运行与表状态集中在唯一控制拥有者；只读 IO 回调连接统一动作记录，不共享可变状态或新增线程。 每轴真实受理之后才允许新鲜有效反馈推进、重叠及终态；保留原 timeout/STOP/fault、重叠阈值及唯一状态 owner。"
       }
     },
     "components/drivers/m0603/m0603_assist.c": {

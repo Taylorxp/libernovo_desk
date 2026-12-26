@@ -10,16 +10,18 @@ H=r"""
 #include "od2_follow_service.h"
 #include "od2_motion_rules.h"
 static od2_desk_snapshot_t desk={.online=true,.height_valid=true,.height_mm=650,.sampled_ms=1};
-static od2_keyboard_snapshot_t keyboard={.online=true,.origin_valid=true,.current_loop_active=false,.idle_mode_verified=true,.position_mm=50,.position_sampled_ms=1};
+static od2_keyboard_snapshot_t keyboard={.online=true,.origin_valid=true,.position_valid=true,.current_loop_active=false,.idle_mode_verified=true,.position_mm=50,.position_sampled_ms=1};
 static od2_follow_status_t follow={.follow_height_delta_mm=20};
-static unsigned now=1,desk_outputs,key_outputs,terminal,changed;static bool active;
+static uint32_t now=1, started_ms=1;
+static unsigned desk_outputs,key_outputs,terminal,changed;
+static bool active,desk_read=true,key_read=true;
 static od2_status_t result;static uint32_t reason;static float last_target;
 static uint32_t stamp(void){return now;}
-static bool action(uint32_t *started){if(started)*started=1;return active;}
+static bool action(uint32_t *started){if(started)*started=started_ms;return active;}
 static void finish(od2_status_t e,uint32_t r){if(active){++terminal;result=e;reason=r;active=false;}}
 static void change(void){++changed;}
-bool od2_desk_service_snapshot(od2_desk_snapshot_t *out){*out=desk;return true;}
-bool od2_keyboard_snapshot(od2_keyboard_snapshot_t *out){*out=keyboard;return true;}
+bool od2_desk_service_snapshot(od2_desk_snapshot_t *out){*out=desk;return desk_read;}
+bool od2_keyboard_snapshot(od2_keyboard_snapshot_t *out){*out=keyboard;return key_read;}
 bool od2_follow_service_get_status(od2_follow_status_t *out){*out=follow;return true;}
 bool od2_keyboard_is_ready(void){return keyboard.origin_valid;}
 float od2_keyboard_command_max_mm(void){return 225;}
@@ -27,6 +29,108 @@ od2_status_t od2_desk_service_handle(const od2_command_t *c){++desk_outputs;if(c
 od2_status_t od2_keyboard_handle(const od2_command_t *c){++key_outputs;if(c->type==OD2_CMD_KEYBOARD_POSITION){last_target=c->float_value;keyboard.moving=true;}return OD2_OK;}
 od2_status_t od2_keyboard_stop_motion(void){++key_outputs;keyboard.moving=false;return OD2_OK;}
 static od2_control_snapshot_t state(void){od2_control_snapshot_t s={0};od2_gear_fill(&s);return s;}
+static void prepare(uint32_t stamp, int32_t height, float position, bool follow_enabled){
+    assert(!od2_gear_active());
+    now=started_ms=stamp;active=false;desk_read=key_read=true;
+    desk_outputs=key_outputs=terminal=0;result=OD2_OK;reason=0;
+    desk=(od2_desk_snapshot_t){.online=true,.height_valid=true,.height_mm=height,.sampled_ms=now};
+    keyboard=(od2_keyboard_snapshot_t){.online=true,.origin_valid=true,.position_valid=true,.idle_mode_verified=true,
+                                      .position_mm=position,.position_sampled_ms=now};
+    follow=(od2_follow_status_t){.follow_height_delta_mm=20,.follow_enabled=follow_enabled};
+}
+static void expect_hold(unsigned phase,unsigned d,unsigned k){
+    od2_gear_tick();
+    assert(od2_gear_active() && state().gear_phase==phase && desk_outputs==d && key_outputs==k && !terminal);
+}
+static void feedback_guard(void){
+    prepare(1000,650,50,false);
+    /* The first commanded axis also needs a real current position from both required devices. */
+    desk_read=false;assert(od2_gear_start(2)==OD2_ERR_INVALID_STATE);desk_read=true;
+    desk.height_valid=false;assert(od2_gear_start(2)==OD2_ERR_INVALID_STATE);desk.height_valid=true;
+    desk.sampled_ms=now-1501U;assert(od2_gear_start(2)==OD2_ERR_INVALID_STATE);desk.sampled_ms=now;
+    key_read=false;assert(od2_gear_start(2)==OD2_ERR_INVALID_STATE);key_read=true;
+    keyboard.online=false;assert(od2_gear_start(2)==OD2_ERR_INVALID_STATE);keyboard.online=true;
+    keyboard.position_valid=false;assert(od2_gear_start(2)==OD2_ERR_INVALID_STATE);keyboard.position_valid=true;
+    keyboard.position_sampled_ms=now-501U;assert(od2_gear_start(2)==OD2_ERR_INVALID_STATE);keyboard.position_sampled_ms=now;
+    assert(!desk_outputs&&!key_outputs);
+    assert(od2_gear_start(2)==OD2_OK);active=true;
+    /* Pre-command and same-timestamp zero positions cannot start desk. */
+    now=1001;keyboard.position_mm=0;keyboard.moving=false;expect_hold(1,0,1);
+    now=1002;keyboard.position_sampled_ms=now;key_read=false;expect_hold(1,0,1);key_read=true;
+    keyboard.online=false;expect_hold(1,0,1);keyboard.online=true;
+    keyboard.position_valid=false;expect_hold(1,0,1);keyboard.position_valid=true;
+    desk_read=false;expect_hold(1,0,1);desk_read=true;
+    now=1503;desk.sampled_ms=now;expect_hold(1,0,1); /* position age 501ms */
+    now=1504;keyboard.position_sampled_ms=now;
+    od2_gear_tick();assert(state().gear_phase==2&&desk_outputs==1&&key_outputs==1);
+
+    /* Desk exact target/near target without a new sample cannot extend. */
+    now=1505;desk.height_mm=1030;desk.moving=false;desk.sampled_ms=1504;
+    expect_hold(2,1,1);
+    desk.sampled_ms=now;desk_read=false;expect_hold(2,1,1);desk_read=true;
+    desk.online=false;expect_hold(2,1,1);desk.online=true;
+    desk.height_valid=false;expect_hold(2,1,1);desk.height_valid=true;
+    now=3006;keyboard.position_sampled_ms=now;expect_hold(2,1,1); /* desk age 1501ms */
+    desk.sampled_ms=now;keyboard.position_mm=5;expect_hold(2,1,1); /* retract no longer confirmed */
+    keyboard.position_mm=0;keyboard.position_sampled_ms=++now;
+    desk.height_mm=1028;desk.moving=true;desk.sampled_ms=now; /* valid old 3mm overlap preserved */
+    od2_gear_tick();assert(state().gear_phase==3&&key_outputs==2&&last_target==80);
+
+    /* Terminal of the new tray axis must have evidence after EXTEND submission. */
+    keyboard.position_mm=80;keyboard.moving=false;
+    desk.height_mm=1030;desk.moving=false;desk.sampled_ms=++now;expect_hold(3,1,2);
+    keyboard.position_sampled_ms=now;key_read=false;expect_hold(3,1,2);key_read=true;
+    keyboard.online=false;expect_hold(3,1,2);keyboard.online=true;
+    keyboard.position_valid=false;expect_hold(3,1,2);keyboard.position_valid=true;
+    now+=501;desk.sampled_ms=now;expect_hold(3,1,2);
+    keyboard.position_sampled_ms=now;desk_read=false;expect_hold(3,1,2);desk_read=true;
+    now+=1501;keyboard.position_sampled_ms=now;expect_hold(3,1,2);
+    desk.sampled_ms=now;od2_gear_tick();assert(!od2_gear_active()&&terminal==1&&result==OD2_OK);
+}
+static void overlap_guard(void){
+    prepare(5000,650,50,false);
+    assert(od2_gear_start(2)==OD2_OK);active=true;
+    now=5100;keyboard.position_mm=20;keyboard.position_sampled_ms=now;keyboard.moving=true;
+    desk.sampled_ms=now;
+    od2_gear_tick();assert(state().gear_phase==1&&desk_outputs==1&&key_outputs==1); /* ETA overlap */
+    now=5120;desk.height_mm=1030;desk.moving=false;desk.sampled_ms=now;
+    keyboard.position_mm=5;keyboard.position_sampled_ms=now;
+    expect_hold(1,1,1);
+    /* Earlier desk arrival is not latched as eternal authority while retracting. */
+    now=6621;keyboard.position_mm=0;keyboard.moving=false;keyboard.position_sampled_ms=now;
+    expect_hold(1,1,1);
+    desk.height_mm=1000;desk.sampled_ms=now;
+    od2_gear_tick();assert(state().gear_phase==2&&desk_outputs==1&&key_outputs==1);
+    desk.height_mm=1030;desk.sampled_ms=++now;keyboard.position_sampled_ms=now;
+    od2_gear_tick();assert(state().gear_phase==3&&key_outputs==2);
+    keyboard.position_mm=80;keyboard.moving=false;keyboard.position_sampled_ms=++now;
+    od2_gear_tick();assert(!od2_gear_active()&&terminal==1&&result==OD2_OK);
+}
+static void deadline_and_follow(void){
+    prepare(8000,650,50,true);
+    /* Follow owns the tray, so missing tray feedback does not veto a desk-only gear. */
+    keyboard.online=false;key_read=false;
+    assert(od2_gear_start(1)==OD2_OK);active=true;
+    now=8001;desk.moving=false;expect_hold(2,1,0); /* pre-command target height */
+    desk.sampled_ms=now;od2_gear_tick();assert(!od2_gear_active()&&terminal==1&&result==OD2_OK);
+
+    prepare(9000,650,50,false);
+    assert(od2_gear_start(2)==OD2_OK);active=true;
+    now=10001;keyboard.moving=false;desk.sampled_ms=now;
+    expect_hold(1,0,1); /* stale snapshot may not trigger the old 1s retract retry */
+    keyboard.position_sampled_ms=now;od2_gear_tick();assert(key_outputs==2&&state().gear_phase==1);
+    now=10002;keyboard.position_mm=0;keyboard.moving=false;expect_hold(1,0,2); /* retry reset evidence boundary */
+    /* Existing total timeout still owns failure and emergency stop actions. */
+    now=started_ms+300000U;keyboard.moving=true;
+    od2_gear_tick();assert(!od2_gear_active()&&terminal==1&&result==OD2_ERR_TIMEOUT&&reason==OD2_ERROR_TIMEOUT);
+    assert(desk_outputs==1&&key_outputs==3);
+
+    /* Low 32-bit wrap is equivalent to any short elapsed interval. */
+    prepare(UINT32_MAX-10U,650,50,false);
+    assert(od2_gear_start(1)==OD2_OK);active=true;
+    now=2;desk.moving=false;desk.sampled_ms=now;keyboard.position_sampled_ms=now;
+    od2_gear_tick();assert(!od2_gear_active()&&terminal==1&&result==OD2_OK);
+}
 int main(void){
     od2_keyboard_snapshot_t zero={.origin_valid=true,.position_mm=0,.current_loop_active=true};
     assert(!keyboard_reached_target(&zero,0));zero.current_loop_active=false;zero.idle_mode_verified=true;assert(keyboard_reached_target(&zero,0));
@@ -52,6 +156,9 @@ int main(void){
     assert(od2_gear_prepare_save(2,&request)==OD2_OK&&request.heights[1]==799&&request.positions[1]==23.5f);
     assert(state().gear_heights_mm[1]==1030);od2_gear_apply_saved(&request);
     assert(state().gear_heights_mm[1]==799&&state().gear_keyboard_mm[1]==23.5f&&changed>0);
+    /* Restore the original target for subsequent tests. */
+    od2_gear_configure(h,v,&io);
+    feedback_guard();overlap_guard();deadline_and_follow();
     return 0;
 }
 """
@@ -62,4 +169,4 @@ with tempfile.TemporaryDirectory(prefix="od2-gear-") as d:
     inc=[t,C/'application/core',*C.rglob('include')]
     subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable',*[f'-I{x}' for x in inc],str(t/'h.c'),str(C/'application/core/od2_gear.c'),'-lm','-o',str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=10)
-print('PASS: production gear sequence owner, retract/desk/extend, follow ownership, cancellation/fault and durable table.')
+print('PASS: production gear owner, retract/desk/extend overlaps, stale/invalid/offline/post-command feedback gates, 1s retry, wrap/timeout, follow ownership, cancellation/fault and durable table.')
