@@ -64,11 +64,28 @@ int main(void) {
     od2_component_fault_event_t fault={.os_error=23};assert(od2_exchange_fault(&fault));
     assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_RESULT&&notice.data.result.error==7);
     assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_OUTCOME&&!strcmp("a/b",notice.data.outcome.action_id));
-    assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_STATE&&notice.data.state.sequence==5);
     assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_FAULT&&notice.data.fault.os_error==23);
+    assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_STATE&&notice.data.state.sequence==5);
     first.source=OD2_SOURCE_HAND_CONTROLLER;assert(od2_exchange_result(&first));assert(!od2_exchange_take_notice(&notice));
-    for(int i=0;i<8;++i)assert(od2_exchange_state(&state));assert(!od2_exchange_state(&state));
+    for(int i=0;i<100;i++){state.sequence=i;state.changed_mask=1U<<(i%4);assert(od2_exchange_state(&state));}
+    first.source=OD2_SOURCE_BLE_DIRECT;
+    for(int i=0;i<8;++i){first.request_id=i+1;assert(od2_exchange_result(&first));}
+    assert(!od2_exchange_fault(&fault));
+    for(int i=0;i<8;++i)assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_RESULT&&notice.data.result.request_id==(unsigned)i+1);
+    assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_STATE&&notice.data.state.sequence==99&&notice.data.state.changed_mask==15U);
+    od2_exchange_statistics(OD2_ENDPOINT_DIRECT,&stats);assert(stats.coalesced==99&&stats.peak==9);
     od2_exchange_open(OD2_ENDPOINT_DIRECT,false); assert(!od2_exchange_fault(&fault));
+    /* A normal control iteration selects urgent atomically, and only cancels affected older motion after actual dispatch. */
+    x.type=OD2_CMD_DESK_HEIGHT;assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_KEYBOARD_POSITION;assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_DESK_GEAR_RUN;x.int_value=2;assert(od2_exchange_command(&x));
+    x.type=OD2_CMD_DESK_EMERGENCY_STOP;assert(od2_exchange_command(&x));
+    bool urgent=false;od2_delivery_t urgent_delivery;
+    assert(od2_exchange_take_priority(&urgent_delivery,0,&urgent)&&urgent&&urgent_delivery.command.type==OD2_CMD_DESK_EMERGENCY_STOP);
+    od2_exchange_finish_stop(true);
+    assert(od2_exchange_take_priority(&urgent_delivery,0,&urgent)&&!urgent&&urgent_delivery.canceled&&urgent_delivery.command.type==OD2_CMD_DESK_HEIGHT);
+    assert(od2_exchange_take_priority(&urgent_delivery,0,&urgent)&&!urgent&&!urgent_delivery.canceled&&urgent_delivery.command.type==OD2_CMD_KEYBOARD_POSITION);
+    assert(od2_exchange_take_priority(&urgent_delivery,0,&urgent)&&!urgent&&urgent_delivery.canceled&&urgent_delivery.command.type==OD2_CMD_DESK_GEAR_RUN);
     /* During persistence, STOP can overtake, but old motor intents never restart afterwards. */
     x.type=OD2_CMD_KEYBOARD_POSITION; assert(od2_exchange_command(&x));
     x.type=OD2_CMD_STATE_QUERY; assert(od2_exchange_command(&x));

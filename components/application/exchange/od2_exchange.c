@@ -44,15 +44,18 @@ typedef struct mesh_slot {
 } mesh_slot_t;
 /** 限定容量、统计和唤醒对象统一由 Exchange 拥有；无跨模块可写状态。 */
 static struct {
-    route_t                  routes[OD2_ENDPOINT_COUNT];
-    command_slot_t           commands[COMMAND_SLOTS];
-    uint8_t                  order[COMMAND_SLOTS];
-    direct_slot_t            notices[DIRECT_SLOTS];
-    mesh_slot_t              gears[MESH_SLOTS];
-    unsigned                 usage[5];
-    app_ipc_lock_t           lock;
-    osal_semaphore_storage_t wake_store;
-    osal_semaphore_handle_t  wake;
+    route_t                   routes[OD2_ENDPOINT_COUNT];
+    command_slot_t            commands[COMMAND_SLOTS];
+    uint8_t                   order[COMMAND_SLOTS];
+    direct_slot_t             notices[DIRECT_SLOTS];
+    od2_state_changed_event_t state_hint;
+    osal_ticks_t              state_tick;
+    bool                      state_pending;
+    mesh_slot_t               gears[MESH_SLOTS];
+    unsigned                  usage[5];
+    app_ipc_lock_t            lock;
+    osal_semaphore_storage_t  wake_store;
+    osal_semaphore_handle_t   wake;
 } bus_ = { .lock = APP_IPC_LOCK_INITIALIZER };
 
 /* 初始化由组合根在启动任何生产者之前执行。唤醒量在整个固件生命周期内有效。 */
@@ -76,6 +79,10 @@ void od2_exchange_open(od2_endpoint_t id, bool open)
     route_t *r = &bus_.routes[id];
     if (!open) {
         r->stats.discarded += r->count;
+        if (id == OD2_ENDPOINT_DIRECT && bus_.state_pending) {
+            ++r->stats.discarded;
+            bus_.state_pending = false;
+        }
         r->head  = 0;
         r->count = 0;
         if (id == OD2_ENDPOINT_CONTROL) {
@@ -172,14 +179,22 @@ bool od2_exchange_command(const od2_command_t *value)
     return i >= 0;
 }
 
-/** @brief 非阻塞取队首值及停机作废标记，不调用业务回调。 */
-static bool try_command(od2_delivery_t *value)
+static bool take_stop_locked(od2_command_t *stop, osal_ticks_t now, bool urgent_only);
+
+/** @brief 非阻塞取值及停机作废标记，不调用业务回调。 */
+static bool try_command(od2_delivery_t *value, bool *urgent)
 {
     route_t           *r   = &bus_.routes[OD2_ENDPOINT_CONTROL];
     const osal_ticks_t now = osal_tick_count();
     bool               ok  = false;
     app_ipc_lock_enter(&bus_.lock);
-    if (r->count) {
+    if (urgent)
+        *urgent = false;
+    if (urgent && take_stop_locked(&value->command, now, true)) {
+        value->canceled = false;
+        *urgent         = true;
+        ok              = true;
+    } else if (r->count) {
         command_slot_t *slot = &bus_.commands[bus_.order[r->head]];
         value->command       = slot->value;
         value->canceled      = slot->canceled;
@@ -196,11 +211,22 @@ bool od2_exchange_take_command(od2_delivery_t *value, uint32_t timeout_ms)
     if (value == NULL || bus_.wake == NULL) {
         return false;
     }
-    if (try_command(value)) {
+    if (try_command(value, NULL)) {
         return true;
     }
     (void)osal_semaphore_take(bus_.wake, osal_ticks_from_ms(timeout_ms));
-    return try_command(value);
+    return try_command(value, NULL);
+}
+
+/** @copydoc od2_exchange_take_priority */
+bool od2_exchange_take_priority(od2_delivery_t *value, uint32_t timeout_ms, bool *urgent)
+{
+    if (!value || !urgent || bus_.wake == NULL)
+        return false;
+    if (try_command(value, urgent))
+        return true;
+    (void)osal_semaphore_take(bus_.wake, osal_ticks_from_ms(timeout_ms));
+    return try_command(value, urgent);
 }
 
 /** @brief 显式的新运动意图；策略只在写入期间有 STOP 超车且真实 dispatch 成功时生效。 */
@@ -225,34 +251,56 @@ static bool can_start_motion(const od2_command_t *cmd)
     }
 }
 
-bool od2_exchange_take_stop(od2_command_t *stop)
+/** @brief 急停仅取消同轴及双轴联动的旧启动意图，另一轴独立命令保持原顺序。 */
+static bool affected_by_urgent(const od2_command_t *cmd, unsigned stop_group)
 {
-    if (!stop) {
+    if (!can_start_motion(cmd))
         return false;
+    switch (cmd->type) {
+    case OD2_CMD_DESK_GEAR_RUN:
+    case OD2_CMD_FOLLOW_SET:
+        return true;
+    case OD2_CMD_KEYBOARD_POSITION:
+    case OD2_CMD_KEYBOARD_HOME:
+        return stop_group == 2U;
+    default:
+        return stop_group == 1U;
     }
-    route_t           *r     = &bus_.routes[OD2_ENDPOINT_CONTROL];
-    const osal_ticks_t now   = osal_tick_count();
-    bool               found = false;
-    app_ipc_lock_enter(&bus_.lock);
+}
+
+/** @brief 持队列锁选择停止并标记被越过的旧意图；实际受理在锁外。 */
+static bool take_stop_locked(od2_command_t *stop, osal_ticks_t now, bool urgent_only)
+{
+    route_t *r = &bus_.routes[OD2_ENDPOINT_CONTROL];
     for (unsigned k = 0U; k < r->count; k++) {
         const uint8_t   index = bus_.order[(r->head + k) % COMMAND_SLOTS];
         command_slot_t *slot  = &bus_.commands[index];
         const unsigned  group = command_class(&slot->value);
-        if (group == 0U) {
+        if (group == 0U || (urgent_only && group > 2U))
             continue;
-        }
         *stop = slot->value;
         for (unsigned j = k; j > 0U; j--) {
-            const uint8_t prev                        = bus_.order[(r->head + j - 1U) % COMMAND_SLOTS];
-            bus_.commands[prev].candidate             = can_start_motion(&bus_.commands[prev].value);
+            const uint8_t        prev    = bus_.order[(r->head + j - 1U) % COMMAND_SLOTS];
+            const od2_command_t *command = &bus_.commands[prev].value;
+            bus_.commands[prev].candidate =
+                urgent_only ? affected_by_urgent(command, group) : can_start_motion(command);
             bus_.order[(r->head + j) % COMMAND_SLOTS] = prev;
         }
         bus_.order[r->head] = index;
         bus_.usage[group]--;
         release(r, COMMAND_SLOTS, now - slot->tick);
-        found = true;
-        break;
+        return true;
     }
+    return false;
+}
+
+bool od2_exchange_take_stop(od2_command_t *stop)
+{
+    if (!stop)
+        return false;
+    const osal_ticks_t now = osal_tick_count();
+    app_ipc_lock_enter(&bus_.lock);
+    const bool found = take_stop_locked(stop, now, false);
     app_ipc_lock_exit(&bus_.lock);
     return found;
 }
@@ -278,6 +326,10 @@ static bool send_notice(const od2_notice_t *value)
     app_ipc_lock_enter(&bus_.lock);
     const int i = reserve(&bus_.routes[OD2_ENDPOINT_DIRECT], DIRECT_SLOTS, true);
     if (i >= 0) {
+        route_t       *route = &bus_.routes[OD2_ENDPOINT_DIRECT];
+        const unsigned count = route->count + (bus_.state_pending ? 1U : 0U);
+        if (count > route->stats.peak)
+            route->stats.peak = count;
         bus_.notices[i].value = *value;
         bus_.notices[i].tick  = now;
     }
@@ -313,7 +365,26 @@ bool od2_exchange_state(const od2_state_changed_event_t *value)
     if (value == NULL) {
         return false;
     }
-    return send_notice(&(od2_notice_t){ .kind = OD2_NOTICE_STATE, .data.state = *value });
+    const osal_ticks_t now = osal_tick_count();
+    app_ipc_lock_enter(&bus_.lock);
+    route_t *route = &bus_.routes[OD2_ENDPOINT_DIRECT];
+    ++route->stats.offered;
+    const bool accepted = route->open;
+    if (!accepted) {
+        ++route->stats.closed;
+    } else if (bus_.state_pending) {
+        bus_.state_hint.changed_mask |= value->changed_mask;
+        bus_.state_hint.sequence = value->sequence;
+        ++route->stats.coalesced;
+    } else {
+        bus_.state_hint    = *value;
+        bus_.state_tick    = now;
+        bus_.state_pending = true;
+        if (route->count + 1U > route->stats.peak)
+            route->stats.peak = route->count + 1U;
+    }
+    app_ipc_lock_exit(&bus_.lock);
+    return accepted;
 }
 
 bool od2_exchange_fault(const od2_component_fault_event_t *value)
@@ -352,6 +423,15 @@ bool od2_exchange_take_notice(od2_notice_t *out)
         const direct_slot_t *slot = &bus_.notices[r->head];
         *out                      = slot->value;
         release(r, DIRECT_SLOTS, now - slot->tick);
+        ok = true;
+    } else if (bus_.state_pending) {
+        *out               = (od2_notice_t){ .kind = OD2_NOTICE_STATE, .data.state = bus_.state_hint };
+        bus_.state_pending = false;
+        ++r->stats.delivered;
+        const osal_ticks_t age  = now - bus_.state_tick;
+        const uint32_t     wait = (int32_t)age > 0 ? osal_ticks_to_ms(age) : 0U;
+        if (wait > r->stats.max_wait_ms)
+            r->stats.max_wait_ms = wait;
         ok = true;
     }
     app_ipc_lock_exit(&bus_.lock);

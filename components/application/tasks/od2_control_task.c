@@ -95,8 +95,12 @@ static void service_input(uint32_t period_ms)
         return;
     }
     od2_delivery_t delivery;
-    if (od2_exchange_take_command(&delivery, period_ms))
-        (void)od2_control_process(&delivery.command, delivery.canceled);
+    bool           urgent;
+    if (od2_exchange_take_priority(&delivery, period_ms, &urgent)) {
+        const bool dispatched = od2_control_process(&delivery.command, delivery.canceled);
+        if (urgent)
+            od2_exchange_finish_stop(dispatched);
+    }
 }
 
 /** @copydoc od2_control_run */

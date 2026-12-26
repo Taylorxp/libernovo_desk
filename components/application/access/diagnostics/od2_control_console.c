@@ -313,10 +313,11 @@ static void handle_status_command(char *line)
         od2_route_stats_t route;
         od2_exchange_statistics((od2_endpoint_t)i, &route);
         printf(
-            "exchange.%s: offered=%lu delivered=%lu full=%lu closed=%lu purged=%lu peak=%lu max_wait_ms=%lu\r\n",
+            "exchange.%s: offered=%lu delivered=%lu full=%lu closed=%lu purged=%lu peak=%lu max_wait_ms=%lu "
+            "coalesced=%lu\r\n",
             routes[i], (unsigned long)route.offered, (unsigned long)route.delivered, (unsigned long)route.full,
             (unsigned long)route.closed, (unsigned long)route.discarded, (unsigned long)route.peak,
-            (unsigned long)route.max_wait_ms);
+            (unsigned long)route.max_wait_ms, (unsigned long)route.coalesced);
     }
     static const char *const workers[] = { "ota", "mesh", "prefs", "hand", "direct" };
     for (unsigned i = 0U; i < OD2_WORK_COUNT; i++) {
