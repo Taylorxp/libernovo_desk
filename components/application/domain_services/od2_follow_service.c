@@ -3,6 +3,7 @@
  * @brief 实现桌高变化监控、自动内收和 TOF 跟随外伸。
  */
 #include "od2_follow_service.h"
+#include "od2_tof_filter.h"
 #include "osal_api.h"
 
 #include <math.h>
@@ -24,7 +25,6 @@ enum {
     FOLLOW_DESK_SAMPLE_MAX_AGE_MS        = 1200U,
     FOLLOW_ARRIVAL_STABLE_MS             = 50U,
     FOLLOW_LOOP_RESTORE_TIMEOUT_MS       = 300U,
-    FOLLOW_DISTANCE_HISTORY_FRAMES       = 3U,
     FOLLOW_SAMPLE_MAX_AGE_MS             = 200U,
     FOLLOW_POSITION_MAX_AGE_MS           = 300U,
     FOLLOW_CYCLE_TIMEOUT_MS              = 140000U,
@@ -49,9 +49,7 @@ static uint32_t           motion_cycle_id_;
 static uint32_t           cycle_started_ms_;
 static uint32_t           last_follow_target_ms_;
 static uint32_t           last_target_log_ms_;
-static float              distance_history_mm_[FOLLOW_DISTANCE_HISTORY_FRAMES];
-static size_t             distance_history_count_;
-static uint32_t           distance_history_sample_ms_;
+static od2_tof_filter_t   follow_filter_ = { .max_age_ms = FOLLOW_SAMPLE_MAX_AGE_MS };
 /* 反向运动需要连续两帧确认，避免单次异常距离把运动方向立刻翻转。 */
 static uint32_t            reverse_distance_start_sequence_;
 static uint32_t            reverse_distance_last_sequence_;
@@ -74,12 +72,6 @@ static od2_follow_status_t published_status_;
 static osal_critical_t     status_lock_ = OSAL_CRITICAL_INITIALIZER;
 
 /** 一次有效 TOF 测量，too_close 表示近障存在而非目标丢失。 */
-typedef struct follow_distance_sample {
-    float    distance_mm;
-    bool     too_close;
-    uint32_t sampled_ms;
-    uint32_t sample_sequence;
-} follow_distance_sample_t;
 
 /* 在短临界区发布状态，供其他任务读取一致快照。 */
 static void prv_publish_status(void)
@@ -114,84 +106,18 @@ static void prv_set_state(od2_follow_state_t state)
 }
 
 /* 最近的有效目标优先；明确近障没有可靠毫米值时按 0 mm 下界处理。 */
-static bool nearest_tof_distance(follow_distance_sample_t *sample, uint32_t now_ms)
+/** @brief 随动独占滤波历史，但共享最近距离与新鲜度纯算法。 */
+static bool filtered_tof_distance(od2_distance_sample_t *sample, uint32_t now_ms)
 {
-    bool found = false;
-    for (size_t index = 0U; index < tof_count_; ++index) {
-        const od2_tof_slot_t *slot = &tof_[index];
-        if (!slot->sample_present || !slot->ready || now_ms - slot->sampled_ms > FOLLOW_SAMPLE_MAX_AGE_MS) {
-            continue;
-        }
-        if (slot->too_close) {
-            *sample = (follow_distance_sample_t){
-                .too_close       = true,
-                .sampled_ms      = slot->sampled_ms,
-                .sample_sequence = slot->sample_sequence,
-            };
-            return true;
-        }
-        if (slot->distance_valid && isfinite(slot->distance_mm) &&
-            (!found || slot->distance_mm < sample->distance_mm)) {
-            *sample = (follow_distance_sample_t){
-                .distance_mm     = slot->distance_mm,
-                .sampled_ms      = slot->sampled_ms,
-                .sample_sequence = slot->sample_sequence,
-            };
-            found = true;
-        }
-    }
-    return found;
-}
-
-/* 仅在新样本到达时推进三帧中值；近障立即生效，丢失后清除旧历史。 */
-static bool filtered_tof_distance(follow_distance_sample_t *sample, uint32_t now_ms)
-{
-    if (!nearest_tof_distance(sample, now_ms)) {
-        distance_history_count_     = 0U;
-        distance_history_sample_ms_ = 0U;
-        return false;
-    }
-    if (sample->too_close) {
-        distance_history_count_     = 0U;
-        distance_history_sample_ms_ = 0U;
-        return true;
-    }
-    if (distance_history_count_ == 0U || sample->sampled_ms != distance_history_sample_ms_) {
-        if (distance_history_count_ < FOLLOW_DISTANCE_HISTORY_FRAMES) {
-            ++distance_history_count_;
-        }
-        for (size_t index = distance_history_count_ - 1U; index > 0U; --index) {
-            distance_history_mm_[index] = distance_history_mm_[index - 1U];
-        }
-        distance_history_mm_[0]     = sample->distance_mm;
-        distance_history_sample_ms_ = sample->sampled_ms;
-    }
-    if (distance_history_count_ < FOLLOW_DISTANCE_HISTORY_FRAMES) {
-        return false;
-    }
-    float sorted[FOLLOW_DISTANCE_HISTORY_FRAMES];
-    for (size_t index = 0U; index < distance_history_count_; ++index) {
-        sorted[index] = distance_history_mm_[index];
-    }
-    for (size_t left = 0U; left + 1U < distance_history_count_; ++left) {
-        for (size_t right = left + 1U; right < distance_history_count_; ++right) {
-            if (sorted[right] < sorted[left]) {
-                const float temporary = sorted[left];
-                sorted[left]          = sorted[right];
-                sorted[right]         = temporary;
-            }
-        }
-    }
-    sample->distance_mm = sorted[distance_history_count_ / 2U];
-    return true;
+    const od2_tof_filter_input_t input = { .slots = tof_, .slot_count = tof_count_, .now_ms = now_ms };
+    return od2_tof_filter_sample(&follow_filter_, &input, sample);
 }
 
 /* 清除本轮目标和传感器历史，下一轮首次命令不受旧目标去重影响。 */
 static void prv_clear_cycle_target(void)
 {
-    last_target_mm_                  = NAN;
-    distance_history_count_          = 0U;
-    distance_history_sample_ms_      = 0U;
+    last_target_mm_ = NAN;
+    od2_tof_filter_reset(&follow_filter_);
     reverse_distance_start_sequence_ = 0U;
     reverse_distance_last_sequence_  = 0U;
     no_target_timing_                = false;
@@ -350,8 +276,8 @@ update_follow_stop(const od2_desk_snapshot_t *desk, const od2_keyboard_snapshot_
                          now_ms - keyboard->position_sampled_ms < FOLLOW_POSITION_MAX_AGE_MS &&
                          (int32_t)(keyboard->velocity_sampled_ms - loop_restore_started_ms_) >= 0;
     if (stopped) {
-        follow_distance_sample_t sample     = { 0 };
-        const bool               has_target = filtered_tof_distance(&sample, now_ms);
+        od2_distance_sample_t sample     = { 0 };
+        const bool            has_target = filtered_tof_distance(&sample, now_ms);
         /* 丢失前已捕获目标后持续无样本才报告 TOF 不可用；初始丢目标仍伸到上限。 */
         if (completion_error_ == OD2_OK && stop_for_distance_ && !has_target) {
             completion_error_    = OD2_FAIL;
@@ -415,9 +341,9 @@ static bool start_cycle(const od2_desk_snapshot_t *desk, const od2_keyboard_snap
 /* 按实时剩余位移计算双向目标；明确近障后退，目标丢失则伸到普通行程上限。 */
 static void command_safe_follow_target(const od2_keyboard_snapshot_t *keyboard, uint32_t now_ms)
 {
-    follow_distance_sample_t sample     = { 0 };
-    const bool               has_target = filtered_tof_distance(&sample, now_ms);
-    const float              maximum_mm = od2_keyboard_command_max_mm();
+    od2_distance_sample_t sample     = { 0 };
+    const bool            has_target = filtered_tof_distance(&sample, now_ms);
+    const float           maximum_mm = od2_keyboard_command_max_mm();
     /* 有效样本尚未积满三帧属于滤波预热，不能按目标丢失向外运动。 */
     if (!has_target && sample.sampled_ms != 0U) {
         if (isfinite(last_target_mm_)) {
@@ -626,13 +552,12 @@ od2_status_t od2_follow_service_start(void)
     follow_height_delta_mm_  = OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_DEFAULT_MM;
     state_                   = OD2_FOLLOW_DISABLED;
     prv_clear_cycle_target();
-    wait_stable_baseline_        = false;
-    last_position_mm_            = 1.0F;
-    height_baseline_valid_       = false;
-    cycle_active_                = false;
-    last_follow_target_ms_       = 0U;
-    distance_history_count_      = 0U;
-    distance_history_sample_ms_  = 0U;
+    wait_stable_baseline_  = false;
+    last_position_mm_      = 1.0F;
+    height_baseline_valid_ = false;
+    cycle_active_          = false;
+    last_follow_target_ms_ = 0U;
+    od2_tof_filter_reset(&follow_filter_);
     no_target_timing_            = false;
     no_target_since_ms_          = 0U;
     desk_stable_since_ms_        = 0U;

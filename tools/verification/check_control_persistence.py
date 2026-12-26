@@ -32,7 +32,7 @@ for name in functions:
     parts.append(found.group())
 types = []
 for tag in ("control_operation", "control_step"):
-    types.append(re.search(r"^typedef struct " + tag + r"\s*\{.*?^}\s*" + tag + r"_t;",control,re.M|re.S).group())
+    types.append(re.search(r"^typedef struct " + tag + r"\s*\{.*?^}\s*" + tag + r"_t;",locate("od2_operation.h").read_text(encoding="utf8") if tag=="control_operation" else control,re.M|re.S).group())
 
 HOST = r"""
 #include <assert.h>
@@ -60,7 +60,7 @@ static control_operation_t desk_operation_,keyboard_operation_,gear_operation_,f
 static od2_control_config_t app_stored_;
 static uint16_t gear_height_mm_[OD2_GEAR_COUNT]={640,650,660,670};
 static float gear_keyboard_mm_[OD2_GEAR_COUNT]={1,2,3,4};
-static unsigned applied_pressure,ac,fc,dc,notes,last_os,lastid;
+static unsigned applied_pressure,ac,fc,dc,notes,last_os,lastid,last_ack_id;
 static int ackerr,terminal;
 static unsigned kinds_dispatched[128];
 static bool queued,done;
@@ -68,7 +68,7 @@ static od2_status_t store_result;
 static od2_persist_request_t job;
 static void prv_record_command_history(const od2_command_t*,od2_status_t,uint32_t);
 static void publish_result(const od2_command_t*c,od2_status_t e,uint32_t os){
-    ++ac;ackerr=e;last_os=os;lastid=c->request_id;prv_record_command_history(c,e,os);}
+    ++ac;ackerr=e;last_os=os;lastid=c->request_id;last_ack_id=c->request_id;prv_record_command_history(c,e,os);}
 static void publish_result_only(const od2_command_t*c,od2_status_t e,uint32_t os){publish_result(c,e,os);}
 static void replay_command_result(const od2_command_t*c,const control_command_history_entry_t*h){publish_result(c,h->error,h->os_error);}
 static void begin_operation(control_operation_t*o,const od2_command_t*c,uint32_t ms){o->active=true;o->request_id=c->request_id;(void)ms;}
@@ -110,21 +110,26 @@ static void test_history(void){
     strcpy(outcome.action_id,c.request_text);od2_command_history_finish(&h,&outcome);
     assert(!e->awaiting_terminal&&e->terminal_valid&&e->terminal.outcome==OD2_COMMAND_OUTCOME_CANCELED_BY_STOP);
 }
+static bool sample_tof(od2_tof_filter_t *f, const od2_tof_status_t *s, float *mm, bool *close, uint32_t now){
+    od2_distance_sample_t out={0};
+    od2_tof_filter_input_t in={.slots=s?s->slots:NULL,.slot_count=s?s->slot_count:0,.now_ms=now};
+    bool ok=od2_tof_filter_sample(f,&in,&out);if(ok){*mm=out.distance_mm;*close=out.too_close;}return ok;
+}
 static void test_tof(void){
     od2_tof_filter_t f={0};od2_tof_status_t status={.slot_count=1};
     od2_tof_slot_t *slot=&status.slots[0];
     *slot=(od2_tof_slot_t){.sample_present=true,.ready=true,.distance_valid=true,.distance_mm=100,.sampled_ms=100};
     float mm=0;bool close=false;
-    assert(!od2_tof_filter_update(&f,&status,&mm,&close,100));
-    assert(!od2_tof_filter_update(&f,&status,&mm,&close,120)&&f.count==1);
+    assert(!sample_tof(&f,&status,&mm,&close,100));
+    assert(!sample_tof(&f,&status,&mm,&close,120)&&f.count==1);
     slot->sampled_ms=130;slot->distance_mm=80;
-    assert(!od2_tof_filter_update(&f,&status,&mm,&close,130));
+    assert(!sample_tof(&f,&status,&mm,&close,130));
     slot->sampled_ms=150;slot->distance_mm=90;
-    assert(od2_tof_filter_update(&f,&status,&mm,&close,150)&&mm==90&&!close);
-    slot->too_close=true;assert(od2_tof_filter_update(&f,&status,&mm,&close,160)&&mm==0&&close&&f.count==0);
-    slot->too_close=false;assert(!od2_tof_filter_update(&f,&status,&mm,&close,400)&&f.count==0);
-    slot->sampled_ms=UINT32_MAX-10;assert(!od2_tof_filter_update(&f,&status,&mm,&close,9)&&f.count==1);
-    assert(!od2_tof_filter_update(&f,NULL,&mm,&close,10)&&f.count==0);
+    assert(sample_tof(&f,&status,&mm,&close,150)&&mm==90&&!close);
+    slot->too_close=true;assert(sample_tof(&f,&status,&mm,&close,160)&&mm==0&&close&&f.count==0);
+    slot->too_close=false;assert(!sample_tof(&f,&status,&mm,&close,400)&&f.count==0);
+    slot->sampled_ms=UINT32_MAX-10;assert(!sample_tof(&f,&status,&mm,&close,9)&&f.count==1);
+    assert(!sample_tof(&f,NULL,&mm,&close,10)&&f.count==0);
 }
 int main(void){
     test_history();test_tof();
@@ -179,7 +184,7 @@ int main(void){
     assert(lastid==62 && ackerr==OD2_OK && kinds_dispatched[OD2_CMD_DESK_EMERGENCY_STOP]==1 && !kinds_dispatched[OD2_CMD_DESK_HEIGHT]);
     complete(-81);assert(!kinds_dispatched[OD2_CMD_DESK_HEIGHT]);service_input(CONTROL_TICK_MS);
     assert(lastid==61 && last_os==OD2_ERROR_CANCELED_BY_STOP && !kinds_dispatched[OD2_CMD_DESK_HEIGHT]);
-    service_input(CONTROL_TICK_MS);assert(lastid==63 && ackerr==OD2_OK && kinds_dispatched[OD2_CMD_DESK_HEIGHT]==1);
+    service_input(CONTROL_TICK_MS);assert(last_ack_id==63 && ackerr==OD2_OK && kinds_dispatched[OD2_CMD_DESK_HEIGHT]==1);
     return 0;
 }
 """
@@ -191,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix="od2-control-prefs-") as td:
     (t/"types.inc").write_text("\n".join(types),encoding="utf-8")
     (t/"control.inc").write_text("\n".join(parts),encoding="utf-8")
     (t/"test.c").write_text(HOST,encoding="utf-8")
-    incs=[locate(n).parent for n in ("od2_control.h","od2_command_history.h","od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
+    incs=[locate(n).parent for n in ("od2_control.h","od2_command_history.h","od2_tof_filter.h","od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
     exe=t/"control.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(t)]+
         [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(locate("od2_receipts.c")),str(locate("od2_command_history.c")),str(locate("od2_tof_filter.c")),str(t/"test.c"),"-lm","-o",str(exe)],

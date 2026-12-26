@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "od2_desk_service.c"
         "od2_follow_service.c"
+        "od2_tof_filter.c"
         "od2_keyboard.c"
         "od2_pressure_guard.c"
         "od2_pressure_signal.c"

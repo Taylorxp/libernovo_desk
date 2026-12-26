@@ -6,6 +6,7 @@
 #include "od2_command_history.h"
 #include "od2_gear.h"
 #include "od2_motion_rules.h"
+#include "od2_operation.h"
 #include "od2_tof_filter.h"
 
 #include <math.h>
@@ -22,26 +23,9 @@
 #include "od2_product_limits.h"
 
 enum {
-    CONTROL_DESK_OPERATION_TIMEOUT_MS     = 65000U,
-    CONTROL_KEYBOARD_OPERATION_TIMEOUT_MS = 140000U,
-    CONTROL_FOLLOW_RESUME_DELAY_MS        = 2000U,
-    CONTROL_FOLLOW_HEARTBEAT_MS           = 1000U,
+    CONTROL_FOLLOW_RESUME_DELAY_MS = 2000U,
+    CONTROL_FOLLOW_HEARTBEAT_MS    = 1000U,
 };
-
-typedef struct control_operation {
-    bool                     active;
-    bool                     saw_motion;
-    od2_command_source_t     source;
-    uint32_t                 request_id;
-    od2_command_type_t       command_type;
-    od2_gear_action_status_t result;
-    uint32_t                 os_error;
-    uint32_t                 started_ms;
-    uint32_t                 last_motion_ms;
-    float                    target_mm;
-    int32_t                  target_height_mm;
-    char                     action_id[OD2_REQUEST_ID_BYTES];
-} control_operation_t;
 
 /** @brief 有界命令历史，用于同一请求标识的幂等回执。 */
 
@@ -148,7 +132,13 @@ static bool prv_filtered_tof_distance(float *distance_mm, bool *too_close, uint3
         prv_reset_tof_distance_history();
         return false;
     }
-    return od2_tof_filter_update(&tof_filter_, &status, distance_mm, too_close, now_ms);
+    od2_distance_sample_t        sample = { 0 };
+    const od2_tof_filter_input_t input  = { .slots = status.slots, .slot_count = status.slot_count, .now_ms = now_ms };
+    if (!od2_tof_filter_sample(&tof_filter_, &input, &sample))
+        return false;
+    *distance_mm = sample.distance_mm;
+    *too_close   = sample.too_close;
+    return true;
 }
 
 /* 档位 4 当前为保留空操作，不启动运动或修改正在执行的档位。 */
@@ -316,16 +306,6 @@ static void replay_command_result(const od2_command_t *command, const control_co
 }
 
 /* 把内部错误组合归并为稳定的命令终态。 */
-static od2_command_outcome_t prv_command_outcome(od2_status_t error, uint32_t os_error)
-{
-    if (os_error == OD2_ERROR_CANCELED_BY_STOP) {
-        return OD2_COMMAND_OUTCOME_CANCELED_BY_STOP;
-    }
-    if (os_error == OD2_ERROR_SUPERSEDED) {
-        return OD2_COMMAND_OUTCOME_SUPERSEDED;
-    }
-    return error == OD2_OK ? OD2_COMMAND_OUTCOME_COMPLETED : OD2_COMMAND_OUTCOME_FAULTED;
-}
 
 /* 发布已受理动作的最终执行结果，供 adapter 关联原请求。 */
 static void publish_operation_outcome(const control_operation_t *operation, od2_status_t error, uint32_t os_error)
@@ -333,7 +313,7 @@ static void publish_operation_outcome(const control_operation_t *operation, od2_
     if (operation == NULL) {
         return;
     }
-    const od2_command_outcome_t command_outcome = prv_command_outcome(error, os_error);
+    const od2_command_outcome_t command_outcome = od2_operation_outcome(error, os_error);
     od2_operation_outcome_t     outcome         = {
                     .source       = operation->source,
                     .request_id   = operation->request_id,
@@ -355,19 +335,10 @@ static void publish_operation_outcome(const control_operation_t *operation, od2_
 /* 结束一次动作记录并发送终态；重复调用不会重复报告。 */
 static void finish_operation(control_operation_t *operation, od2_status_t error, uint32_t os_error)
 {
-    if (operation == NULL || !operation->active) {
+    if (!od2_operation_finish(operation, error, os_error))
         return;
-    }
-    const od2_command_outcome_t outcome = prv_command_outcome(error, os_error);
-
-    last_command_outcome_  = outcome;
+    last_command_outcome_  = od2_operation_outcome(error, os_error);
     last_command_os_error_ = os_error;
-    operation->active      = false;
-    operation->os_error    = os_error;
-    operation->result      = outcome == OD2_COMMAND_OUTCOME_COMPLETED ? OD2_GEAR_ACTION_SUCCEEDED
-                             : outcome == OD2_COMMAND_OUTCOME_CANCELED_BY_STOP || outcome == OD2_COMMAND_OUTCOME_SUPERSEDED
-                                 ? OD2_GEAR_ACTION_CANCELED
-                                 : OD2_GEAR_ACTION_FAILED;
     publish_operation_outcome(operation, error, os_error);
     if (operation == &gear_operation_) {
         publish_view();
@@ -380,20 +351,9 @@ static void finish_operation(control_operation_t *operation, od2_status_t error,
 /* 记录一条已成功下发的运动命令及其超时截止时间。 */
 static void begin_operation(control_operation_t *operation, const od2_command_t *command, uint32_t now_ms)
 {
-    if (operation == NULL || command == NULL) {
+    if (!operation || !command)
         return;
-    }
-    *operation = (control_operation_t){
-        .active           = true,
-        .source           = command->source,
-        .request_id       = command->request_id,
-        .command_type     = command->type,
-        .result           = OD2_GEAR_ACTION_RUNNING,
-        .started_ms       = now_ms,
-        .target_mm        = command->float_value,
-        .target_height_mm = command->int_value,
-    };
-    (void)snprintf(operation->action_id, sizeof(operation->action_id), "%s", command->request_text);
+    od2_operation_begin(operation, command, now_ms);
     if (operation == &gear_operation_) {
         publish_view();
         APP_LOGI(TAG, "Gear action started action_id=%s", operation->action_id);
@@ -463,104 +423,30 @@ static void abandon_follow_after_replacement(od2_command_type_t replacement)
 static bool is_tracked_desk_command(od2_command_type_t type)
 {
     return type == OD2_CMD_DESK_UP || type == OD2_CMD_DESK_DOWN || type == OD2_CMD_DESK_HEIGHT ||
-           type == OD2_CMD_DESK_MEMORY_RUN;
+           type == OD2_CMD_DESK_MEMORY_RUN || type == OD2_CMD_DESK_STOP || type == OD2_CMD_DESK_EMERGENCY_STOP;
 }
 
 /* 判断键盘命令是否需要等待执行终态。 */
 static bool is_tracked_keyboard_command(od2_command_type_t type)
 {
-    return type == OD2_CMD_KEYBOARD_POSITION || type == OD2_CMD_KEYBOARD_HOME;
+    return type == OD2_CMD_KEYBOARD_POSITION || type == OD2_CMD_KEYBOARD_HOME || type == OD2_CMD_KEYBOARD_STOP ||
+           type == OD2_CMD_KEYBOARD_EMERGENCY_STOP;
 }
 
 /* 根据桌面反馈完成目标、故障或超时判定。 */
 static void service_desk_operation(uint32_t now_ms, const od2_desk_snapshot_t *desk)
 {
-    if (!desk_operation_.active || desk == NULL) {
-        return;
-    }
-    if (desk->moving) {
-        desk_operation_.saw_motion     = true;
-        desk_operation_.last_motion_ms = now_ms;
-    }
-    if (now_ms - desk_operation_.started_ms < 200U) {
-        return;
-    }
-    if (desk->error_valid && desk->error_code != 0U) {
-        finish_operation(&desk_operation_, OD2_FAIL, OD2_ERROR_DESK_FAULT);
-        return;
-    }
-    if (now_ms - desk_operation_.started_ms >= CONTROL_DESK_OPERATION_TIMEOUT_MS) {
-        finish_operation(&desk_operation_, OD2_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
-        return;
-    }
-    if (desk->moving) {
-        return;
-    }
-    bool completed = false;
-    if (desk_operation_.command_type == OD2_CMD_DESK_HEIGHT) {
-        completed = desk->height_valid && abs(desk->height_mm - desk_operation_.target_height_mm) <= 3;
-    } else {
-        completed = desk_operation_.saw_motion;
-    }
-    if (completed) {
-        finish_operation(&desk_operation_, OD2_OK, OD2_ERROR_NONE);
-    } else if (!desk_operation_.saw_motion && now_ms - desk_operation_.started_ms >= 3000U) {
-        finish_operation(&desk_operation_, OD2_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
-    } else if (
-        desk_operation_.saw_motion && now_ms - desk_operation_.last_motion_ms >= 1000U &&
-        desk_operation_.command_type == OD2_CMD_DESK_HEIGHT) {
-        finish_operation(&desk_operation_, OD2_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
-    }
+    const od2_operation_completion_t result = od2_operation_desk_step(&desk_operation_, desk, now_ms);
+    if (result.done)
+        finish_operation(&desk_operation_, result.error, result.os_error);
 }
 
 /* 根据键盘反馈完成目标、阻挡或超时判定。 */
 static void service_keyboard_operation(uint32_t now_ms, const od2_keyboard_snapshot_t *keyboard)
 {
-    if (!keyboard_operation_.active || keyboard == NULL) {
-        return;
-    }
-    if (keyboard->moving) {
-        keyboard_operation_.saw_motion     = true;
-        keyboard_operation_.last_motion_ms = now_ms;
-    }
-    if (now_ms - keyboard_operation_.started_ms < 200U) {
-        return;
-    }
-    if (keyboard->outer_limit_reached) {
-        finish_operation(&keyboard_operation_, OD2_FAIL, OD2_ERROR_KEYBOARD_OUTER_STALL);
-        return;
-    }
-    if (keyboard->fault) {
-        finish_operation(&keyboard_operation_, OD2_FAIL, OD2_ERROR_KEYBOARD_FAULT);
-        return;
-    }
-    /* 进度等运动受阻由驱动快照上报，直接结束本次操作而不是等待超时。 */
-    if (keyboard->motion_failure != OD2_KEYBOARD_MOTION_OK) {
-        const bool is_outer = keyboard->motion_failure == OD2_KEYBOARD_MOTION_OUTER_BLOCKED;
-        APP_LOGW(
-            TAG, "Keyboard operation ended by motion failure: reason=%u outer=%u",
-            (unsigned int)keyboard->motion_failure, (unsigned int)is_outer);
-        finish_operation(
-            &keyboard_operation_, is_outer ? OD2_FAIL : OD2_ERR_INVALID_STATE,
-            is_outer ? OD2_ERROR_KEYBOARD_OUTER_STALL : OD2_ERROR_POSITION_NOT_REACHED);
-        return;
-    }
-    if (now_ms - keyboard_operation_.started_ms >= CONTROL_KEYBOARD_OPERATION_TIMEOUT_MS) {
-        finish_operation(&keyboard_operation_, OD2_ERR_TIMEOUT, OD2_ERROR_TIMEOUT);
-        return;
-    }
-    if (keyboard_reached_target(keyboard, keyboard_operation_.target_mm)) {
-        /* 记录近零目标与普通定位的完成判据，便于实机核对原点确认。 */
-        APP_LOGI(
-            TAG, "Keyboard operation complete target_mm=%.3f position_mm=%.3f zero_limit=%u",
-            (double)keyboard_operation_.target_mm, (double)keyboard->position_mm,
-            (unsigned int)(keyboard_operation_.target_mm <= 0.5F));
-        finish_operation(&keyboard_operation_, OD2_OK, OD2_ERROR_NONE);
-    } else if (!keyboard_operation_.saw_motion && now_ms - keyboard_operation_.started_ms >= 3000U) {
-        finish_operation(&keyboard_operation_, OD2_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
-    } else if (keyboard_operation_.saw_motion && now_ms - keyboard_operation_.last_motion_ms >= 1000U) {
-        finish_operation(&keyboard_operation_, OD2_ERR_INVALID_STATE, OD2_ERROR_POSITION_NOT_REACHED);
-    }
+    const od2_operation_completion_t result = od2_operation_tray_step(&keyboard_operation_, keyboard, now_ms);
+    if (result.done)
+        finish_operation(&keyboard_operation_, result.error, result.os_error);
 }
 
 /* 非随动外伸期间用 TOF 近障保护：距离不足或明确近障时停车并上报受阻，不锁存结构上限。 */
@@ -903,11 +789,7 @@ static void after_dispatch(control_step_t step, bool publish, od2_status_t error
             follow_resume_after_ms_ = now_ms + CONTROL_FOLLOW_RESUME_DELAY_MS;
         }
     }
-    const uint32_t finish_error =
-        (command->type == OD2_CMD_DESK_STOP || command->type == OD2_CMD_DESK_EMERGENCY_STOP ||
-         command->type == OD2_CMD_KEYBOARD_STOP || command->type == OD2_CMD_KEYBOARD_EMERGENCY_STOP)
-            ? OD2_ERROR_CANCELED_BY_STOP
-            : OD2_ERROR_SUPERSEDED;
+    const uint32_t finish_error = od2_command_is_stop(command) ? OD2_ERROR_CANCELED_BY_STOP : OD2_ERROR_SUPERSEDED;
     if (command->type == OD2_CMD_DESK_GEAR_RUN) {
         finish_operation(&desk_operation_, OD2_OK, OD2_ERROR_SUPERSEDED);
         finish_operation(&keyboard_operation_, OD2_OK, OD2_ERROR_SUPERSEDED);
