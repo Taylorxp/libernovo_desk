@@ -31,7 +31,7 @@ for name in functions:
         raise RuntimeError(f"Cannot locate real production function {name}")
     parts.append(found.group())
 types = []
-for tag in ("control_operation", "control_command_history_entry", "control_step"):
+for tag in ("control_operation", "control_step"):
     types.append(re.search(r"^typedef struct " + tag + r"\s*\{.*?^}\s*" + tag + r"_t;",control,re.M|re.S).group())
 
 HOST = r"""
@@ -46,12 +46,13 @@ HOST = r"""
 #include "od2_status.h"
 #include "osal_api.h"
 #include "types.inc"
+#include "od2_command_history.h"
+#include "od2_tof_filter.h"
 #define APP_LOGI(...) ((void)0)
 #define APP_LOGW(...) ((void)0)
 #define APP_LOGD(...) ((void)0)
-enum {CONTROL_COMMAND_HISTORY_SIZE=8, CONTROL_FOLLOW_RESUME_DELAY_MS=2000, CONTROL_TICK_MS=10};
-static control_command_history_entry_t command_history_[CONTROL_COMMAND_HISTORY_SIZE];
-static unsigned command_history_next_;
+enum {CONTROL_FOLLOW_RESUME_DELAY_MS=2000, CONTROL_TICK_MS=10};
+static od2_command_history_t command_history_;
 static struct {bool pending,prewrite,publish,online;od2_command_t command;} persistence_;
 static bool motion_ready_logged_,homing;
 static uint32_t follow_resume_after_ms_;
@@ -96,7 +97,24 @@ static od2_command_t make(od2_command_type_t t,unsigned id,int v){
     od2_command_t c={.type=t,.source=OD2_SOURCE_HAND_CONTROLLER,.int_value=v,.request_id=id};
     snprintf(c.request_text,sizeof(c.request_text),"s%u",id);return c;
 }
+static void test_tof(void){
+    od2_tof_filter_t f={0};od2_tof_status_t status={.slot_count=1};
+    od2_tof_slot_t *slot=&status.slots[0];
+    *slot=(od2_tof_slot_t){.sample_present=true,.ready=true,.distance_valid=true,.distance_mm=100,.sampled_ms=100};
+    float mm=0;bool close=false;
+    assert(!od2_tof_filter_update(&f,&status,&mm,&close,100));
+    assert(!od2_tof_filter_update(&f,&status,&mm,&close,120)&&f.count==1);
+    slot->sampled_ms=130;slot->distance_mm=80;
+    assert(!od2_tof_filter_update(&f,&status,&mm,&close,130));
+    slot->sampled_ms=150;slot->distance_mm=90;
+    assert(od2_tof_filter_update(&f,&status,&mm,&close,150)&&mm==90&&!close);
+    slot->too_close=true;assert(od2_tof_filter_update(&f,&status,&mm,&close,160)&&mm==0&&close&&f.count==0);
+    slot->too_close=false;assert(!od2_tof_filter_update(&f,&status,&mm,&close,400)&&f.count==0);
+    slot->sampled_ms=UINT32_MAX-10;assert(!od2_tof_filter_update(&f,&status,&mm,&close,9)&&f.count==1);
+    assert(!od2_tof_filter_update(&f,NULL,&mm,&close,10)&&f.count==0);
+}
 int main(void){
+    test_tof();
     osal_delay_ticks(osal_ticks_from_ms(10));
     assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);persistence_.online=true;
     const od2_command_type_t scalars[]={OD2_CMD_KEYBOARD_SPEED,OD2_CMD_FOLLOW_SAFE_DISTANCE,
@@ -147,10 +165,10 @@ with tempfile.TemporaryDirectory(prefix="od2-control-prefs-") as td:
     (t/"types.inc").write_text("\n".join(types),encoding="utf-8")
     (t/"control.inc").write_text("\n".join(parts),encoding="utf-8")
     (t/"test.c").write_text(HOST,encoding="utf-8")
-    incs=[locate(n).parent for n in ("od2_control.h","od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
+    incs=[locate(n).parent for n in ("od2_control.h","od2_command_history.h","od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
     exe=t/"control.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(t)]+
-        [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(t/"test.c"),"-lm","-o",str(exe)],
+        [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(locate("od2_command_history.c")),str(locate("od2_tof_filter.c")),str(t/"test.c"),"-lm","-o",str(exe)],
         check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: actual Control continuations, five early ACKs vs two durable effects, failure replay, stop/old/new motion order.")

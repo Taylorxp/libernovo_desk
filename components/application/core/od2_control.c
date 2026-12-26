@@ -3,8 +3,10 @@
  * @brief 消费所有输入源命令并编排桌面、小桌板、TOF 和随动模块。
  */
 #include "od2_control.h"
+#include "od2_command_history.h"
 #include "od2_gear.h"
 #include "od2_motion_rules.h"
+#include "od2_tof_filter.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -24,10 +26,6 @@ enum {
     CONTROL_KEYBOARD_OPERATION_TIMEOUT_MS = 140000U,
     CONTROL_FOLLOW_RESUME_DELAY_MS        = 2000U,
     CONTROL_FOLLOW_HEARTBEAT_MS           = 1000U,
-    CONTROL_COMMAND_HISTORY_SIZE          = 8U,
-    /* 非随动外伸 TOF 避障：样本时效和滤波历史帧数，与随动保持一致。 */
-    CONTROL_TOF_SAMPLE_MAX_AGE_MS = 200U,
-    CONTROL_TOF_HISTORY_FRAMES    = 3U,
 };
 
 typedef struct control_operation {
@@ -46,15 +44,6 @@ typedef struct control_operation {
 } control_operation_t;
 
 /** @brief 有界命令历史，用于同一请求标识的幂等回执。 */
-typedef struct control_command_history_entry {
-    bool                 used;
-    od2_command_source_t source;
-    uint32_t             request_id;
-    uint32_t             fingerprint;
-    od2_status_t         error;
-    uint32_t             os_error;
-    char                 action_id[OD2_REQUEST_ID_BYTES];
-} control_command_history_entry_t;
 
 static const char             *TAG = "od2_control";
 static const od2_control_io_t *io_;
@@ -78,20 +67,17 @@ static uint32_t            hand_gear_save_sequence_;
 static bool                hand_child_lock_;
 static uint32_t            follow_resume_after_ms_;
 
-static uint32_t                        last_follow_desk_sample_ms_;
-static uint32_t                        last_follow_service_ms_;
-static uint32_t                        last_follow_heartbeat_ms_;
-static uint32_t                        state_change_sequence_;
-static control_command_history_entry_t command_history_[CONTROL_COMMAND_HISTORY_SIZE];
-static size_t                          command_history_next_;
-static od2_command_outcome_t           last_command_outcome_;
-static uint32_t                        last_command_os_error_;
+static uint32_t              last_follow_desk_sample_ms_;
+static uint32_t              last_follow_service_ms_;
+static uint32_t              last_follow_heartbeat_ms_;
+static uint32_t              state_change_sequence_;
+static od2_command_history_t command_history_;
+static od2_command_outcome_t last_command_outcome_;
+static uint32_t              last_command_os_error_;
 /* 非随动外伸 TOF 避障：三帧距离历史、触发锁存和外伸方向最小位移判定。 */
-static const float tof_outward_min_delta_mm_ = 0.5F;
-static bool        tof_obstacle_triggered_;
-static float       tof_distance_history_mm_[CONTROL_TOF_HISTORY_FRAMES];
-static size_t      tof_distance_history_count_;
-static uint32_t    tof_distance_history_sample_ms_;
+static const float      tof_outward_min_delta_mm_ = 0.5F;
+static bool             tof_obstacle_triggered_;
+static od2_tof_filter_t tof_filter_;
 
 /** 一次 Control 续接所处理的命令和本轮单调时钟采样；同步使用，不延长命令指针寿命。 */
 typedef struct control_step {
@@ -112,66 +98,19 @@ static void prv_service_follow_outcome(void);
 /* 计算命令参数指纹，用于识别同一动作标识下的重复请求与参数冲突。 */
 static uint32_t prv_command_fingerprint(const od2_command_t *command)
 {
-    uint32_t       hash = 2166136261U;
-    uint32_t       bits;
-    const uint32_t values[] = {
-        (uint32_t)command->type,
-        (uint32_t)command->int_value,
-        (uint32_t)command->bool_value,
-    };
-
-    memcpy(&bits, &command->float_value, sizeof(bits));
-    for (size_t index = 0U; index < sizeof(values) / sizeof(values[0]); ++index) {
-        hash = (hash ^ values[index]) * 16777619U;
-    }
-    hash = (hash ^ bits) * 16777619U;
-    for (size_t index = 0U; command->request_text[index] != '\0'; ++index) {
-        hash = (hash ^ (uint8_t)command->request_text[index]) * 16777619U;
-    }
-    return hash;
+    return od2_command_history_fingerprint(command);
 }
 
 /* 查找具有相同动作标识的历史命令；只有带动作标识的请求才参与全局幂等。 */
 static control_command_history_entry_t *prv_find_command_history(const od2_command_t *command)
 {
-    if (command->request_text[0] == '\0') {
-        return NULL;
-    }
-    for (size_t index = 0U; index < CONTROL_COMMAND_HISTORY_SIZE; ++index) {
-        control_command_history_entry_t *entry = &command_history_[index];
-
-        if (entry->used && entry->source == command->source && strcmp(entry->action_id, command->request_text) == 0) {
-            return entry;
-        }
-    }
-    return NULL;
+    return od2_command_history_find(&command_history_, command);
 }
 
 /* 记录首次收到的命令结果，后续相同标识直接复用该结果。 */
 static void prv_record_command_history(const od2_command_t *command, od2_status_t error, uint32_t os_error)
 {
-    control_command_history_entry_t *entry = prv_find_command_history(command);
-
-    if (command->request_text[0] == '\0') {
-        return;
-    }
-    if (entry != NULL && entry->fingerprint != prv_command_fingerprint(command)) {
-        return;
-    }
-    if (entry == NULL) {
-        entry                 = &command_history_[command_history_next_];
-        command_history_next_ = (command_history_next_ + 1U) % CONTROL_COMMAND_HISTORY_SIZE;
-        *entry                = (control_command_history_entry_t){
-                           .used        = true,
-                           .source      = command->source,
-                           .request_id  = command->request_id,
-                           .fingerprint = prv_command_fingerprint(command),
-                           .action_id   = { 0 },
-        };
-        (void)snprintf(entry->action_id, sizeof(entry->action_id), "%s", command->request_text);
-    }
-    entry->error    = error;
-    entry->os_error = os_error;
+    od2_command_history_record(&command_history_, command, error, os_error);
 }
 
 /* 判断桌面服务是否已具备受理运动命令的运行时状态。 */
@@ -197,80 +136,18 @@ static void refresh_follow_tof_snapshot(void)
 /* 清除非随动 TOF 三帧中值历史，外伸方向变化或目标丢失后重新积累。 */
 static void prv_reset_tof_distance_history(void)
 {
-    tof_distance_history_count_     = 0U;
-    tof_distance_history_sample_ms_ = 0U;
+    od2_tof_filter_reset(&tof_filter_);
 }
 
 /* 读取新鲜 TOF 样本并做三帧中值滤波；明确近障立即返回，无有效样本返回 false。 */
 static bool prv_filtered_tof_distance(float *distance_mm, bool *too_close, uint32_t now_ms)
 {
     od2_tof_status_t status = { 0 };
-    if (distance_mm == NULL || too_close == NULL || !io_->read_tof(&status)) {
+    if (!distance_mm || !too_close || !io_->read_tof(&status)) {
         prv_reset_tof_distance_history();
         return false;
     }
-    bool     has_sample           = false;
-    bool     is_nearest_too_close = false;
-    float    nearest_mm           = NAN;
-    uint32_t nearest_sampled_ms   = 0U;
-    /* 遍历全部已安装槽位并取最近有效距离，明确近障优先于毫米值。 */
-    for (size_t index = 0U; index < status.slot_count; ++index) {
-        const od2_tof_slot_t *slot = &status.slots[index];
-        if (!slot->sample_present || !slot->ready || now_ms - slot->sampled_ms > CONTROL_TOF_SAMPLE_MAX_AGE_MS) {
-            continue;
-        }
-        if (slot->too_close) {
-            is_nearest_too_close = true;
-            nearest_sampled_ms   = slot->sampled_ms;
-            has_sample           = true;
-            break;
-        }
-        if (slot->distance_valid && isfinite(slot->distance_mm) && (!has_sample || slot->distance_mm < nearest_mm)) {
-            nearest_mm         = slot->distance_mm;
-            nearest_sampled_ms = slot->sampled_ms;
-            has_sample         = true;
-        }
-    }
-    if (!has_sample) {
-        prv_reset_tof_distance_history();
-        return false;
-    }
-    if (is_nearest_too_close) {
-        prv_reset_tof_distance_history();
-        *too_close   = true;
-        *distance_mm = 0.0F;
-        return true;
-    }
-    /* 仅在新帧到达时推进历史，20 ms 轮询重复读到同一帧不会重复计数。 */
-    if (tof_distance_history_count_ == 0U || nearest_sampled_ms != tof_distance_history_sample_ms_) {
-        if (tof_distance_history_count_ < CONTROL_TOF_HISTORY_FRAMES) {
-            ++tof_distance_history_count_;
-        }
-        for (size_t index = tof_distance_history_count_ - 1U; index > 0U; --index) {
-            tof_distance_history_mm_[index] = tof_distance_history_mm_[index - 1U];
-        }
-        tof_distance_history_mm_[0]     = nearest_mm;
-        tof_distance_history_sample_ms_ = nearest_sampled_ms;
-    }
-    if (tof_distance_history_count_ < CONTROL_TOF_HISTORY_FRAMES) {
-        return false;
-    }
-    float sorted[CONTROL_TOF_HISTORY_FRAMES];
-    for (size_t index = 0U; index < CONTROL_TOF_HISTORY_FRAMES; ++index) {
-        sorted[index] = tof_distance_history_mm_[index];
-    }
-    for (size_t left = 0U; left + 1U < CONTROL_TOF_HISTORY_FRAMES; ++left) {
-        for (size_t right = left + 1U; right < CONTROL_TOF_HISTORY_FRAMES; ++right) {
-            if (sorted[right] < sorted[left]) {
-                const float temporary = sorted[left];
-                sorted[left]          = sorted[right];
-                sorted[right]         = temporary;
-            }
-        }
-    }
-    *too_close   = false;
-    *distance_mm = sorted[CONTROL_TOF_HISTORY_FRAMES / 2U];
-    return true;
+    return od2_tof_filter_update(&tof_filter_, &status, distance_mm, too_close, now_ms);
 }
 
 /* 档位 4 当前为保留空操作，不启动运动或修改正在执行的档位。 */
@@ -1297,10 +1174,9 @@ bool od2_control_prepare(const od2_control_config_t *config, const od2_control_i
     if (!config || !io || !io->now_ms || !io->read_tof || !io->publish_view || !io->result || !io->outcome ||
         !io->state || !io->gear || !io->persist)
         return false;
-    io_ = io;
-    memset(command_history_, 0, sizeof(command_history_));
-    command_history_next_ = 0U;
-    app_stored_           = *config;
+    io_              = io;
+    command_history_ = (od2_command_history_t){ 0 };
+    app_stored_      = *config;
     const od2_status_t pressure_error =
         od2_pressure_guard_start(config->pressure_read, config->pressure_delta_raw, config->pressure_restore_error);
     if (pressure_error != OD2_OK) {

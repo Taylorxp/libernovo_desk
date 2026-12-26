@@ -1,0 +1,68 @@
+/** @file od2_command_history.c @brief 单写者固定环形历史；独立于业务分发、通信路由和持久化。 */
+#include "od2_command_history.h"
+
+#include <stdio.h>
+#include <string.h>
+
+uint32_t od2_command_history_fingerprint(const od2_command_t *command)
+{
+    uint32_t       hash = 2166136261U;
+    uint32_t       bits;
+    const uint32_t values[] = {
+        (uint32_t)command->type,
+        (uint32_t)command->int_value,
+        (uint32_t)command->bool_value,
+    };
+
+    memcpy(&bits, &command->float_value, sizeof(bits));
+    for (size_t index = 0U; index < sizeof(values) / sizeof(values[0]); ++index) {
+        hash = (hash ^ values[index]) * 16777619U;
+    }
+    hash = (hash ^ bits) * 16777619U;
+    for (size_t index = 0U; command->request_text[index] != '\0'; ++index) {
+        hash = (hash ^ (uint8_t)command->request_text[index]) * 16777619U;
+    }
+    return hash;
+}
+
+control_command_history_entry_t *od2_command_history_find(od2_command_history_t *history, const od2_command_t *command)
+{
+    if (command->request_text[0] == '\0') {
+        return NULL;
+    }
+    for (size_t index = 0U; index < CONTROL_COMMAND_HISTORY_SIZE; ++index) {
+        control_command_history_entry_t *entry = &history->entries[index];
+
+        if (entry->used && entry->source == command->source && strcmp(entry->action_id, command->request_text) == 0) {
+            return entry;
+        }
+    }
+    return NULL;
+}
+
+void od2_command_history_record(
+    od2_command_history_t *history, const od2_command_t *command, od2_status_t error, uint32_t os_error)
+{
+    control_command_history_entry_t *entry = od2_command_history_find(history, command);
+
+    if (command->request_text[0] == '\0') {
+        return;
+    }
+    if (entry != NULL && entry->fingerprint != od2_command_history_fingerprint(command)) {
+        return;
+    }
+    if (entry == NULL) {
+        entry         = &history->entries[history->next];
+        history->next = (history->next + 1U) % CONTROL_COMMAND_HISTORY_SIZE;
+        *entry        = (control_command_history_entry_t){
+                   .used        = true,
+                   .source      = command->source,
+                   .request_id  = command->request_id,
+                   .fingerprint = od2_command_history_fingerprint(command),
+                   .action_id   = { 0 },
+        };
+        (void)snprintf(entry->action_id, sizeof(entry->action_id), "%s", command->request_text);
+    }
+    entry->error    = error;
+    entry->os_error = os_error;
+}
