@@ -156,6 +156,33 @@ static void report_unpair_(uint32_t generation, od2_unpair_event_t event, uint32
     apply_unpair_work_(work);
 }
 
+/**
+ * @brief 断开会话与解绑请求受理共享线性化点，禁止在线请求越过断链取消变成离线清理。
+ * @note 锁顺序 unpair_lock_ -> session_lock_；session_advance 只更新事实，不触发 hook/SDK。
+ */
+static od2_ble_unpair_phase_t close_session_(void)
+{
+    portENTER_CRITICAL(&unpair_lock_);
+    const bool                   was_connected = od2_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE;
+    const od2_ble_unpair_phase_t phase         = unpair_.status.phase;
+    const uint32_t               session       = od2_ble_session_advance(BLE_HS_CONN_HANDLE_NONE);
+    unsigned                     work          = OD2_UNPAIR_NO_WORK;
+    if (was_connected && started_) {
+        const od2_unpair_result_t result = {
+            .generation = unpair_.status.generation,
+            .event      = OD2_UNPAIR_DISCONNECTED,
+        };
+        work = od2_unpair_report(&unpair_, &result);
+    }
+    mtu_                    = BLE_ATT_MTU_DFLT;
+    mtu_exchange_requested_ = false;
+    mtu_retry_pending_      = false;
+    portEXIT_CRITICAL(&unpair_lock_);
+    hooks_->session_changed(session);
+    apply_unpair_work_(work);
+    return phase;
+}
+
 /* 用 NimBLE 连接通道实际 MTU 修正本地缓存，避免 GAP 更新事件丢失后永久停在 23。 */
 static uint16_t prv_sync_negotiated_mtu(uint16_t connection)
 {
@@ -546,20 +573,10 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         const bool is_active_connection = event->disconnect.conn.conn_handle == od2_ble_session_connection();
         prv_log_connection_state("BLE disconnected", &event->disconnect.conn, event->disconnect.reason);
         if (is_active_connection) {
-            uint32_t                     generation = 0U;
-            const od2_ble_unpair_phase_t phase      = od2_ble_unpair_phase(&generation);
-            advance_session(BLE_HS_CONN_HANDLE_NONE);
-            mtu_ = BLE_ATT_MTU_DFLT;
-            (void)od2_ble_session_set_subscription(od2_ble_session_connection(), false);
-            mtu_exchange_requested_ = false;
-            portENTER_CRITICAL(&unpair_lock_);
-            mtu_retry_pending_ = false;
-            portEXIT_CRITICAL(&unpair_lock_);
+            const od2_ble_unpair_phase_t phase = close_session_();
 #if CONFIG_APP_ENABLE_BLE_MESH
             hooks_->mesh_link(false);
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
-            /* 只向当前代次报告当前活动连接的断开；永不把阶段编号当作代次。 */
-            report_unpair_(generation, OD2_UNPAIR_DISCONNECTED, 0U);
             if (phase == OD2_BLE_UNPAIR_IDLE && ble_hs_synced())
                 (void)start_advertising();
         }
@@ -648,18 +665,7 @@ static void host_sync(void)
 /* Host 复位时关闭旧连接并记录原因。 */
 static void host_reset(int reason)
 {
-    if (od2_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE) {
-        uint32_t generation = 0U;
-        (void)od2_ble_unpair_phase(&generation);
-        report_unpair_(generation, OD2_UNPAIR_DISCONNECTED, 0U);
-    }
-    advance_session(BLE_HS_CONN_HANDLE_NONE);
-    mtu_ = BLE_ATT_MTU_DFLT;
-    (void)od2_ble_session_set_subscription(od2_ble_session_connection(), false);
-    mtu_exchange_requested_ = false;
-    portENTER_CRITICAL(&unpair_lock_);
-    mtu_retry_pending_ = false;
-    portEXIT_CRITICAL(&unpair_lock_);
+    (void)close_session_();
     APP_LOGW(TAG, "NimBLE Host reset reason=%d", reason);
 }
 

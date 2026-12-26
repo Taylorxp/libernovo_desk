@@ -34,13 +34,14 @@ typedef int esp_err_t;
 #define APP_LOGD(...) ((void)0)
 #define APP_LOGI(...) ((void)0)
 #define APP_LOGW(...) ((void)0)
-#define portENTER_CRITICAL(p) do {assert((p)==&unpair_lock_ && !locked);locked=true;} while(0)
-#define portEXIT_CRITICAL(p) do {assert((p)==&unpair_lock_ && locked);locked=false;} while(0)
+#define portENTER_CRITICAL(p) enter_lock(p)
+#define portEXIT_CRITICAL(p) exit_lock(p)
 struct ble_npl_event { int unused; };
 struct link {uint16_t conn_handle;};
 struct gap {unsigned type;struct {struct link conn;int reason;}disconnect;};
 static od2_unpair_owner_t unpair_;
 static int unpair_lock_;
+static bool inject_before_lock,inject_after_unlock,injected_online;
 static bool locked,started_,synced=true,in_host,host_pending,mtu_exchange_requested_,mtu_retry_pending_,tx_fail;
 static int adv_status,terminate_status,clear_status;
 static uint32_t now_ms,session=400;
@@ -54,8 +55,26 @@ uint16_t od2_ble_negotiated_mtu(void){return mtu_;}
 uint32_t od2_ble_session_generation(void){assert(!locked);return session;}
 static void schedule_maintenance(void){assert(!locked);host_pending=true;}
 static bool wake_host(void){assert(!locked);return true;}
+static uint32_t od2_ble_session_advance(uint16_t h){
+    assert(locked && h==BLE_HS_CONN_HANDLE_NONE);handle=h;return ++session;
+}
+static void session_changed(uint32_t g){assert(!locked && g==session);}
+static const od2_ble_host_hooks_t hooks={.session_changed=session_changed};
+static const od2_ble_host_hooks_t *hooks_=&hooks;
 static void advance_session(uint16_t h){handle=h;++session;}
-static bool od2_ble_session_set_subscription(uint16_t h,bool on){assert(h==handle && !on);return true;}
+static void inject(void){
+    injected_online=handle!=BLE_HS_CONN_HANDLE_NONE;
+    assert(od2_ble_host_request_unpair()==0);
+}
+static void enter_lock(int *p){
+    assert(p==&unpair_lock_ && !locked);
+    if(inject_before_lock){inject_before_lock=false;inject();}
+    locked=true;
+}
+static void exit_lock(int *p){
+    assert(p==&unpair_lock_ && locked);locked=false;
+    if(inject_after_unlock){inject_after_unlock=false;inject();}
+}
 static void prv_log_connection_state(const char *s,const struct link *l,int r){(void)s;(void)l;(void)r;}
 static bool ble_hs_synced(void){assert(in_host);return synced;}
 static void prv_request_mtu_exchange(uint16_t conn){assert(in_host&&!locked&&conn==handle);++probes;}
@@ -138,6 +157,19 @@ int main(void){
     synced=true;now_ms+=1000;tick_unpair(now_ms);host();tick_unpair(now_ms);
     assert(sends==saved&&od2_ble_host_take_unpair_success());reset_unpair_();
     od2_ble_unpair_notice_result(g,true,now_ms);check(OD2_BLE_UNPAIR_IDLE,"host_reset");
+    // The real GAP adapter's first lock/unlock is the linearization point.
+    // A concurrent P5 hand gesture immediately before close must be canceled.
+    advance_session(7);now_ms=13000;inject_before_lock=true;disconnect(7);
+    assert(injected_online&&!inject_before_lock);
+    check(OD2_BLE_UNPAIR_IDLE,"link_lost_before_drain");host();
+    tick_unpair(now_ms);assert(!host_pending);
+    // A gesture immediately after the atomic close sees no connection and is
+    // allowed to request offline-only cleanup. The callback must be outside every lock.
+    advance_session(7);inject_after_unlock=true;disconnect(7);
+    assert(!injected_online&&!inject_after_unlock);
+    check(OD2_BLE_UNPAIR_PREPARING,"prepare_host");
+    tick_unpair(now_ms);host();host();assert(od2_ble_host_take_unpair_success());
+    reset_unpair_();
     // Generation zero is never issued even when the counter wraps.
     unpair_.status.generation=UINT32_MAX;assert(begin()==1);
     puts("PASS: unpair owner, actual GAP/Host/Access adapters: stale TX/drain, disconnect, wrapped deadlines, MTU, retry, clear and settle");
@@ -146,7 +178,7 @@ int main(void){
 '''
 
 functions = ["od2_ble_unpair_phase", "od2_ble_unpair_status", "reset_unpair_", "apply_unpair_work_", "report_unpair_",
-             "run_unpair_clear_", "unpair_host_event", "od2_ble_host_request_unpair", "od2_ble_unpair_poll", "od2_ble_unpair_notice_result",
+             "close_session_", "run_unpair_clear_", "unpair_host_event", "od2_ble_host_request_unpair", "od2_ble_unpair_poll", "od2_ble_unpair_notice_result",
              "host_tx_drained", "od2_ble_host_take_unpair_success"]
 arm = HOST.split("case BLE_GAP_EVENT_DISCONNECT:", 1)[1].split("case BLE_GAP_EVENT_REPEAT_PAIRING:", 1)[0]
 cc = shutil.which("gcc") or shutil.which("clang")
