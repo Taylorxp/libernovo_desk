@@ -81,6 +81,7 @@ static od2_pressure_guard_snapshot_t telemetry_ = {
     .filtered_b_raw = -1,
     .baseline_a_raw = -1,
     .baseline_b_raw = -1,
+    .diagnostic     = { .sample_age_ms = UINT32_MAX },
 };
 static osal_critical_t telemetry_lock_ = OSAL_CRITICAL_INITIALIZER;
 
@@ -113,7 +114,7 @@ static pressure_film_manual_calibration_t *prv_manual_calibration_state(uint8_t 
 /* 判断小桌板位置帧是否可用于停稳确认；按带符号差值容忍另一任务晚 1~2 ms 写入的未来时间戳。 */
 
 /* 判断触发通道的原始采样仍在时限内。 */
-static bool prv_pressure_sample_is_fresh(uint32_t now_ms)
+static uint8_t prv_present_mask(void)
 {
     uint8_t present_mask = 0U;
 
@@ -123,6 +124,13 @@ static bool prv_pressure_sample_is_fresh(uint32_t now_ms)
     if (od2_pressure_raw_present(guard_.signal_b.raw)) {
         present_mask |= OD2_PRESSURE_CHANNEL_B_MASK;
     }
+    return present_mask;
+}
+
+static bool prv_pressure_sample_is_fresh(uint32_t now_ms)
+{
+    const uint8_t present_mask = prv_present_mask();
+
     if (present_mask == 0U || now_ms - guard_.sampled_ms > PRESSURE_FILM_SAMPLE_TIMEOUT_MS) {
         return false;
     }
@@ -399,16 +407,16 @@ static void prv_sample_once(uint32_t now_ms)
 }
 
 /* 返回当前保护阶段名称。 */
-static const char *prv_phase_name(pressure_film_phase_t phase)
+static const char *prv_phase_name(od2_pressure_phase_t phase)
 {
     switch (phase) {
-    case PRESSURE_FILM_PHASE_IDLE:
+    case OD2_PRESSURE_PHASE_IDLE:
         return "idle";
-    case PRESSURE_FILM_PHASE_RETRACTING:
+    case OD2_PRESSURE_PHASE_RETRACTING:
         return "retracting";
-    case PRESSURE_FILM_PHASE_STOPPING_TRAY:
+    case OD2_PRESSURE_PHASE_STOPPING_TRAY:
         return "stopping_tray";
-    case PRESSURE_FILM_PHASE_FAILED:
+    case OD2_PRESSURE_PHASE_FAILED:
         return "failed";
     default:
         return "unknown";
@@ -418,7 +426,7 @@ static const char *prv_phase_name(pressure_film_phase_t phase)
 /** @brief 仅在 Control 上下文读取保护/手动校准事务状态。 */
 bool od2_pressure_guard_maintenance_safe(void)
 {
-    return is_started_ && guard_.transaction.phase == PRESSURE_FILM_PHASE_IDLE && !guard_.manual_a.active &&
+    return is_started_ && guard_.transaction.phase == OD2_PRESSURE_PHASE_IDLE && !guard_.manual_a.active &&
            !guard_.manual_b.active;
 }
 
@@ -509,7 +517,7 @@ bool od2_pressure_guard_blocks_command(const od2_command_t *command)
     if (!is_started_ || command == NULL) {
         return false;
     }
-    if (guard_.transaction.phase == PRESSURE_FILM_PHASE_IDLE) {
+    if (guard_.transaction.phase == OD2_PRESSURE_PHASE_IDLE) {
         if (prv_command_is_motion(command)) {
             od2_pressure_calibration_reset(&guard_.calibration_a);
             od2_pressure_calibration_reset(&guard_.calibration_b);
@@ -552,8 +560,8 @@ void od2_pressure_guard_set_protection_enabled(bool protection_enabled)
     APP_LOGI(TAG, "Pressure protection temporary switch enabled=%u", (unsigned)protection_enabled);
 }
 
-/* 控制任务每拍末尾把滤波值、基准和触发偏差发布到自旋锁保护的遥测快照。 */
-static void prv_publish_telemetry(void)
+/* 波形取值保持在原采样拍内位置，推进保护/校准后再与事务证据一次发布。 */
+static od2_pressure_guard_snapshot_t prv_capture_waveform(void)
 {
     const int32_t                 filtered_a = prv_filtered_raw(0U);
     const int32_t                 filtered_b = prv_filtered_raw(1U);
@@ -569,8 +577,34 @@ static void prv_publish_telemetry(void)
          .delta_raw = guard_.delta_raw,
     };
 
+    return telemetry;
+}
+
+/* 证据取自本拍已推进完成的状态，而不是推测的下一阶段。 */
+static void prv_publish_telemetry(od2_pressure_guard_snapshot_t *telemetry, uint32_t now_ms)
+{
+    telemetry->diagnostic = (od2_pressure_diagnostic_t){
+        .phase                     = guard_.transaction.phase,
+        .last_failure              = guard_.transaction.last_failure,
+        .last_failure_ms           = guard_.transaction.last_failure_ms,
+        .last_failure_trigger_mask = guard_.transaction.last_failure_trigger_mask,
+        .sample_age_ms             = now_ms - guard_.sampled_ms,
+        .trigger_mask              = guard_.transaction.trigger_mask,
+        .rearm_mask                = guard_.transaction.rearm_mask,
+        .candidate_mask            = guard_.trigger_candidate_mask,
+        .confirm_count             = guard_.trigger_confirm_count,
+        .calibrating_mask          = (uint8_t)((guard_.manual_a.active ? OD2_PRESSURE_CHANNEL_A_MASK : 0U) |
+                                      (guard_.manual_b.active ? OD2_PRESSURE_CHANNEL_B_MASK : 0U)),
+        .baseline_ready_mask       = (uint8_t)((guard_.calibration_a.ready ? OD2_PRESSURE_CHANNEL_A_MASK : 0U) |
+                                         (guard_.calibration_b.ready ? OD2_PRESSURE_CHANNEL_B_MASK : 0U)),
+        .sample_present_mask       = prv_present_mask(),
+        .started                   = true,
+        .protection_enabled        = guard_.protection_enabled,
+        .sample_fresh              = prv_pressure_sample_is_fresh(now_ms),
+    };
+
     osal_critical_enter(&telemetry_lock_);
-    telemetry_ = telemetry;
+    telemetry_ = *telemetry;
     osal_critical_exit(&telemetry_lock_);
 }
 
@@ -612,7 +646,7 @@ od2_status_t od2_pressure_guard_calibrate(uint8_t channel_index)
     if (channel_index > 1U) {
         return OD2_ERR_INVALID_ARG;
     }
-    if (!is_started_ || guard_.transaction.phase != PRESSURE_FILM_PHASE_IDLE) {
+    if (!is_started_ || guard_.transaction.phase != OD2_PRESSURE_PHASE_IDLE) {
         return OD2_ERR_INVALID_STATE;
     }
     pressure_film_manual_calibration_t *manual = prv_manual_calibration_state(channel_index);
@@ -637,29 +671,12 @@ void od2_pressure_guard_snapshot(od2_pressure_guard_snapshot_t *snapshot)
     osal_critical_exit(&telemetry_lock_);
 }
 
-/* 推进一次采样和保护状态机；控制任务每 10 ms 调用，内部按 10 ms 采样。 */
-void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view, od2_pressure_guard_action_t *action)
+/* 推进保护、触发确认及校准；本函数返回后再发布同一拍观测。 */
+static void
+prv_step_guard(const od2_pressure_guard_view_t *view, bool sample_updated, od2_pressure_guard_action_t *action)
 {
-    if (action == NULL) {
-        return;
-    }
-    *action = (od2_pressure_guard_action_t){ 0 };
-    if (!is_started_ || view == NULL || view->desk == NULL || view->keyboard == NULL) {
-        return;
-    }
-    const uint32_t now_ms         = view->now_ms;
-    bool           sample_updated = false;
-
-    if (guard_.last_sample_try_ms == 0U || now_ms - guard_.last_sample_try_ms >= PRESSURE_FILM_SAMPLE_PERIOD_MS) {
-        guard_.last_sample_try_ms = now_ms;
-        prv_sample_once(now_ms);
-        sample_updated = true;
-    }
-    prv_log_status(now_ms);
-    /* 每拍发布一次遥测快照；协议任务按 10 ms 读取，滞后一拍基准不影响波形。 */
-    prv_publish_telemetry();
-
-    if (guard_.transaction.phase == PRESSURE_FILM_PHASE_IDLE) {
+    const uint32_t now_ms = view->now_ms;
+    if (guard_.transaction.phase == OD2_PRESSURE_PHASE_IDLE) {
         od2_pressure_transaction_observe_idle(&guard_.transaction, view);
         const uint8_t raw_trigger_mask = prv_obstacle_channel_mask();
         /* 临时关闭期间只屏蔽越限触发确认，采样、滤波、遥测和基准校准继续运行。 */
@@ -700,6 +717,31 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view, od2_pressure
     od2_pressure_transaction_step(&guard_.transaction, &input, action);
 }
 
+/* 推进一次采样和保护状态机；控制任务每 10 ms 调用，内部按 10 ms 采样。 */
+void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view, od2_pressure_guard_action_t *action)
+{
+    if (action == NULL) {
+        return;
+    }
+    *action = (od2_pressure_guard_action_t){ 0 };
+    if (!is_started_ || view == NULL || view->desk == NULL || view->keyboard == NULL) {
+        return;
+    }
+    const uint32_t now_ms         = view->now_ms;
+    bool           sample_updated = false;
+
+    if (guard_.last_sample_try_ms == 0U || now_ms - guard_.last_sample_try_ms >= PRESSURE_FILM_SAMPLE_PERIOD_MS) {
+        guard_.last_sample_try_ms = now_ms;
+        prv_sample_once(now_ms);
+        sample_updated = true;
+    }
+    prv_log_status(now_ms);
+    od2_pressure_guard_snapshot_t telemetry = prv_capture_waveform();
+
+    prv_step_guard(view, sample_updated, action);
+    prv_publish_telemetry(&telemetry, now_ms);
+}
+
 /* 启动保护组件；从 NVS 恢复触发偏差，仅初始化静态状态，不创建任何资源。 */
 od2_status_t od2_pressure_guard_start(od2_pressure_read_t read, uint16_t stored_raw, od2_status_t restore_error)
 {
@@ -714,7 +756,7 @@ od2_status_t od2_pressure_guard_start(od2_pressure_read_t read, uint16_t stored_
                 .signal_a           = { .filtered_q8 = -1, .history = { -1, -1, -1, -1 }, .raw = -1 },
                 .signal_b           = { .filtered_q8 = -1, .history = { -1, -1, -1, -1 }, .raw = -1 },
                 .delta_raw          = prv_restore_delta(stored_raw, restore_error),
-                .transaction        = { .phase = PRESSURE_FILM_PHASE_IDLE },
+                .transaction        = { .phase = OD2_PRESSURE_PHASE_IDLE },
                 .protection_enabled = true,
     };
     osal_critical_enter(&telemetry_lock_);
@@ -726,6 +768,7 @@ od2_status_t od2_pressure_guard_start(od2_pressure_read_t read, uint16_t stored_
         .baseline_a_raw = -1,
         .baseline_b_raw = -1,
         .delta_raw      = guard_.delta_raw,
+        .diagnostic     = { .sample_age_ms = UINT32_MAX, .started = true, .protection_enabled = true },
     };
     osal_critical_exit(&telemetry_lock_);
     is_started_ = true;
@@ -742,4 +785,8 @@ void od2_pressure_guard_stop(void)
 {
     guard_      = (pressure_film_guard_state_t){ 0 };
     is_started_ = false;
+    /* 生命周期结束后旧波形字段保持原行为，仅将诊断标记为已停机。 */
+    osal_critical_enter(&telemetry_lock_);
+    telemetry_.diagnostic = (od2_pressure_diagnostic_t){ .sample_age_ms = UINT32_MAX };
+    osal_critical_exit(&telemetry_lock_);
 }

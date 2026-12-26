@@ -89,7 +89,7 @@ void od2_pressure_transaction_start(
     /* 触发拍桌面方向决定控制器回退方向：上升触发期待高度下降，其余按下降触发处理。 */
     const bool triggered_up = (state->rearm_mask & PRESSURE_FILM_REARM_DESK_MASK) == 0U && view->desk->moving &&
                               (view->desk->moving_up || (!view->desk->moving_down && state->trend_ascending));
-    state->phase                 = stop_both ? PRESSURE_FILM_PHASE_RETRACTING : PRESSURE_FILM_PHASE_STOPPING_TRAY;
+    state->phase                 = stop_both ? OD2_PRESSURE_PHASE_RETRACTING : OD2_PRESSURE_PHASE_STOPPING_TRAY;
     state->trigger_ms            = view->now_ms;
     state->phase_started_ms      = view->now_ms;
     state->last_stop_emit_ms     = view->now_ms;
@@ -121,7 +121,7 @@ static void finish_transaction(od2_pressure_transaction_t *state, uint32_t now_m
                                      : (uint8_t)PRESSURE_FILM_REARM_TRAY_MASK;
 
     state->rearm_mask |= stopped_axes;
-    state->phase                 = PRESSURE_FILM_PHASE_IDLE;
+    state->phase                 = OD2_PRESSURE_PHASE_IDLE;
     state->trigger_ms            = now_ms;
     state->stop_desk             = false;
     state->trigger_mask          = 0U;
@@ -133,10 +133,37 @@ static void finish_transaction(od2_pressure_transaction_t *state, uint32_t now_m
     state->retract_expected_down = false;
 }
 
-static void fail_transaction(
-    od2_pressure_transaction_t *state, uint32_t now_ms, od2_pressure_guard_action_t *action, const char *reason)
+static const char *failure_name(od2_pressure_failure_t failure)
 {
-    state->phase = PRESSURE_FILM_PHASE_FAILED;
+    switch (failure) {
+    case OD2_PRESSURE_FAILURE_PRESSURE_UNAVAILABLE:
+        return "pressure sample unavailable during retract";
+    case OD2_PRESSURE_FAILURE_DESK_FAULT:
+        return "desk fault during retract";
+    case OD2_PRESSURE_FAILURE_RETRACT_TIMEOUT:
+        return "retract timeout";
+    case OD2_PRESSURE_FAILURE_DESK_FEEDBACK:
+        return "desk feedback unavailable during retract";
+    case OD2_PRESSURE_FAILURE_RETRACT_INEFFECTIVE:
+        return "retract command not effective";
+    case OD2_PRESSURE_FAILURE_TRAY_FAULT:
+        return "keyboard fault after stop";
+    case OD2_PRESSURE_FAILURE_TRAY_STOP_TIMEOUT:
+        return "tray stop timeout";
+    case OD2_PRESSURE_FAILURE_NONE:
+    default:
+        return "none";
+    }
+}
+
+static void fail_transaction(
+    od2_pressure_transaction_t *state, uint32_t now_ms, od2_pressure_guard_action_t *action,
+    od2_pressure_failure_t reason)
+{
+    state->phase                     = OD2_PRESSURE_PHASE_FAILED;
+    state->last_failure              = reason;
+    state->last_failure_ms           = now_ms;
+    state->last_failure_trigger_mask = state->trigger_mask;
     /* 失败态每秒重查一次恢复条件，不再依赖应用重启。 */
     state->phase_started_ms      = now_ms;
     state->last_recover_check_ms = now_ms;
@@ -144,7 +171,7 @@ static void fail_transaction(
     action->stop_desk            = state->stop_desk;
     action->stop_keyboard        = true;
     action->active               = true;
-    APP_LOGE(TAG, "Pressure protection failed: %s", reason);
+    APP_LOGE(TAG, "Pressure protection failed: %s", failure_name(reason));
 }
 
 static void handle_retracting(
@@ -156,21 +183,21 @@ static void handle_retracting(
     const uint32_t                   elapsed_ms = view->now_ms - state->phase_started_ms;
 
     if (!input->pressure_fresh) {
-        fail_transaction(state, view->now_ms, action, "pressure sample unavailable during retract");
+        fail_transaction(state, view->now_ms, action, OD2_PRESSURE_FAILURE_PRESSURE_UNAVAILABLE);
         return;
     }
     if (desk->error_valid && desk->error_code != 0U) {
-        fail_transaction(state, view->now_ms, action, "desk fault during retract");
+        fail_transaction(state, view->now_ms, action, OD2_PRESSURE_FAILURE_DESK_FAULT);
         return;
     }
     if (elapsed_ms >= PRESSURE_FILM_RETRACT_TIMEOUT_MS) {
-        fail_transaction(state, view->now_ms, action, "retract timeout");
+        fail_transaction(state, view->now_ms, action, OD2_PRESSURE_FAILURE_RETRACT_TIMEOUT);
         return;
     }
     if (!od2_pressure_desk_feedback_fresh(desk, view->now_ms, PRESSURE_FILM_FEEDBACK_TIMEOUT_MS)) {
         /* 回退刚下发时桌面首帧尚未返回；观察窗口内继续等待，超时才判失败。 */
         if (elapsed_ms >= PRESSURE_FILM_RETRACT_START_WINDOW_MS) {
-            fail_transaction(state, view->now_ms, action, "desk feedback unavailable during retract");
+            fail_transaction(state, view->now_ms, action, OD2_PRESSURE_FAILURE_DESK_FEEDBACK);
         }
         return;
     }
@@ -182,7 +209,7 @@ static void handle_retracting(
 
     if (!retract_seen) {
         if (elapsed_ms >= PRESSURE_FILM_RETRACT_START_WINDOW_MS) {
-            fail_transaction(state, view->now_ms, action, "retract command not effective");
+            fail_transaction(state, view->now_ms, action, OD2_PRESSURE_FAILURE_RETRACT_INEFFECTIVE);
         }
         return;
     }
@@ -236,7 +263,7 @@ static void handle_stopping_tray(
         state->tray_still_sampled_ms = keyboard->sampled_ms;
         if (keyboard->sampled_ms - state->tray_still_since_ms >= PRESSURE_FILM_STOP_STABLE_MS) {
             if (keyboard->fault) {
-                fail_transaction(state, view->now_ms, action, "keyboard fault after stop");
+                fail_transaction(state, view->now_ms, action, OD2_PRESSURE_FAILURE_TRAY_FAULT);
                 return;
             }
             APP_LOGI(TAG, "Pressure protection tray stopped position=%.1f", (double)keyboard->position_mm);
@@ -246,7 +273,7 @@ static void handle_stopping_tray(
         }
     }
     if (view->now_ms - state->phase_started_ms >= PRESSURE_FILM_STOP_TIMEOUT_MS) {
-        fail_transaction(state, view->now_ms, action, "tray stop timeout");
+        fail_transaction(state, view->now_ms, action, OD2_PRESSURE_FAILURE_TRAY_STOP_TIMEOUT);
     }
 }
 
@@ -291,7 +318,7 @@ static void handle_failed(
 
 void od2_pressure_transaction_note_motion(od2_pressure_transaction_t *state, const od2_command_t *command)
 {
-    if (command == NULL || state->phase != PRESSURE_FILM_PHASE_IDLE) {
+    if (command == NULL || state->phase != OD2_PRESSURE_PHASE_IDLE) {
         return;
     }
     const uint8_t previous_mask = state->rearm_mask;
@@ -338,7 +365,7 @@ void od2_pressure_transaction_step(
     if (state->force_stop_requested) {
         state->force_stop_requested = false;
         /* 失败态也接受停止命令立即解除，避免只能断电重启。 */
-        if (state->phase == PRESSURE_FILM_PHASE_FAILED) {
+        if (state->phase == OD2_PRESSURE_PHASE_FAILED) {
             action->stop_desk     = state->stop_desk;
             action->stop_keyboard = true;
             finish_transaction(state, now_ms);
@@ -346,7 +373,7 @@ void od2_pressure_transaction_step(
             APP_LOGI(TAG, "Pressure protection failed state cleared by stop command");
             return;
         }
-        if (state->stop_desk || state->phase == PRESSURE_FILM_PHASE_RETRACTING) {
+        if (state->stop_desk || state->phase == OD2_PRESSURE_PHASE_RETRACTING) {
             /* 原生回退同样由停止命令取消，并补发急停确保两轴停止。 */
             action->stop_desk     = true;
             action->stop_keyboard = true;
@@ -358,16 +385,16 @@ void od2_pressure_transaction_step(
     }
     action->active = true;
     switch (state->phase) {
-    case PRESSURE_FILM_PHASE_RETRACTING:
+    case OD2_PRESSURE_PHASE_RETRACTING:
         handle_retracting(state, input, action);
         break;
-    case PRESSURE_FILM_PHASE_STOPPING_TRAY:
+    case OD2_PRESSURE_PHASE_STOPPING_TRAY:
         handle_stopping_tray(state, input, action);
         break;
-    case PRESSURE_FILM_PHASE_FAILED:
+    case OD2_PRESSURE_PHASE_FAILED:
         handle_failed(state, input, action);
         break;
-    case PRESSURE_FILM_PHASE_IDLE:
+    case OD2_PRESSURE_PHASE_IDLE:
     default:
         break;
     }
