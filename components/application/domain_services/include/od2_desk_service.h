@@ -8,9 +8,10 @@
 #include <stdint.h>
 
 #include "od2_contracts.h"
+#include "od2_device_ports.h"
 #include "od2_status.h"
 
-od2_status_t od2_desk_service_start(void);
+od2_status_t od2_desk_service_start(const od2_desk_port_t *port);
 void         od2_desk_service_stop(void);
 od2_status_t od2_desk_service_handle(const od2_command_t *command);
 void         od2_desk_service_tick(uint32_t now_ms);

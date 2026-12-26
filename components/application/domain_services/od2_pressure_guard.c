@@ -10,8 +10,7 @@
 #include <stdint.h>
 
 #include "app_log.h"
-#include "bsp_pressure_film.h"
-#include "od2_board.h"
+#include "od2_mechanics.h"
 #include "od2_persist_jobs.h"
 
 /** 压力膜保护参数；delta 沿用参考工程默认值，最终值需实机标定。 */
@@ -54,7 +53,8 @@ enum {
 /** 小桌板停稳位置容差，单位 mm。 */
 static const float tray_still_mm_ = 0.1F;
 
-static const char *TAG = "pressure_guard";
+static od2_pressure_read_t pressure_read_;
+static const char         *TAG = "pressure_guard";
 
 /** 压力保护事务阶段。 */
 typedef enum pressure_film_phase {
@@ -281,10 +281,10 @@ static bool prv_pressure_sample_is_fresh(uint32_t now_ms)
     uint8_t present_mask = 0U;
 
     if (prv_raw_is_present(guard_.raw_a)) {
-        present_mask |= BSP_PRESSURE_FILM_CHANNEL_A_MASK;
+        present_mask |= OD2_PRESSURE_CHANNEL_A_MASK;
     }
     if (prv_raw_is_present(guard_.raw_b)) {
-        present_mask |= BSP_PRESSURE_FILM_CHANNEL_B_MASK;
+        present_mask |= OD2_PRESSURE_CHANNEL_B_MASK;
     }
     if (present_mask == 0U || now_ms - guard_.sampled_ms > PRESSURE_FILM_SAMPLE_TIMEOUT_MS) {
         return false;
@@ -338,10 +338,10 @@ static uint8_t prv_obstacle_channel_mask(void)
     uint8_t mask = 0U;
 
     if (prv_channel_over_limit(0U, prv_filtered_raw(0U))) {
-        mask |= BSP_PRESSURE_FILM_CHANNEL_A_MASK;
+        mask |= OD2_PRESSURE_CHANNEL_A_MASK;
     }
     if (prv_channel_over_limit(1U, prv_filtered_raw(1U))) {
-        mask |= BSP_PRESSURE_FILM_CHANNEL_B_MASK;
+        mask |= OD2_PRESSURE_CHANNEL_B_MASK;
     }
     return mask;
 }
@@ -643,9 +643,9 @@ static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
     /* 越限门控按通道独立判断，避免某一路越限时阻止另一路正常跟踪基线。 */
     const uint8_t obstacle_mask = prv_obstacle_channel_mask();
     const bool    automatic_allowed_a =
-        feedback_valid && (((obstacle_mask & BSP_PRESSURE_FILM_CHANNEL_A_MASK) == 0U) || converge_ready);
+        feedback_valid && (((obstacle_mask & OD2_PRESSURE_CHANNEL_A_MASK) == 0U) || converge_ready);
     const bool automatic_allowed_b =
-        feedback_valid && (((obstacle_mask & BSP_PRESSURE_FILM_CHANNEL_B_MASK) == 0U) || converge_ready);
+        feedback_valid && (((obstacle_mask & OD2_PRESSURE_CHANNEL_B_MASK) == 0U) || converge_ready);
     if ((!automatic_allowed_a || !automatic_allowed_b) &&
         (calibration_gate_log_ms_ == 0U || view->now_ms - calibration_gate_log_ms_ >= 1000U)) {
         /* 诊断日志：限频输出越限门控状态、静止计时进度与 A/B 候选窗口，定位 B 路长期不提交原因。 */
@@ -684,9 +684,9 @@ static void prv_calibrate_stationary(const od2_pressure_guard_view_t *view)
 /* 采集一拍双路原始计数，并在采样缺口时清空滤波和候选。 */
 static void prv_sample_once(uint32_t now_ms)
 {
-    bsp_pressure_film_sample_t sample = { .raw_a = -1, .raw_b = -1 };
+    od2_pressure_sample_t sample = { .raw_a = -1, .raw_b = -1 };
 
-    (void)bsp_pressure_film_read(&sample);
+    (void)pressure_read_(&sample);
     const uint32_t gap_ms = now_ms - guard_.sampled_ms;
 
     if (guard_.sampled_ms != 0U && (gap_ms == 0U || gap_ms > PRESSURE_FILM_SAMPLE_TIMEOUT_MS)) {
@@ -1255,21 +1255,25 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view, od2_pressure
 }
 
 /* 启动保护组件；从 NVS 恢复触发偏差，仅初始化静态状态，不创建任何资源。 */
-od2_status_t od2_pressure_guard_start(void)
+od2_status_t od2_pressure_guard_start(od2_pressure_read_t read)
 {
     if (is_started_) {
         return OD2_OK;
     }
-    guard_ = (pressure_film_guard_state_t){
-        .filtered_a_q8      = -1,
-        .filtered_b_q8      = -1,
-        .median_a_history   = { -1, -1, -1, -1 },
-        .median_b_history   = { -1, -1, -1, -1 },
-        .raw_a              = -1,
-        .raw_b              = -1,
-        .delta_raw          = prv_load_delta_from_nvs(),
-        .phase              = PRESSURE_FILM_PHASE_IDLE,
-        .protection_enabled = true,
+    if (!read) {
+        return OD2_ERR_INVALID_ARG;
+    }
+    pressure_read_ = read;
+    guard_         = (pressure_film_guard_state_t){
+                .filtered_a_q8      = -1,
+                .filtered_b_q8      = -1,
+                .median_a_history   = { -1, -1, -1, -1 },
+                .median_b_history   = { -1, -1, -1, -1 },
+                .raw_a              = -1,
+                .raw_b              = -1,
+                .delta_raw          = prv_load_delta_from_nvs(),
+                .phase              = PRESSURE_FILM_PHASE_IDLE,
+                .protection_enabled = true,
     };
     osal_critical_enter(&telemetry_lock_);
     telemetry_ = (od2_pressure_guard_snapshot_t){

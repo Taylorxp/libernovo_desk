@@ -6,4 +6,4 @@ idf_component_register(
         "od2_pressure_guard.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts
-    PRIV_REQUIRES bsp jcb35n logging osal preferences)
+    PRIV_REQUIRES logging osal preferences)

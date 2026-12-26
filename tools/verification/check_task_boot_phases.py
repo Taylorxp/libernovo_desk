@@ -16,6 +16,7 @@ HARNESS = r"""
 #include "od2_control.h"
 #include "od2_control_console.h"
 #include "od2_desk_service.h"
+#include "od2_device_adapters.h"
 #include "od2_exchange.h"
 #include "od2_follow_service.h"
 #include "od2_hand_controller.h"
@@ -68,7 +69,12 @@ od2_status_t storage_backend_start(void){mark(STORE);return OD2_OK;}
 od2_platform_init_result_t od2_platform_init(void){
     mark(PLATFORM);return (od2_platform_init_result_t){.desk_uart=true,.tray_uart=true,.limit_gpio=true,.pressure_adc=true};
 }
-od2_status_t od2_desk_service_start(void){mark(DESK);return OD2_OK;}
+static const od2_desk_port_t fake_desk;
+static const od2_keypad_port_t fake_keypad;
+const od2_desk_port_t *od2_desk_device(void){return &fake_desk;}
+const od2_keypad_port_t *od2_keypad_device(void){return &fake_keypad;}
+bool od2_pressure_device_read(od2_pressure_sample_t *sample){(void)sample;return false;}
+od2_status_t od2_desk_service_start(const od2_desk_port_t *port){assert(port==&fake_desk);mark(DESK);return OD2_OK;}
 static const od2_keyboard_driver_t dummy;
 const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(const osal_worker_t *w){
     assert(row_id(w)==OD2_TASK_MOTOR);mark(ADAPTER);return &dummy;
@@ -82,9 +88,9 @@ od2_status_t od2_follow_service_start(void){mark(FOLLOW);return OD2_OK;}
 od2_status_t od2_control_register_console_commands(const od2_task_table_t *table){
     assert(table==&od2_tasks);mark(CONTROL_CONSOLE);return degraded?OD2_ERR_NO_MEM:OD2_OK;
 }
-od2_status_t od2_control_start(const osal_worker_t *w){return launch(w,OD2_TASK_CONTROL,CONTROL,false)?OD2_OK:OD2_FAIL;}
+od2_status_t od2_control_start(const osal_worker_t *w,od2_pressure_read_t read){assert(read==od2_pressure_device_read);return launch(w,OD2_TASK_CONTROL,CONTROL,false)?OD2_OK:OD2_FAIL;}
 void od2_control_stop(void){running[OD2_TASK_CONTROL]=false;}
-od2_status_t od2_hand_controller_start(void){mark(HAND);return OD2_OK;}
+od2_status_t od2_hand_controller_start(const od2_keypad_port_t *port){assert(port==&fake_keypad);mark(HAND);return OD2_OK;}
 od2_status_t od2_ble_start(void){mark(BLE);return OD2_OK;}
 od2_status_t od2_ble_register_console_commands(void){mark(BLE_CONSOLE);return OD2_OK;}
 od2_status_t od2_tof_service_start(const osal_worker_t *w){return launch(w,OD2_TASK_TOF,TOF,false)?OD2_OK:OD2_FAIL;}

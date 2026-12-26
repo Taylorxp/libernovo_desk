@@ -16,7 +16,6 @@
 #include "od2_events.h"
 #include "od2_exchange.h"
 #include "od2_follow_service.h"
-#include "od2_gn1650.h"
 #include "od2_work_pool.h"
 
 enum {
@@ -41,32 +40,33 @@ enum {
     HAND_CHILD_LOCK_CHORD_MASK = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3,
 };
 
-static const char *TAG = "hand_ctrl";
-static bool        started_;
-static uint8_t     stable_mask_;
-static uint8_t     last_raw_mask_;
-static uint8_t     last_reported_mask_;
-static uint32_t    raw_changed_ms_;
-static uint32_t    direction_refresh_ms_;
-static uint32_t    combo_started_ms_;
-static bool        child_locked_;
-static bool        combo_handled_;
-static bool        wait_all_released_;
-static uint8_t     gear_press_key_;
-static uint32_t    gear_press_started_ms_;
-static bool        gear_long_handled_;
-static uint32_t    gear_save_sequence_;
-static uint32_t    gear_save_flash_started_ms_;
-static uint8_t     gear_save_display_gear_;
-static uint32_t    down_at_bottom_since_ms_;
-static uint32_t    reset_display_sample_ms_;
-static bool        reset_display_active_;
-static bool        reset_reported_for_press_;
-static uint32_t    follow_display_until_ms_;
-static bool        follow_display_valid_;
-static bool        follow_toggle_armed_;
-static bool        child_lock_display_active_;
-static uint32_t    child_lock_display_until_ms_;
+static const od2_keypad_port_t *keypad_;
+static const char              *TAG = "hand_ctrl";
+static bool                     started_;
+static uint8_t                  stable_mask_;
+static uint8_t                  last_raw_mask_;
+static uint8_t                  last_reported_mask_;
+static uint32_t                 raw_changed_ms_;
+static uint32_t                 direction_refresh_ms_;
+static uint32_t                 combo_started_ms_;
+static bool                     child_locked_;
+static bool                     combo_handled_;
+static bool                     wait_all_released_;
+static uint8_t                  gear_press_key_;
+static uint32_t                 gear_press_started_ms_;
+static bool                     gear_long_handled_;
+static uint32_t                 gear_save_sequence_;
+static uint32_t                 gear_save_flash_started_ms_;
+static uint8_t                  gear_save_display_gear_;
+static uint32_t                 down_at_bottom_since_ms_;
+static uint32_t                 reset_display_sample_ms_;
+static bool                     reset_display_active_;
+static bool                     reset_reported_for_press_;
+static uint32_t                 follow_display_until_ms_;
+static bool                     follow_display_valid_;
+static bool                     follow_toggle_armed_;
+static bool                     child_lock_display_active_;
+static uint32_t                 child_lock_display_until_ms_;
 /* SW5 手势只由手控器任务推进，不在按键路径执行 BLE 编码或 NVS 操作。 */
 static struct {
     uint32_t pressed_ms;
@@ -139,7 +139,7 @@ static bool update_gear_save_flash(uint32_t now_ms)
         text[2] = (char)('0' + gear_save_display_gear_);
     }
     // 档位保存反馈不点亮小数点。
-    (void)od2_gn1650_display_text(text, 0U);
+    (void)keypad_->display(text, 0U);
     return true;
 }
 
@@ -228,7 +228,7 @@ static void update_display(uint32_t now_ms)
     if (unpair_gesture_.flashing) {
         const uint32_t phase = (now_ms - unpair_gesture_.flash_started_ms) / HAND_UNPAIR_FLASH_MS;
         if (phase < HAND_UNPAIR_FLASH_PHASES) {
-            (void)od2_gn1650_display_text((phase & 1U) == 0U ? "bLE" : "   ", 0U);
+            (void)keypad_->display((phase & 1U) == 0U ? "bLE" : "   ", 0U);
             return;
         }
         unpair_gesture_.flashing = false;
@@ -237,7 +237,7 @@ static void update_display(uint32_t now_ms)
     // 童锁提示窗口：上锁成功或锁定期间任意按键触发，2 秒内独占显示 LOC，到期自动回落。
     if (child_lock_display_active_) {
         if ((int32_t)(now_ms - child_lock_display_until_ms_) < 0) {
-            (void)od2_gn1650_display_text("LOC", 0U);
+            (void)keypad_->display("LOC", 0U);
             return;
         }
         child_lock_display_active_ = false;
@@ -247,7 +247,7 @@ static void update_display(uint32_t now_ms)
     (void)od2_desk_service_snapshot(&desk);
     update_reset_display_state(&desk, now_ms);
     if (reset_display_active_) {
-        (void)od2_gn1650_display_text("RST", 0U);
+        (void)keypad_->display("RST", 0U);
         return;
     }
     // 只提示桌面控制器故障；小桌板电机故障仍由 BLE/串口上报，暂不上三数码管。
@@ -259,7 +259,7 @@ static void update_display(uint32_t now_ms)
             last_fault_display_code_ = desk.error_code;
             APP_LOGI(TAG, "Desk fault display code=0x%02X text=%s", (unsigned)desk.error_code, fault_text);
         }
-        (void)od2_gn1650_display_text(fault_text, 0U);
+        (void)keypad_->display(fault_text, 0U);
         return;
     }
     if (!desk.error_valid || desk.error_code == 0U) {
@@ -272,7 +272,7 @@ static void update_display(uint32_t now_ms)
     if (follow_display_valid_ && (int32_t)(now_ms - follow_display_until_ms_) < 0) {
         od2_follow_status_t status  = { 0 };
         const bool          enabled = od2_follow_service_get_status(&status) && status.follow_enabled;
-        (void)od2_gn1650_display_text(enabled ? "ON " : "OFF", 0U);
+        (void)keypad_->display(enabled ? "ON " : "OFF", 0U);
         return;
     }
     follow_display_valid_      = false;
@@ -302,7 +302,7 @@ static void update_display(uint32_t now_ms)
         memcpy(last_display_text_, text, sizeof(last_display_text_));
         last_decimal_point_mask_ = decimal_point_mask;
     }
-    (void)od2_gn1650_display_text(text, decimal_point_mask);
+    (void)keypad_->display(text, decimal_point_mask);
 }
 
 /* 第一次短按松手显示当前随动状态，窗口内第二次短按松手切换模式。 */
@@ -583,7 +583,7 @@ static void hand_step(uint32_t now_ms)
 {
     poll_gear_save_result(now_ms);
     uint8_t raw_mask = 0U;
-    (void)od2_gn1650_read_keys(&raw_mask);
+    (void)keypad_->read_keys(&raw_mask);
     if (raw_mask != last_raw_mask_) {
         last_raw_mask_  = raw_mask;
         raw_changed_ms_ = now_ms;
@@ -632,12 +632,16 @@ static void hand_step(uint32_t now_ms)
     }
 }
 
-od2_status_t od2_hand_controller_start(void)
+od2_status_t od2_hand_controller_start(const od2_keypad_port_t *port)
 {
     if (started_) {
         return OD2_OK;
     }
-    const od2_status_t display_error = od2_gn1650_start();
+    if (!port || !port->start || !port->stop || !port->read_keys || !port->display) {
+        return OD2_ERR_INVALID_ARG;
+    }
+    keypad_                          = port;
+    const od2_status_t display_error = keypad_->start();
     if (display_error != OD2_OK) {
         return display_error;
     }
@@ -670,7 +674,7 @@ od2_status_t od2_hand_controller_start(void)
 
     if (!od2_work_pool_bind(OD2_WORK_HAND, hand_step)) {
         started_ = false;
-        od2_gn1650_stop();
+        keypad_->stop();
         return OD2_ERR_NO_MEM;
     }
     return OD2_OK;
@@ -702,5 +706,5 @@ void od2_hand_controller_stop(void)
     APP_LOGD(TAG, "SW5 gesture stopped status=%u", (unsigned)started_);
     wait_all_released_ = false;
     od2_exchange_hand_lock(false);
-    od2_gn1650_stop();
+    keypad_->stop();
 }

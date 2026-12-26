@@ -6,8 +6,7 @@
 #include "osal_api.h"
 
 #include "app_log.h"
-#include "drv_jcb35n_desk.h"
-#include "od2_board.h"
+#include "od2_mechanics.h"
 
 typedef enum desk_app_state {
     DESK_APP_STOPPED = 0,
@@ -26,18 +25,19 @@ enum {
     DESK_IDLE_QUERY_PERIOD_MS       = 1000U,
 };
 
-static const char         *TAG = "desk_app";
-static desk_app_state_t    state_;
-static od2_desk_snapshot_t snapshot_;
-static uint32_t            last_query_ms_;
-static uint32_t            motion_started_ms_;
-static uint32_t            manual_refresh_ms_;
-static uint32_t            fast_feedback_until_ms_;
-static uint32_t            startup_query_after_ms_;
-static bool                startup_query_sent_;
-static bool                startup_query_failure_logged_;
-static bool                started_;
-static osal_critical_t     snapshot_lock_ = OSAL_CRITICAL_INITIALIZER;
+static const char            *TAG = "desk_app";
+static const od2_desk_port_t *port_;
+static desk_app_state_t       state_;
+static od2_desk_snapshot_t    snapshot_;
+static uint32_t               last_query_ms_;
+static uint32_t               motion_started_ms_;
+static uint32_t               manual_refresh_ms_;
+static uint32_t               fast_feedback_until_ms_;
+static uint32_t               startup_query_after_ms_;
+static bool                   startup_query_sent_;
+static bool                   startup_query_failure_logged_;
+static bool                   started_;
+static osal_critical_t        snapshot_lock_ = OSAL_CRITICAL_INITIALIZER;
 
 /* 在锁内复制桌面快照，避免 BLE、手控器和诊断任务读到撕裂字段。 */
 static od2_desk_snapshot_t snapshot_copy(void)
@@ -73,7 +73,7 @@ static void send_startup_query_if_due(uint32_t now_ms)
         return;
     }
     last_query_ms_      = now_ms;
-    const bool accepted = drv_jcb35n_desk_query_sts();
+    const bool accepted = port_->send(OD2_DESK_OUTPUT_QUERY, 0U);
     if (accepted) {
         startup_query_sent_ = true;
         APP_LOGI(TAG, "Initial JCB35N status query sent after startup guard");
@@ -94,12 +94,13 @@ static bool refresh_manual_motion(uint32_t now_ms)
     if (now_ms - manual_refresh_ms_ < DESK_MANUAL_REFRESH_MS) {
         return true;
     }
-    const bool is_refreshed = state_ == DESK_APP_MANUAL_UP ? drv_jcb35n_desk_move_up() : drv_jcb35n_desk_move_down();
-    manual_refresh_ms_      = now_ms;
+    const bool is_refreshed =
+        state_ == DESK_APP_MANUAL_UP ? port_->send(OD2_DESK_OUTPUT_UP, 0U) : port_->send(OD2_DESK_OUTPUT_DOWN, 0U);
+    manual_refresh_ms_ = now_ms;
     if (is_refreshed) {
         return true;
     }
-    (void)drv_jcb35n_desk_emergency_stop();
+    (void)port_->send(OD2_DESK_OUTPUT_EMERGENCY_STOP, 0U);
     od2_desk_snapshot_t next = snapshot_copy();
     next.moving              = false;
     /* 续发失败停车后同步清除上下方向标记，避免残留方向误触发压力膜保护。 */
@@ -112,15 +113,15 @@ static bool refresh_manual_motion(uint32_t now_ms)
 }
 
 /* 处理一帧桌面反馈并按错误码锁存故障；错误码 0 或正常高度帧都清除故障标记。 */
-static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
+static void consume_feedback(uint32_t now_ms, const od2_desk_feedback_t *status)
 {
     od2_desk_snapshot_t next = snapshot_copy();
-    if (status->err_valid) {
+    if (status->error_valid) {
         const bool    previous_valid = next.error_valid;
         const uint8_t previous_code  = next.error_code;
         // 清错帧也要刷新时刻，但只有非零错误码才算当前存在故障。
-        next.error_valid      = status->raw_err != 0U;
-        next.error_code       = status->raw_err;
+        next.error_valid      = status->error_code != 0U;
+        next.error_code       = status->error_code;
         next.error_sampled_ms = now_ms;
         if (next.error_valid != previous_valid || next.error_code != previous_code) {
             if (next.error_valid) {
@@ -136,7 +137,7 @@ static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
             next.moving_up   = false;
             /* 同一故障仅首次出现或错误码变化时急停，避免每秒重复清空 RX 丢弃高度帧。 */
             if (!previous_valid || previous_code != next.error_code) {
-                (void)drv_jcb35n_desk_emergency_stop();
+                (void)port_->send(OD2_DESK_OUTPUT_EMERGENCY_STOP, 0U);
             }
         } else if (state_ == DESK_APP_FAULT) {
             // 清错帧确认控制器已无故障，退出故障态并恢复速度限制等命令入口。
@@ -155,7 +156,7 @@ static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
     }
     if (status->height_valid) {
         next.height_valid = true;
-        next.height_mm    = status->curr_height_mm;
+        next.height_mm    = status->height_mm;
         next.sampled_ms   = now_ms;
     }
     if (state_ == DESK_APP_MOVE_TO_HEIGHT && next.height_valid && next.height_mm >= next.target_mm - 3 &&
@@ -164,20 +165,24 @@ static void consume_feedback(uint32_t now_ms, const drv_jcb35n_sts_t *status)
         next.moving      = false;
         next.moving_down = false;
         next.moving_up   = false;
-        (void)drv_jcb35n_desk_stop();
+        (void)port_->send(OD2_DESK_OUTPUT_STOP, 0U);
         begin_fast_feedback_window(now_ms);
     }
     snapshot_store(&next);
 }
 
-od2_status_t od2_desk_service_start(void)
+od2_status_t od2_desk_service_start(const od2_desk_port_t *port)
 {
     if (started_) {
         return OD2_OK;
     }
-    if (!drv_jcb35n_desk_init()) {
+    if (!port || !port->start || !port->stop || !port->send || !port->poll) {
+        return OD2_ERR_INVALID_ARG;
+    }
+    if (!port->start()) {
         return OD2_FAIL;
     }
+    port_                             = port;
     const od2_desk_snapshot_t initial = { .online = true };
     snapshot_store(&initial);
     state_                        = DESK_APP_IDLE;
@@ -196,8 +201,8 @@ void od2_desk_service_stop(void)
     if (!started_) {
         return;
     }
-    (void)drv_jcb35n_desk_emergency_stop();
-    drv_jcb35n_desk_deinit();
+    (void)port_->send(OD2_DESK_OUTPUT_EMERGENCY_STOP, 0U);
+    port_->stop();
     od2_desk_snapshot_t next = snapshot_copy();
     next.online              = false;
     next.moving              = false;
@@ -224,10 +229,10 @@ od2_status_t od2_desk_service_handle(const od2_command_t *command)
     od2_desk_snapshot_t next   = snapshot_copy();
     switch (command->type) {
     case OD2_CMD_DESK_UP:
-        if (command->bool_value && !drv_jcb35n_desk_move_up()) {
+        if (command->bool_value && !port_->send(OD2_DESK_OUTPUT_UP, 0U)) {
             return OD2_FAIL;
         }
-        if (!command->bool_value && !drv_jcb35n_desk_stop()) {
+        if (!command->bool_value && !port_->send(OD2_DESK_OUTPUT_STOP, 0U)) {
             return OD2_FAIL;
         }
         state_             = command->bool_value ? DESK_APP_MANUAL_UP : DESK_APP_IDLE;
@@ -243,10 +248,10 @@ od2_status_t od2_desk_service_handle(const od2_command_t *command)
         }
         return OD2_OK;
     case OD2_CMD_DESK_DOWN:
-        if (command->bool_value && !drv_jcb35n_desk_move_down()) {
+        if (command->bool_value && !port_->send(OD2_DESK_OUTPUT_DOWN, 0U)) {
             return OD2_FAIL;
         }
-        if (!command->bool_value && !drv_jcb35n_desk_stop()) {
+        if (!command->bool_value && !port_->send(OD2_DESK_OUTPUT_STOP, 0U)) {
             return OD2_FAIL;
         }
         state_             = command->bool_value ? DESK_APP_MANUAL_DOWN : DESK_APP_IDLE;
@@ -262,7 +267,7 @@ od2_status_t od2_desk_service_handle(const od2_command_t *command)
         }
         return OD2_OK;
     case OD2_CMD_DESK_STOP:
-        if (!drv_jcb35n_desk_stop()) {
+        if (!port_->send(OD2_DESK_OUTPUT_STOP, 0U)) {
             return OD2_FAIL;
         }
         state_             = DESK_APP_IDLE;
@@ -275,7 +280,7 @@ od2_status_t od2_desk_service_handle(const od2_command_t *command)
         begin_fast_feedback_window(now_ms);
         return OD2_OK;
     case OD2_CMD_DESK_EMERGENCY_STOP:
-        if (!drv_jcb35n_desk_emergency_stop()) {
+        if (!port_->send(OD2_DESK_OUTPUT_EMERGENCY_STOP, 0U)) {
             return OD2_FAIL;
         }
         state_             = DESK_APP_IDLE;
@@ -291,7 +296,7 @@ od2_status_t od2_desk_service_handle(const od2_command_t *command)
         if (command->int_value < OD2_DESK_HEIGHT_MIN_MM || command->int_value > OD2_DESK_HEIGHT_MAX_MM) {
             return OD2_ERR_INVALID_ARG;
         }
-        if (!drv_jcb35n_desk_move_to_height((uint16_t)command->int_value)) {
+        if (!port_->send(OD2_DESK_OUTPUT_HEIGHT, (uint16_t)command->int_value)) {
             return OD2_FAIL;
         }
         next.target_mm = command->int_value;
@@ -307,7 +312,7 @@ od2_status_t od2_desk_service_handle(const od2_command_t *command)
         return OD2_OK;
     case OD2_CMD_DESK_MEMORY_RUN:
         if (command->int_value < 1 || command->int_value > 4 ||
-            !drv_jcb35n_desk_run_memory((uint8_t)command->int_value)) {
+            !port_->send(OD2_DESK_OUTPUT_MEMORY_RUN, (uint8_t)command->int_value)) {
             return OD2_ERR_INVALID_ARG;
         }
         state_      = DESK_APP_MOVE_TO_HEIGHT;
@@ -319,7 +324,7 @@ od2_status_t od2_desk_service_handle(const od2_command_t *command)
         return OD2_OK;
     case OD2_CMD_DESK_MEMORY_SAVE:
         if (command->int_value < 1 || command->int_value > 4 ||
-            !drv_jcb35n_desk_save_memory((uint8_t)command->int_value)) {
+            !port_->send(OD2_DESK_OUTPUT_MEMORY_SAVE, (uint8_t)command->int_value)) {
             return OD2_ERR_INVALID_ARG;
         }
         return OD2_OK;
@@ -328,16 +333,16 @@ od2_status_t od2_desk_service_handle(const od2_command_t *command)
             return OD2_ERR_INVALID_STATE;
         }
         return command->int_value >= 0 && command->int_value <= 255 &&
-                       drv_jcb35n_desk_set_spd_limit((uint8_t)command->int_value)
+                       port_->send(OD2_DESK_OUTPUT_SPEED_LIMIT, (uint8_t)command->int_value)
                    ? OD2_OK
                    : OD2_ERR_INVALID_ARG;
     case OD2_CMD_DESK_RUN_SPEED:
         return command->int_value >= 0 && command->int_value <= 255 &&
-                       drv_jcb35n_desk_set_run_spd((uint8_t)command->int_value)
+                       port_->send(OD2_DESK_OUTPUT_RUN_SPEED, (uint8_t)command->int_value)
                    ? OD2_OK
                    : OD2_ERR_INVALID_ARG;
     case OD2_CMD_DESK_OBSTACLE_RETRACT:
-        if (!drv_jcb35n_desk_obstacle_retract()) {
+        if (!port_->send(OD2_DESK_OUTPUT_OBSTACLE_RETRACT, 0U)) {
             return OD2_FAIL;
         }
         /* 退出手动续发状态，避免 200 ms 方向续发打断控制器自动回退。 */
@@ -369,7 +374,7 @@ void od2_desk_service_tick(uint32_t now_ms)
                                    : ((int32_t)(now_ms - fast_feedback_until_ms_) < 0 ? DESK_POST_MOTION_FAST_QUERY_MS
                                                                                       : DESK_IDLE_QUERY_PERIOD_MS);
     if (startup_query_sent_ && now_ms - last_query_ms_ >= period_ms) {
-        if (drv_jcb35n_desk_query_sts()) {
+        if (port_->send(OD2_DESK_OUTPUT_QUERY, 0U)) {
             last_query_ms_ = now_ms;
             /* 诊断日志：仅记录 1 Hz 静止查询发送时刻，用于对齐压力膜周期下拉。 */
             if (period_ms == DESK_IDLE_QUERY_PERIOD_MS) {
@@ -377,12 +382,12 @@ void od2_desk_service_tick(uint32_t now_ms)
             }
         }
     }
-    drv_jcb35n_sts_t status = { 0 };
-    if (drv_jcb35n_desk_poll_sts(&status)) {
+    od2_desk_feedback_t status = { 0 };
+    if (port_->poll(&status)) {
         consume_feedback(now_ms, &status);
     }
     if (state_ == DESK_APP_MOVE_TO_HEIGHT && now_ms - motion_started_ms_ > 60000U) {
-        (void)drv_jcb35n_desk_stop();
+        (void)port_->send(OD2_DESK_OUTPUT_STOP, 0U);
         od2_desk_snapshot_t next = snapshot_copy();
         next.moving              = false;
         /* 目标运动超时停车后清除方向标记。 */

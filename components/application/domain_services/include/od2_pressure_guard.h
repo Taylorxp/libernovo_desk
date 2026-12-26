@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "od2_contracts.h"
+#include "od2_device_ports.h"
 #include "od2_status.h"
 
 #ifdef __cplusplus
@@ -48,7 +49,7 @@ typedef struct od2_pressure_guard_snapshot {
  * @return 参数和编译配置有效时返回 `OD2_OK`。
  * @note 仅初始化静态状态，不创建任务、队列或动态内存。
  */
-od2_status_t od2_pressure_guard_start(void);
+od2_status_t od2_pressure_guard_start(od2_pressure_read_t read);
 
 /**
  * @brief 停止压力膜保护组件并清空基准、滤波和事务状态。

@@ -33,7 +33,7 @@ B `f84945a8`：Control 仲裁、固定类型路由和只读状态投影，快/�
 | [common/contracts](../components/common/contracts/) | 多个组件共享的不带执行资源的值类型和接口契约 | 不持有队列、线程或硬件；固定路由在 application/exchange |
 | [bsp](../components/bsp/) | 板级 GPIO/UART/I²C/ADC/USB 资源及 IDF 适配 | 不拥有动作事务，不把其他板的接线当作本板配置 |
 | [drivers](../components/drivers/) | 具体器件状态和通信所有权；[JCB35N](../components/drivers/jcb35n/) 和 [M0603](../components/drivers/m0603/) 各自维护[桌轴帧](../components/drivers/jcb35n/protocol.md)和[小桌板帧](../components/drivers/m0603/protocol.md)；桌轴只将[反馈值类型](../components/drivers/jcb35n/include/drv_jcb35n_status.h)公开。GN1650、GP2AP04VT 同样对自己的通信负责 | 不把电机私有协议升级为产品通用中间件；不同驱动不释放对方资源 |
-| [hardware/device](../components/hardware/device/) | 把具体小桌板驱动适配为领域接口，组织 TOF 设备采样 | 不解析 BLE/USB 命令，不替 Control 选择运动目标 |
+| [hardware/device](../components/hardware/device/) | 把 Desk、Tray、Keypad、Pressure Film 适配为领域端口，组织 TOF 设备采样 | 不解析 BLE/USB 命令，不替 Control 选择运动目标 |
 | [middleware](../components/middleware/) | 可复用的 Platform、OSAL、IPC、日志、存储机制与 DeskMessage 编解码；[BLE 线上编解码](../components/middleware/desk_ble_protocol/)独立于产品请求映射 | 不决定接不接受某个档位，不持有电机私有协议，不以入队冒充已持久化 |
 | [services/network](../components/services/network/) | 唯一 NimBLE Host 边界及 Mesh、OOB、OTA 的原生端口：GATT/GAP、广播、连接代、SDK 资源、模型/分区句柄及固定 hooks | 不把回调借来的内存交给异步工作者；SDK 接收一帧不代表电机已执行 |
 | [third_party](../components/third_party/) | 冻结的外部库及其出处；随具体器件交付的原厂 API 可就近保留在驱动下 | 不承载产品修补，不格式化或删除供应商声明 |
@@ -50,6 +50,10 @@ B `f84945a8`：Control 仲裁、固定类型路由和只读状态投影，快/�
 | [tasks](../components/application/tasks/) | 快/慢共享执行组和运行监督；成员仍由其领域所有者提供，执行组不成为设备或业务状态所有者 |
 
 新增模块时先确认状态/资源的唯一写者，再选目录及公开契约：新型号放在 drivers，经 hardware 适配；新增 BLE 产品请求从 access 经 exchange 进入 Control，而不是让 Host 反向依赖 Core。例外依赖应能在组件 CMake 与真实 include 中定位并说明原因。
+
+### 2.0 设备依赖反转
+
+组合根向桌面、手控及压力保护注入静态设备端口（`od2_device_ports.h`）；设备 adapter 独立映射具体器件操作和反馈。Desk 输出返回原驱动受理结果而不是运动完成；压力双路无效/饱和值和原采样节拍不变。Domain Services 不再直接依赖 BSP 或具体驱动。M0603 原有独立通信 owner 与 TOF 独立采样均保留。此阶段保留同步受理时序，后续由 Tasks/Exchange 收口业务输出和状态投影。
 
 ### 2.1 平台边界（机制可替换，产品契约不重定义）
 

@@ -16,6 +16,6 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "ble"
     REQUIRES contracts
-    PRIV_REQUIRES bsp cjson core desk_ble_protocol device domain_services exchange gn1650 logging m0603 network osal storage platform tasks)
+    PRIV_REQUIRES bsp cjson core desk_ble_protocol device domain_services exchange logging m0603 network osal storage platform tasks)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_APP_ENABLE_BLE_MESH=$<BOOL:${CONFIG_APP_ENABLE_BLE_MESH}>)

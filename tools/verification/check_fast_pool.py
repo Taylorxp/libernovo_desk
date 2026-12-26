@@ -86,6 +86,7 @@ HARNESS=r'''
 #include "od2_desk_service.h"
 #include "od2_follow_service.h"
 #include "od2_gn1650.h"
+#include "od2_device_adapters.h"
 #include "od2_work_pool.h"
 #include "od2_task_table.h"
 
@@ -244,8 +245,8 @@ int main(void){
     assert(od2_work_pool_bind(OD2_WORK_OTA,ota));
     assert(od2_work_pool_bind(OD2_WORK_MESH,mesh));
     assert(od2_work_pool_bind(OD2_WORK_PREFS,prefs));
-    assert(od2_hand_controller_start()==OD2_OK && device_starts==1);
-    assert(od2_hand_controller_start()==OD2_OK && device_starts==1);
+    assert(od2_hand_controller_start(od2_keypad_device())==OD2_OK && device_starts==1);
+    assert(od2_hand_controller_start(od2_keypad_device())==OD2_OK && device_starts==1);
     assert(od2_work_pool_bind(OD2_WORK_DIRECT,direct));
     assert(!od2_work_pool_bind(OD2_WORK_DIRECT,direct));
     active_scan=true;jump_gap=true;execute(5,330);
@@ -269,7 +270,7 @@ int main(void){
     assert(!pthread_join(slow,NULL));h=scan_count;b=ble_steps;
     od2_hand_controller_stop();od2_work_pool_unbind(OD2_WORK_DIRECT);
     assert(device_stops==1);execute(5,20);assert(scan_count==h && ble_steps==b);
-    assert(od2_hand_controller_start()==OD2_OK);execute(5,30);assert(scan_count>h);
+    assert(od2_hand_controller_start(od2_keypad_device())==OD2_OK);execute(5,30);assert(scan_count>h);
     od2_hand_controller_stop();assert(device_starts==2 && device_stops==2);
     /* Scheduler counters are not target wall-clock latency measurements. */
     assert(kicks && waits>100);
@@ -308,10 +309,10 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
     for name,content in HEADERS.items():
         p=d/name;p.parent.mkdir(exist_ok=True);p.write_text(content,encoding="utf-8")
     (d/"harness.c").write_text(HARNESS+"\n#define OD2_TEST_REAL_POOLS 1\n"+(COMP.parent/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"),encoding="utf-8")
-    names=("od2_work_pool.c","od2_hand_controller.c","od2_exchange.c","od2_ble_tx.c","desk_ble_frame.c","desk_ble_message.c")
+    names=("od2_keypad_device.c","od2_work_pool.c","od2_hand_controller.c","od2_exchange.c","od2_ble_tx.c","desk_ble_frame.c","desk_ble_message.c")
     headers=("osal_api.h","app_ipc_lock.h","od2_work_pool.h","od2_hand_controller.h","od2_exchange.h","od2_contracts.h","od2_ble_host.h",
              "od2_ble_tx.h","desk_ble_message.h","desk_ble_frame.h","od2_desk_service.h","od2_control.h",
-             "od2_follow_service.h","od2_ble.h","od2_gn1650.h")
+             "od2_follow_service.h","od2_ble.h","od2_gn1650.h","od2_device_adapters.h")
     cc=shutil.which("gcc") or shutil.which("clang")
     if not cc: raise SystemExit("Install a C11 host compiler")
     args=[cc,"-std=c11","-pthread","-Wall","-Wextra","-Werror","-Wno-unused-const-variable","-Wno-misleading-indentation",

@@ -6,7 +6,7 @@ import re
 FORBIDDEN = {
     "core": {"access", "driver", "network", "runtime"},
     "device": {"access", "core", "network", "runtime"},
-    "domain": {"access", "core", "network", "runtime"},
+    "domain": {"access", "core", "network", "runtime", "driver", "bsp"},
     "network": {"access", "core", "device", "domain", "driver", "preferences", "runtime"},
     "runtime": {"access", "core", "device", "domain", "driver", "network", "preferences"},
     "bsp": {"driver", "device", "core", "domain", "access", "network", "runtime", "preferences", "exchange"},

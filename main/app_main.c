@@ -9,6 +9,7 @@
 #include "od2_ble.h"
 #include "od2_contracts.h"
 #include "od2_desk_service.h"
+#include "od2_device_adapters.h"
 #include "od2_exchange.h"
 #include "od2_follow_service.h"
 #include "od2_hand_controller.h"
@@ -42,12 +43,12 @@ void app_main(void)
         platform.desk_uart && platform.tray_uart && platform.limit_gpio && platform.pressure_adc ? OD2_OK : OD2_FAIL);
     od2_supervisor_record(OD2_COMPONENT_DESK, platform.desk_uart ? OD2_OK : OD2_FAIL);
 
-    od2_supervisor_record(OD2_COMPONENT_DESK, od2_desk_service_start());
+    od2_supervisor_record(OD2_COMPONENT_DESK, od2_desk_service_start(od2_desk_device()));
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_MOTOR);
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_m0603_driver_adapter_register_console());
     od2_supervisor_record(OD2_COMPONENT_FOLLOW, od2_follow_service_start());
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_CONTROL);
-    od2_supervisor_record(OD2_COMPONENT_HAND_CONTROLLER, od2_hand_controller_start());
+    od2_supervisor_record(OD2_COMPONENT_HAND_CONTROLLER, od2_hand_controller_start(od2_keypad_device()));
     od2_supervisor_record(OD2_COMPONENT_BLE, od2_ble_start());
     od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_ble_register_console_commands());
     /* TOF 在 UI、终端和控制链就绪后初始化，失败只关闭自动跟随输入。 */

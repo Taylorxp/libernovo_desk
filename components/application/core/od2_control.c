@@ -1778,7 +1778,7 @@ void od2_control_run(void *context)
     /* 返回统一入口后由它确认退出并自挂起。 */
 }
 
-od2_status_t od2_control_start(const osal_worker_t *worker)
+od2_status_t od2_control_start(const osal_worker_t *worker, od2_pressure_read_t pressure_read)
 {
     if (!worker || worker->entry != od2_control_run || (task_ && task_ != worker))
         return OD2_ERR_INVALID_ARG;
@@ -1790,7 +1790,7 @@ od2_status_t od2_control_start(const osal_worker_t *worker)
     memset(command_history_, 0, sizeof(command_history_));
     command_history_next_ = 0U;
     (void)od2_app_stored_load(&app_stored_);
-    const od2_status_t pressure_error = od2_pressure_guard_start();
+    const od2_status_t pressure_error = od2_pressure_guard_start(pressure_read);
     if (pressure_error != OD2_OK) {
         APP_LOGW(TAG, "Pressure guard start failed: %s", od2_status_name(pressure_error));
     }

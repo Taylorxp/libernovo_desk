@@ -34,9 +34,6 @@ enum {
 #define OD2_TRAY_COMMAND_MAX_MM 225.0F
 /** 结构机械极限，仅由外伸堵转分类使用，单位毫米。 */
 #define OD2_TRAY_STRUCTURAL_MAX_MM 230.0F
-/** 桌面反馈和定高命令允许的高度范围，单位毫米。 */
-#define OD2_DESK_HEIGHT_MIN_MM 630
-#define OD2_DESK_HEIGHT_MAX_MM 1221
 /** 外伸堵转暂定电流和确认时间，待实机标定。 */
 #define OD2_TRAY_OUTWARD_STALL_CURRENT_MA 3000U
 #define OD2_TRAY_OUTWARD_STALL_CONFIRM_MS 500U

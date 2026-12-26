@@ -9,15 +9,7 @@
 
 #include "od2_status.h"
 
-typedef enum od2_hand_key {
-    OD2_HAND_KEY_NONE = 0,
-    OD2_HAND_KEY_SW1  = 1U << 0,
-    OD2_HAND_KEY_SW2  = 1U << 1,
-    OD2_HAND_KEY_SW3  = 1U << 2,
-    OD2_HAND_KEY_SW4  = 1U << 3,
-    OD2_HAND_KEY_SW5  = 1U << 4,
-    OD2_HAND_KEY_SW6  = 1U << 5,
-} od2_hand_key_t;
+#include "od2_device_ports.h"
 
 od2_status_t od2_gn1650_start(void);
 void         od2_gn1650_stop(void);
