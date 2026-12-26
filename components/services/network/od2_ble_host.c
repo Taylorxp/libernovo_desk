@@ -7,6 +7,7 @@
 #include "od2_ble_gatt.h"
 #include "od2_ble_security.h"
 #include "od2_ble_session.h"
+#include "od2_ble_unpair_state.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -71,11 +72,9 @@ static bool        mtu_retry_pending_;
 static atomic_bool started_;
 static char        device_name_[16];
 /* Host 事件串行执行断线和存储删除，临界区仅保护跨任务阶段。 */
-static struct ble_npl_event   unpair_event_;
-static portMUX_TYPE           unpair_lock_ = portMUX_INITIALIZER_UNLOCKED;
-static od2_ble_unpair_phase_t unpair_phase_;
-static uint32_t               unpair_generation_;
-static bool                   unpair_success_pending_;
+static struct ble_npl_event unpair_event_;
+static portMUX_TYPE         unpair_lock_ = portMUX_INITIALIZER_UNLOCKED;
+static od2_unpair_owner_t   unpair_;
 
 /* 同一静态 Host 事件承载 TX 和维护唤醒；业务负载与回执不会随唤醒合并。 */
 bool od2_npl_eventq_try_put(struct ble_npl_eventq *queue, struct ble_npl_event *event);
@@ -107,20 +106,54 @@ static void schedule_maintenance(void)
 od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *generation)
 {
     portENTER_CRITICAL(&unpair_lock_);
-    const od2_ble_unpair_phase_t phase = unpair_phase_;
+    const od2_ble_unpair_phase_t phase = unpair_.status.phase;
     if (generation != NULL) {
-        *generation = unpair_generation_;
+        *generation = unpair_.status.generation;
     }
     portEXIT_CRITICAL(&unpair_lock_);
     return phase;
 }
 
-/* 只在短临界区修改阶段，底层 BLE 和 NVS 操作在区外执行。 */
-static void set_unpair_phase(od2_ble_unpair_phase_t phase)
+void od2_ble_unpair_status(od2_ble_unpair_status_t *out)
+{
+    if (out == NULL)
+        return;
+    portENTER_CRITICAL(&unpair_lock_);
+    *out = unpair_.status;
+    portEXIT_CRITICAL(&unpair_lock_);
+    if (out->reason == NULL)
+        out->reason = "not_started";
+}
+
+static void reset_unpair_(void)
 {
     portENTER_CRITICAL(&unpair_lock_);
-    unpair_phase_ = phase;
+    od2_unpair_reset(&unpair_);
     portEXIT_CRITICAL(&unpair_lock_);
+}
+
+/** @brief 在阶段锁外执行 SDK 工作；事件重复或队列暂满由既有 Host 唤醒机制处理。 */
+static void apply_unpair_work_(unsigned work)
+{
+    if ((work & OD2_UNPAIR_WAKE_HOST) != 0U)
+        schedule_maintenance();
+    if ((work & OD2_UNPAIR_PROBE_DRAIN) != 0U) {
+        atomic_store(&io_.drain, true);
+        (void)wake_host();
+    }
+}
+
+static void report_unpair_(uint32_t generation, od2_unpair_event_t event, uint32_t now_ms)
+{
+    const od2_unpair_result_t result = { .generation = generation,
+                                         .event      = event,
+                                         .now_ms     = now_ms,
+                                         .session =
+                                             event == OD2_UNPAIR_PREPARED_ONLINE ? od2_ble_session_generation() : 0U };
+    portENTER_CRITICAL(&unpair_lock_);
+    const unsigned work = started_ ? od2_unpair_report(&unpair_, &result) : OD2_UNPAIR_NO_WORK;
+    portEXIT_CRITICAL(&unpair_lock_);
+    apply_unpair_work_(work);
 }
 
 /* 用 NimBLE 连接通道实际 MTU 修正本地缓存，避免 GAP 更新事件丢失后永久停在 23。 */
@@ -284,14 +317,31 @@ static int start_advertising(void)
     return od2_ble_adv_start(device_name_, gap_event);
 }
 
-/* 逐条删除电脑记录，仅保留本机 IRK 和业务 NVS；Mesh 数据由退网流程独立清理。 */
+/** @brief Host 专属资源操作：连接存在时只请求断开，后续事件中才删除本机记录。 */
+static void run_unpair_clear_(uint32_t generation)
+{
+    if (od2_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE) {
+        const int status = ble_gap_terminate(od2_ble_session_connection(), BLE_ERR_REM_USER_CONN_TERM);
+        APP_LOGI(TAG, "BLE unpair disconnect status=%d", status);
+        report_unpair_(
+            generation, status == 0 ? OD2_UNPAIR_TERMINATING : OD2_UNPAIR_DISCONNECT_RETRY,
+            (uint32_t)(esp_timer_get_time() / 1000));
+        return;
+    }
+    const int status = od2_ble_security_clear_bonds();
+    APP_LOGI(TAG, "BLE unpair local clear status=%d", status);
+    report_unpair_(
+        generation, status == 0 ? OD2_UNPAIR_CLEARED : OD2_UNPAIR_CLEAR_RETRY, (uint32_t)(esp_timer_get_time() / 1000));
+}
 
 /* 只在 NimBLE Host 事件线程执行；断线回调完成后再删除，防止旧连接重新存入密钥。 */
 static void unpair_host_event(struct ble_npl_event *event)
 {
     (void)event;
+    od2_ble_unpair_status_t state;
     portENTER_CRITICAL(&unpair_lock_);
-    const bool started = started_;
+    const bool started   = started_;
+    const bool have_work = od2_unpair_take_host(&unpair_, &state);
     portEXIT_CRITICAL(&unpair_lock_);
     if (!started) {
         return;
@@ -300,9 +350,12 @@ static void unpair_host_event(struct ble_npl_event *event)
         TAG, "Resources heap=%u min_heap=%u stack_hwm=%u buffers_free=%d buffers_total=%d",
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT),
         (unsigned)uxTaskGetStackHighWaterMark(NULL), os_msys_num_free(), os_msys_count());
-    const od2_ble_unpair_phase_t phase = od2_ble_unpair_phase(NULL);
-    /* 只有空闲和准备阶段补发 MTU，排空及删除阶段不得再新增传输。 */
-    if (phase == OD2_BLE_UNPAIR_IDLE || phase == OD2_BLE_UNPAIR_PREPARING) {
+    const od2_ble_unpair_phase_t phase = state.phase;
+    APP_LOGD(
+        TAG, "unpair generation=%lu phase=%u reason=%s timed=%u deadline_ms=%lu", (unsigned long)state.generation,
+        (unsigned)phase, state.reason, (unsigned)state.deadline_armed, (unsigned long)state.deadline_ms);
+    /* 通知之前可以补查 MTU；排空和删除后不能增加传输。 */
+    if (phase == OD2_BLE_UNPAIR_IDLE || phase == OD2_BLE_UNPAIR_PREPARING || phase == OD2_BLE_UNPAIR_READY) {
         if (od2_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE && mtu_ < DESK_BLE_ATT_MTU_MIN_BYTES) {
             prv_request_mtu_exchange(od2_ble_session_connection());
         }
@@ -312,7 +365,10 @@ static void unpair_host_event(struct ble_npl_event *event)
         (void)start_advertising();
         return;
     }
+    if (!have_work)
+        return;
     if (!ble_hs_synced()) {
+        report_unpair_(state.generation, OD2_UNPAIR_SYNC_WAIT, (uint32_t)(esp_timer_get_time() / 1000));
         APP_LOGW(TAG, "BLE unpair waiting for host sync phase=%u", (unsigned)phase);
         return;
     }
@@ -320,34 +376,15 @@ static void unpair_host_event(struct ble_npl_event *event)
         const int status = od2_ble_adv_stop();
         APP_LOGI(TAG, "BLE unpair prepared advertising_status=%d", status);
         if (status == 0) {
-            set_unpair_phase(OD2_BLE_UNPAIR_READY);
-            // 无在线连接时没有 GATT 发送通道，直接转入本地电脑配对记录清理。
-            if (od2_ble_session_connection() == BLE_HS_CONN_HANDLE_NONE) {
-                set_unpair_phase(OD2_BLE_UNPAIR_CLEARING);
-                schedule_maintenance();
-                APP_LOGW(TAG, "BLE unpair no connection; clearing local bonds");
-            }
+            const bool connected = od2_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE;
+            report_unpair_(state.generation, connected ? OD2_UNPAIR_PREPARED_ONLINE : OD2_UNPAIR_PREPARED_OFFLINE, 0U);
+        } else {
+            report_unpair_(state.generation, OD2_UNPAIR_ADV_RETRY, 0U);
         }
         return;
     }
-    if (phase != OD2_BLE_UNPAIR_CLEARING) {
-        return;
-    }
-    if (od2_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE) {
-        const int status = ble_gap_terminate(od2_ble_session_connection(), BLE_ERR_REM_USER_CONN_TERM);
-        APP_LOGI(TAG, "BLE unpair disconnect status=%d", status);
-        return;
-    }
-    const int status = od2_ble_security_clear_bonds();
-    APP_LOGI(TAG, "BLE unpair local clear status=%d", status);
-    if (status == 0) {
-        set_unpair_phase(OD2_BLE_UNPAIR_SETTLING);
-        /* 数码管只以本机密钥删除成功作为成功提示。 */
-        portENTER_CRITICAL(&unpair_lock_);
-        unpair_success_pending_ = true;
-        portEXIT_CRITICAL(&unpair_lock_);
-        APP_LOGI(TAG, "BLE direct advertising delayed after local clear");
-    }
+    if (phase == OD2_BLE_UNPAIR_CLEARING)
+        run_unpair_clear_(state.generation);
 }
 
 /* 手控器仅排队请求，已有请求合并；Host 未启动时明确拒绝。 */
@@ -355,10 +392,8 @@ esp_err_t od2_ble_host_request_unpair(void)
 {
     portENTER_CRITICAL(&unpair_lock_);
     const bool started = started_;
-    if (started && unpair_phase_ == OD2_BLE_UNPAIR_IDLE) {
-        ++unpair_generation_;
-        unpair_phase_ = OD2_BLE_UNPAIR_PREPARING;
-    }
+    if (started)
+        od2_unpair_begin(&unpair_);
     portEXIT_CRITICAL(&unpair_lock_);
     if (!started) {
         return ESP_ERR_INVALID_STATE;
@@ -368,25 +403,24 @@ esp_err_t od2_ble_host_request_unpair(void)
     return ESP_OK;
 }
 
-/* 单次通知入队成功后等待协议栈发送队列排空；发送失败由协议任务取消。 */
-/* 协议任务仅投递 Host 事件，准备广播、断线和删除均由 Host 串行执行。 */
-void od2_ble_unpair_kick(uint32_t generation)
+od2_ble_unpair_work_t od2_ble_unpair_poll(uint32_t now_ms)
 {
-    bool pending = false;
+    const bool mtu_ready = od2_ble_negotiated_mtu() >= DESK_BLE_ATT_MTU_MIN_BYTES;
     portENTER_CRITICAL(&unpair_lock_);
-    pending = started_ && generation == unpair_generation_ && unpair_phase_ != OD2_BLE_UNPAIR_IDLE;
+    const unsigned work       = started_ ? od2_unpair_tick(&unpair_, now_ms, mtu_ready) : OD2_UNPAIR_NO_WORK;
+    const uint32_t generation = unpair_.status.generation;
+    const uint32_t session    = unpair_.notice_session;
     portEXIT_CRITICAL(&unpair_lock_);
-    if (pending)
-        schedule_maintenance();
+    apply_unpair_work_(work);
+    return (od2_ble_unpair_work_t){ .generation     = generation,
+                                    .notice_session = session,
+                                    .started        = (work & OD2_UNPAIR_STARTED) != 0U,
+                                    .send_notice    = (work & OD2_UNPAIR_SEND_NOTICE) != 0U };
 }
-void od2_ble_unpair_notification_sent(uint32_t generation)
+
+void od2_ble_unpair_notice_result(uint32_t generation, bool sent, uint32_t now_ms)
 {
-    portENTER_CRITICAL(&unpair_lock_);
-    if (generation == unpair_generation_ && unpair_phase_ == OD2_BLE_UNPAIR_READY) {
-        unpair_phase_ = OD2_BLE_UNPAIR_DRAINING;
-    }
-    portEXIT_CRITICAL(&unpair_lock_);
-    APP_LOGI(TAG, "BLE unpair waiting tx drain generation=%lu", (unsigned long)generation);
+    report_unpair_(generation, sent ? OD2_UNPAIR_TX_SENT : OD2_UNPAIR_TX_FAILED, now_ms);
 }
 
 /* 在 Host 锁内核对 ATT、主机及控制器队列，确保断线前没有在途数据。 */
@@ -405,81 +439,18 @@ static bool host_tx_idle(void)
     return is_idle;
 }
 
-/* 发送前 MTU 不足时保留本轮维护状态，达到可发送阈值后由协议任务继续。 */
-void od2_ble_unpair_defer(uint32_t generation)
-{
-    bool pending = false;
-    portENTER_CRITICAL(&unpair_lock_);
-    if (generation == unpair_generation_ && unpair_phase_ != OD2_BLE_UNPAIR_IDLE) {
-        pending = true;
-    }
-    portEXIT_CRITICAL(&unpair_lock_);
-    APP_LOGW(
-        TAG, "BLE unpair deferred for MTU generation=%lu pending=%u", (unsigned long)generation, (unsigned)pending);
-}
-
-/* 只有当前连接的全部发送队列清空后才允许断线删除本机密钥。 */
+/** @brief 由 Host 实时观测控制器/ATT 全部排空后回报；迟到的观测不能触发清理。 */
 static void host_tx_drained(uint32_t generation)
 {
-    bool pending = false;
-    portENTER_CRITICAL(&unpair_lock_);
-    if (generation == unpair_generation_ && unpair_phase_ == OD2_BLE_UNPAIR_DRAINING) {
-        unpair_phase_ = OD2_BLE_UNPAIR_CLEARING;
-        pending       = started_;
-    }
-    portEXIT_CRITICAL(&unpair_lock_);
-    APP_LOGI(TAG, "BLE unpair tx queue empty generation=%lu pending=%u", (unsigned long)generation, (unsigned)pending);
-    if (pending) {
-        schedule_maintenance();
-    }
+    report_unpair_(generation, OD2_UNPAIR_DRAINED, (uint32_t)(esp_timer_get_time() / 1000));
 }
 
-/** @brief 仅申请检查。排空判据必须在 Host 实际检查后才能推进，不能以缓存代替。 */
-void od2_ble_unpair_check_drain(void)
-{
-    atomic_store(&io_.drain, true);
-    (void)wake_host();
-}
-/* 静默窗口结束后由 Host 事件恢复直连广播，协议任务不直接操作 NimBLE。 */
-void od2_ble_unpair_advertising_resume(uint32_t generation)
-{
-    bool resume = false;
-    portENTER_CRITICAL(&unpair_lock_);
-    if (generation == unpair_generation_ && unpair_phase_ == OD2_BLE_UNPAIR_SETTLING) {
-        unpair_phase_ = OD2_BLE_UNPAIR_IDLE;
-        resume        = started_;
-    }
-    portEXIT_CRITICAL(&unpair_lock_);
-    APP_LOGI(
-        TAG, "BLE advertising settle complete generation=%lu resume=%u", (unsigned long)generation, (unsigned)resume);
-    if (resume) {
-        schedule_maintenance();
-    }
-}
-
-/* 通知失败或队列排空超时恢复广播；本地密钥保持，等待下一次用户触发。 */
-void od2_ble_unpair_cancel(uint32_t generation)
-{
-    bool restore = false;
-    portENTER_CRITICAL(&unpair_lock_);
-    if (generation == unpair_generation_ && unpair_phase_ != OD2_BLE_UNPAIR_IDLE) {
-        unpair_phase_ = OD2_BLE_UNPAIR_IDLE;
-        restore       = started_;
-    }
-    portEXIT_CRITICAL(&unpair_lock_);
-    APP_LOGW(TAG, "BLE unpair cancelled generation=%lu restore=%u", (unsigned long)generation, (unsigned)restore);
-    if (restore) {
-        /* 恢复广播必须回到 Host 事件线程执行。 */
-        schedule_maintenance();
-    }
-}
 /* 手控器消费一次直连电脑密钥删除成功状态，再与 Mesh 退网结果组合提示。 */
 uint32_t od2_ble_host_take_unpair_success(void)
 {
     bool pending = false;
     portENTER_CRITICAL(&unpair_lock_);
-    pending                 = unpair_success_pending_;
-    unpair_success_pending_ = false;
+    pending = od2_unpair_take_success(&unpair_);
     portEXIT_CRITICAL(&unpair_lock_);
     return pending ? 1U : 0U;
 }
@@ -575,6 +546,8 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         const bool is_active_connection = event->disconnect.conn.conn_handle == od2_ble_session_connection();
         prv_log_connection_state("BLE disconnected", &event->disconnect.conn, event->disconnect.reason);
         if (is_active_connection) {
+            uint32_t                     generation = 0U;
+            const od2_ble_unpair_phase_t phase      = od2_ble_unpair_phase(&generation);
             advance_session(BLE_HS_CONN_HANDLE_NONE);
             mtu_ = BLE_ATT_MTU_DFLT;
             (void)od2_ble_session_set_subscription(od2_ble_session_connection(), false);
@@ -585,24 +558,10 @@ static int gap_event(struct ble_gap_event *event, void *argument)
 #if CONFIG_APP_ENABLE_BLE_MESH
             hooks_->mesh_link(false);
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
-        }
-        const od2_ble_unpair_phase_t unpair_phase = od2_ble_unpair_phase(NULL);
-        // 排空前主动断线或对端提前断链都会取消本轮，避免在途数据尚未完成时删除密钥。
-        if (is_active_connection && (unpair_phase == OD2_BLE_UNPAIR_PREPARING || unpair_phase == OD2_BLE_UNPAIR_READY ||
-                                     unpair_phase == OD2_BLE_UNPAIR_DRAINING)) {
-            APP_LOGW(
-                TAG, "BLE unpair connection lost before drain phase=%u reason=%d", (unsigned)unpair_phase,
-                event->disconnect.reason);
-            od2_ble_unpair_cancel(od2_ble_unpair_phase(NULL));
-        }
-        if (is_active_connection && ble_hs_synced() && unpair_phase != OD2_BLE_UNPAIR_CLEARING) {
-            (void)start_advertising();
-        }
-        // 删除必须晚于断线后的协议栈存储收尾，由协议任务重试时投递 Host 事件。
-        if (unpair_phase == OD2_BLE_UNPAIR_CLEARING) {
-            /* 断线回调结束后立即调度删除，避免等待下一轮维护事件。 */
-            schedule_maintenance();
-            APP_LOGI(TAG, "BLE unpair cleanup scheduled after disconnect reason=%d", event->disconnect.reason);
+            /* 只向当前代次报告当前活动连接的断开；永不把阶段编号当作代次。 */
+            report_unpair_(generation, OD2_UNPAIR_DISCONNECTED, 0U);
+            if (phase == OD2_BLE_UNPAIR_IDLE && ble_hs_synced())
+                (void)start_advertising();
         }
         break;
     }
@@ -689,6 +648,11 @@ static void host_sync(void)
 /* Host 复位时关闭旧连接并记录原因。 */
 static void host_reset(int reason)
 {
+    if (od2_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE) {
+        uint32_t generation = 0U;
+        (void)od2_ble_unpair_phase(&generation);
+        report_unpair_(generation, OD2_UNPAIR_DISCONNECTED, 0U);
+    }
     advance_session(BLE_HS_CONN_HANDLE_NONE);
     mtu_ = BLE_ATT_MTU_DFLT;
     (void)od2_ble_session_set_subscription(od2_ble_session_connection(), false);
@@ -869,8 +833,7 @@ static bool stop_host_port(void)
     portEXIT_CRITICAL(&unpair_lock_);
     ble_npl_event_deinit(&unpair_event_);
     nimble_port_deinit();
-    set_unpair_phase(OD2_BLE_UNPAIR_IDLE);
-    unpair_success_pending_ = false;
+    reset_unpair_();
     return true;
 }
 
@@ -890,9 +853,7 @@ esp_err_t od2_ble_host_start(const od2_ble_host_hooks_t *hooks)
     }
     bool is_mesh_ready = false;
     // 重启不继承上次维护阶段，NPL 事件必须在 nimble_port_init 后才可初始化。
-    set_unpair_phase(OD2_BLE_UNPAIR_IDLE);
-    /* 重启后不继承旧成功提示，必须由新会话重新完成删除。 */
-    unpair_success_pending_ = false;
+    reset_unpair_();
     uint8_t mac[6];
     if (!platform_bt_address(mac)) {
         return ESP_FAIL;

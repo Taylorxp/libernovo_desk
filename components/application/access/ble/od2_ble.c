@@ -6,6 +6,7 @@
 #include "od2_ble_internal.h"
 #include "od2_ble_jobs.h"
 #include "od2_ble_ota_internal.h"
+#include "od2_ble_unpair.h"
 #include "od2_console.h"
 #include "od2_supervisor.h"
 #include "storage_backend.h"

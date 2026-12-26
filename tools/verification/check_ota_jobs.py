@@ -80,19 +80,19 @@ static od2_status_t send_response_to_session(const response_view_t *reply,uint32
     strcpy(ack_id,id); strcpy(ack_error,err); ack_result=code;
     return reject_tx?OD2_ERR_INVALID_STATE:OD2_OK;
 }
-static uint32_t clock_ms=UINT32_MAX-250, unpair_due_ms_, last_delta_eval_ms_, last_full_state_ms_;
+static uint32_t clock_ms=UINT32_MAX-250, unpair_tx_at, last_delta_eval_ms_, last_full_state_ms_;
 static uint64_t last_full_state_seq_;
 static void *last_state_json_;
 static struct {void *snapshot; uint64_t seq; uint32_t sampled_ms,unpair_generation; bool full,unpair;} after_tx_;
 static struct {bool waiting_tx,armed;uint32_t due;}restart_;
 typedef enum {OD2_TX_WAIT,OD2_TX_DONE,OD2_TX_FAILED} od2_tx_result_t;
-enum {BLE_UNPAIR_DRAIN_TIMEOUT_MS=2000};
 static int64_t osal_now_us(void){return (int64_t)clock_ms*1000;}
 static unsigned state_requests, deletes, unpairs, unpair_cancels;
 static void od2_ble_protocol_request_state(void){++state_requests;}
 static void cJSON_Delete(void *p){(void)p;++deletes;}
-static void od2_ble_unpair_notification_sent(uint32_t g){assert(g==77);++unpairs;}
-static void od2_ble_unpair_cancel(uint32_t g){assert(g==77);++unpair_cancels;}
+static void od2_ble_unpair_notice_result(uint32_t g,bool sent,uint32_t now){
+    assert(g==77);unpair_tx_at=now;if(sent)++unpairs;else ++unpair_cancels;
+}
 static void platform_restart(void) {observe_unlocked(); ++restarts;}
 static void finish_receipt_tx(od2_tx_result_t r,uint32_t n){(void)r;(void)n;}
 #include "reply.inc"
@@ -171,7 +171,7 @@ static void check_state_and_unpair(void) {
     finish_tx(OD2_TX_WAIT,540);assert(!last_state_json_ && !last_full_state_ms_ && !unpairs && !deletes);
     finish_tx(OD2_TX_DONE,600);assert(last_state_json_==&a && !after_tx_.snapshot && unpairs==1 && !unpair_cancels);
     assert(last_delta_eval_ms_==123 && last_full_state_ms_==123 && last_full_state_seq_==88);
-    assert(unpair_due_ms_==2600);run();assert(confirms==n+1);
+    assert(unpair_tx_at==600);run();assert(confirms==n+1);
     after_tx_.snapshot=&b;after_tx_.seq=89;after_tx_.unpair=true;after_tx_.sampled_ms=777;
     finish_tx(OD2_TX_FAILED,750);run();assert(last_state_json_==&a && !after_tx_.snapshot && confirms==n+1);
     assert(last_delta_eval_ms_==123 && last_full_state_seq_==88 && state_requests==1 && unpair_cancels==1);

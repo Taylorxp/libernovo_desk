@@ -34,6 +34,7 @@ HOST = r'''
 #include <stdint.h>
 #include <string.h>
 #include "od2_ble_host.h"
+#include "od2_ble_unpair.h"
 #include "od2_ble_tx.h"
 #include "desk_ble_frame.h"
 #include "desk_ble_message.h"
@@ -127,12 +128,13 @@ static void host_tx_drained(uint32_t g){assert(host_turn && g==generation);++dra
 od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *g){
     assert(g);*g=generation;return draining?OD2_BLE_UNPAIR_DRAINING:OD2_BLE_UNPAIR_IDLE;
 }
+enum {OD2_UNPAIR_WAKE_HOST=1,OD2_UNPAIR_PROBE_DRAIN=2};
 #include "notify.inc"
 #include <stdio.h>
 static const od2_ble_host_hooks_t *hooks_;
 static unsigned host_inits,port_stops,event_creates,event_frees,port_frees,direct_creates,direct_frees;
 static bool fail_stop,sync_fails,advertise_fails,started_,stop_pending_,online,live_event;
-static bool mtu_exchange_requested_,mtu_retry_pending_,unpair_success_pending_;
+static bool mtu_exchange_requested_,mtu_retry_pending_;
 static void od2_ble_adv_reset(void){}
 static int unpair_lock_,sync_storage_,*sync_signal_,gatt_port_;
 static uint16_t mtu_;
@@ -149,7 +151,7 @@ static void host_sync(void){}
 static void host_reset(void){}
 static void ble_store_util_status_rr(void){}
 static bool platform_bt_address(uint8_t *b){memset(b,7,6);return true;}
-static void set_unpair_phase(od2_ble_unpair_phase_t phase){assert(phase==OD2_BLE_UNPAIR_IDLE);}
+static void reset_unpair_(void){}
 static void advance_session(uint16_t h){assert(!online && h==BLE_HS_CONN_HANDLE_NONE);connection_=h;++generation;}
 static int *xSemaphoreCreateBinaryStatic(int *s){return s;}
 static int nimble_port_init(void){assert(!online && !live_event);++host_inits;return ESP_OK;}
@@ -298,9 +300,9 @@ int main(void){
     full=false;assert(fast(1)==OD2_TX_WAIT && success==1 && io_.state==IO_IDLE);
     /* TX, unpair drain and maintenance can share an event but not payloads. */
     clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT && se.queued);
-    schedule_maintenance();od2_ble_unpair_check_drain();draining=true;wire_idle=false;
+    schedule_maintenance();apply_unpair_work_(OD2_UNPAIR_PROBE_DRAIN);draining=true;wire_idle=false;
     assert(posts==1 && !maintenances && !drains);dispatch();assert(maintenances==1 && success==1 && drains==0);
-    od2_ble_unpair_check_drain();wire_idle=true;dispatch();assert(drains==1 && maintenances==1);
+    apply_unpair_work_(OD2_UNPAIR_PROBE_DRAIN);wire_idle=true;dispatch();assert(drains==1 && maintenances==1);
     clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT);atomic_store(&io_.open,false);
     dispatch();assert(!success && !attempts && od2_ble_host_submit_notify(replacement,1,generation)==ESP_ERR_INVALID_STATE);
     /* Stop drains the owner outside P5 and resets the cursor; closed queued callback never notifies. */
@@ -348,7 +350,7 @@ with tempfile.TemporaryDirectory(prefix="od2-async-tx-") as tmp:
     if not box: raise RuntimeError("Missing production Host IO mailbox")
     (d/"try_put.inc").write_text((ROOT/"cmake"/"od2_npl_try_post.inc").read_text(encoding="utf-8"),encoding="utf-8")
     funcs=("wake_host","schedule_maintenance","od2_ble_notify","od2_ble_host_submit_notify","io_host_event",
-           "od2_ble_host_take_notify","od2_ble_unpair_check_drain")
+           "od2_ble_host_take_notify","apply_unpair_work_")
     (d/"notify.inc").write_text(box.group()+"\n"+"\n".join(function(host,f) for f in funcs),encoding="utf-8")
     (d/"lifecycle.inc").write_text("\n".join(function(host,f) for f in ("stop_host_port","od2_ble_host_start","od2_ble_host_stop")),encoding="utf-8")
     (d/"probe.c").write_text(HOST,encoding="utf-8")

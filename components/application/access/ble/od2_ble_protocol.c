@@ -3,6 +3,7 @@
  * @brief BLE 直连分片重组、Legacy 命令映射、状态和异步回执。
  */
 #include "od2_ble_internal.h"
+#include "od2_ble_unpair.h"
 #include "osal_api.h"
 
 #include <math.h>
@@ -39,10 +40,6 @@ enum {
     BLE_FULL_STATE_PERIOD_MS            = 3000U,
     BLE_STATE_DELTA_DEBOUNCE_MS         = 200U,
     BLE_FULL_STATE_FRAGMENT_INTERVAL_MS = 100U,
-    /* Host 维护和删除失败按一秒节流重试。 */
-    BLE_UNPAIR_RETRY_MS             = 1000U,
-    BLE_UNPAIR_DRAIN_TIMEOUT_MS     = 2000U,
-    BLE_UNPAIR_ADVERTISING_DELAY_MS = 2000U,
 };
 
 typedef struct direct_frame_item {
@@ -114,13 +111,6 @@ static struct {
 static bool followup_state_, followup_full_;
 static char device_id_[65];
 static char boot_id_[17];
-/* 通知和发送队列排空状态只由协议任务使用，不扩充已有任务栈。 */
-static uint32_t unpair_due_ms_;
-static uint32_t unpair_generation_;
-static uint32_t advertising_resume_ms_;
-static bool     advertising_delay_started_;
-static char     unpair_request_id_[48];
-
 /** @brief 请求协议任务尽快发送一帧当前状态。 */
 void od2_ble_protocol_request_state(void)
 {
@@ -277,74 +267,30 @@ static od2_status_t send_message(const desk_ble_message_t *message);
 static od2_status_t
 send_message_control(const desk_ble_message_t *message, bool allow_during_unpair, uint32_t generation);
 
-/* 单次发送解绑通知并等待协议栈发送队列完全排空。 */
+/* 协议层只负责编码一次通知；不拥有解绑阶段、截止时刻或 Host 资源。 */
 static void tick_unpair(uint32_t now_ms)
 {
-    uint32_t                     generation = 0U;
-    const od2_ble_unpair_phase_t phase      = od2_ble_unpair_phase(&generation);
-    if (phase == OD2_BLE_UNPAIR_IDLE) {
-        unpair_request_id_[0] = '\0';
-        return;
-    }
-    if (generation != unpair_generation_) {
-        unpair_generation_         = generation;
-        unpair_due_ms_             = now_ms;
-        advertising_delay_started_ = false;
-        unpair_request_id_[0]      = '\0';
-        // 新代次中止旧 OTA，释放句柄与哈希上下文。
+    const od2_ble_unpair_work_t work = od2_ble_unpair_poll(now_ms);
+    if (work.started)
         od2_ble_jobs_abort();
-    }
-    if (phase == OD2_BLE_UNPAIR_PREPARING && (int32_t)(now_ms - unpair_due_ms_) >= 0) {
-        od2_ble_unpair_kick(generation);
-        unpair_due_ms_ = now_ms + BLE_UNPAIR_RETRY_MS;
+    if (!work.send_notice)
         return;
-    }
-    if (phase == OD2_BLE_UNPAIR_READY) {
-        if (unpair_request_id_[0] != '\0') {
-            return;
-        }
-        if (od2_ble_negotiated_mtu() < DESK_BLE_ATT_MTU_MIN_BYTES) {
-            if ((int32_t)(now_ms - unpair_due_ms_) >= 0) {
-                od2_ble_unpair_defer(generation);
-                unpair_due_ms_ = now_ms + BLE_UNPAIR_RETRY_MS;
-            }
-            return;
-        }
-        (void)snprintf(
-            unpair_request_id_, sizeof(unpair_request_id_), "unpair-%lu-%llu", (unsigned long)generation,
-            (unsigned long long)next_message_id());
-        const desk_ble_message_t message = {
-            .kind             = DESK_BLE_MESSAGE_EVENT,
-            .message_id       = next_message_id(),
-            .sent_at_ms       = (uint64_t)(osal_now_us() / 1000),
-            .event_code       = { (const uint8_t *)"BLE_UNPAIR_REQUEST", sizeof("BLE_UNPAIR_REQUEST") - 1U },
-            .event_request_id = { (const uint8_t *)unpair_request_id_,   strlen(unpair_request_id_)        },
-        };
-        if (send_message_control(&message, true, od2_ble_session_generation()) != OD2_OK) {
-            od2_ble_unpair_cancel(generation);
-        } else {
-            after_tx_.unpair            = true;
-            after_tx_.unpair_generation = generation;
-        }
-        return;
-    }
-    if (phase == OD2_BLE_UNPAIR_DRAINING) {
-        if ((int32_t)(now_ms - unpair_due_ms_) < 0) {
-            od2_ble_unpair_check_drain();
-        } else {
-            od2_ble_unpair_cancel(generation);
-        }
-        return;
-    }
-    if (phase == OD2_BLE_UNPAIR_SETTLING) {
-        if (!advertising_delay_started_) {
-            advertising_delay_started_ = true;
-            advertising_resume_ms_     = now_ms + BLE_UNPAIR_ADVERTISING_DELAY_MS;
-            APP_LOGI(TAG, "BLE advertising resume scheduled delay_ms=%u", (unsigned)BLE_UNPAIR_ADVERTISING_DELAY_MS);
-        } else if ((int32_t)(now_ms - advertising_resume_ms_) >= 0) {
-            advertising_delay_started_ = false;
-            od2_ble_unpair_advertising_resume(generation);
-        }
+    char request_id[48];
+    (void)snprintf(
+        request_id, sizeof(request_id), "unpair-%lu-%llu", (unsigned long)work.generation,
+        (unsigned long long)next_message_id());
+    const desk_ble_message_t message = {
+        .kind             = DESK_BLE_MESSAGE_EVENT,
+        .message_id       = next_message_id(),
+        .sent_at_ms       = (uint64_t)(osal_now_us() / 1000),
+        .event_code       = { (const uint8_t *)"BLE_UNPAIR_REQUEST", sizeof("BLE_UNPAIR_REQUEST") - 1U },
+        .event_request_id = { (const uint8_t *)request_id,           strlen(request_id)                },
+    };
+    if (send_message_control(&message, true, work.notice_session) != OD2_OK) {
+        od2_ble_unpair_notice_result(work.generation, false, now_ms);
+    } else {
+        after_tx_.unpair            = true;
+        after_tx_.unpair_generation = work.generation;
     }
 }
 
@@ -388,12 +334,7 @@ static void finish_tx(od2_tx_result_t result, uint32_t now_ms)
         after_tx_.snapshot = NULL;
     }
     if (after_tx_.unpair) {
-        if (result == OD2_TX_DONE) {
-            od2_ble_unpair_notification_sent(after_tx_.unpair_generation);
-            unpair_due_ms_ = now_ms + BLE_UNPAIR_DRAIN_TIMEOUT_MS;
-        } else {
-            od2_ble_unpair_cancel(after_tx_.unpair_generation);
-        }
+        od2_ble_unpair_notice_result(after_tx_.unpair_generation, result == OD2_TX_DONE, now_ms);
         after_tx_.unpair = false;
     }
     if (restart_.waiting_tx) {
@@ -831,12 +772,6 @@ od2_status_t od2_ble_protocol_start(void)
     if (started_) {
         return OD2_OK;
     }
-    // 不继承上一次启动的解绑请求号或维护阶段。
-    unpair_request_id_[0]      = '\0';
-    unpair_due_ms_             = 0U;
-    unpair_generation_         = 0U;
-    advertising_resume_ms_     = 0U;
-    advertising_delay_started_ = false;
     cJSON_Delete(last_state_json_);
     last_state_json_     = NULL;
     last_full_state_seq_ = 0U;
