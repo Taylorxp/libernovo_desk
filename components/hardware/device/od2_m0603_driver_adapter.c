@@ -145,6 +145,7 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
         /* 母线电流原始值透传给通用快照，由 D2 协议偏移 25 上报。 */
         .bus_current_raw                  = driver_snapshot.bus_current_raw,
         .iq_current_valid                 = driver_snapshot.iq_current_valid,
+        .bus_current_valid                = driver_snapshot.bus_current_valid,
         .speed_loop_stall_bus_current_raw = driver_snapshot.speed_loop_stall_bus_current_raw,
         /* 档位由当前母线阈值反查，现场自定义阈值上报为 0。 */
         .speed_loop_stall_level  = od2_keyboard_stall_level_from_raw(driver_snapshot.speed_loop_stall_bus_current_raw),

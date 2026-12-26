@@ -13,6 +13,10 @@ typedef struct od2_diag_tof_slot_health {
 /** @brief 仅 USB 诊断请求时复制；各设备的快照并不保证同一个物理时刻。 */
 typedef struct od2_device_diagnostic {
     bool                       tof_available;
+    bool                       homing_available;
+    uint32_t                   homing_sampled_ms;
+    char                       homing_phase[24];
+    char                       homing_reason[64];
     od2_tof_status_t           tof;
     od2_diag_tof_slot_health_t tof_health[3];
     uint32_t tray_valid_frames, tray_discarded_bytes, tray_resync_events, tray_read_errors, tray_last_valid_ms;

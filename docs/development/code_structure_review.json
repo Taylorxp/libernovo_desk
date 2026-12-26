@@ -23,9 +23,9 @@
       }
     },
     "components/application/access/diagnostics/od2_control_console.c": {
-      "sha256": "5ec0e48483b43f44e046b0623d6153d83312f492b7adee5809243360f48bb92c",
+      "sha256": "1b5925ba4564acb0751d826fc3637742a4987c33345731cef7b6a15dea29f67d",
       "findings": {
-        "function:handle_keyboard_command": "小桌板文本命令词法解析、转成固定产品请求，业务执行和只读诊断已独立；原命令校验及单位保留。"
+        "function:handle_keyboard_command": "文本命令解析及参数范围校验，类型化入口返回真实准入原因/追踪编号；状态、追踪及事务诊断分别独立呈现，不执行领域业务。"
       }
     },
     "components/application/access/od2_hand_controller.c": {
@@ -54,9 +54,9 @@
       }
     },
     "components/hardware/device/od2_m0603_driver_adapter.c": {
-      "sha256": "30720fd569c555a14fb07999d8b44952793488be3a0298583f588df6057ac296",
+      "sha256": "ef7ef293f301fa5ee2f5c75d79e8cf027b837d6d2e82d6f9b9f4eb38c9d0a778",
       "findings": {
-        "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。 复核：目标换算、快照翻译和硬件操作表不变；状态类型与原整数 ABI 相同。 仅把机械常量的 include 改为 od2_mechanics.h，数值和函数不变。 启动仅准备通信资源，停机只关闭通信入口，统一 Tasks 等待退出后释放；反馈转换不变。 仅以不带任务身份的唤醒回调替换 worker 指针，全部机械和反馈转换保持。 真实遥测映射未改；新增通用小桌板执行和后台存储端口，Tasks 只见 Device 接口。 独立 RX 统计只读投影不更改业务快照。 实际电流环确认映射到 idle_mode_verified，原始诊断仍在快照。RX 统计只读投影。 只读真实回零诊断映射，未发布或停止返回无效，不接触硬件。"
+        "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。 复核：目标换算、快照翻译和硬件操作表不变；状态类型与原整数 ABI 相同。 仅把机械常量的 include 改为 od2_mechanics.h，数值和函数不变。 启动仅准备通信资源，停机只关闭通信入口，统一 Tasks 等待退出后释放；反馈转换不变。 仅以不带任务身份的唤醒回调替换 worker 指针，全部机械和反馈转换保持。 真实遥测映射未改；新增通用小桌板执行和后台存储端口，Tasks 只见 Device 接口。 独立 RX 统计只读投影不更改业务快照。 实际电流环确认映射到 idle_mode_verified，原始诊断仍在快照。RX 统计只读投影。 只读真实回零诊断映射，未发布或停止返回无效，不接触硬件。 母线电流与Iq独立有效证据，USB不再用Iq推断母线。"
       }
     },
     "components/hardware/device/od2_tof_service.c": {

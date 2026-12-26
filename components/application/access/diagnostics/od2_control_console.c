@@ -4,6 +4,7 @@
  */
 #include "od2_control_console.h"
 #include "od2_diagnostic_console.h"
+#include "od2_trace_console.h"
 
 #include <ctype.h>
 #include <stdbool.h>
@@ -46,13 +47,15 @@ static char *next_token(char **cursor)
     return start;
 }
 
-/* 发布终端命令并返回系统通知是否受理。 */
-static bool publish_console_command(const od2_command_t *command)
+/** @brief 打印一次实际 Exchange 准入判定，不能用作控制完成回执。 */
+static void publish_console_command(const char *name, const od2_command_t *command)
 {
-    if (command == NULL) {
-        return false;
-    }
-    return od2_exchange_command(command);
+    uint32_t              trace_id = 0U;
+    const od2_admission_t result   = od2_exchange_submit(command, &trace_id);
+    printf(
+        "%s: %s reason=%s trace_id=%lu\r\n", name, result == OD2_ADMISSION_QUEUED ? "queued" : "rejected-at-ingress",
+        od2_diagnostic_admission_name(result), (unsigned long)trace_id);
+    fflush(stdout);
 }
 
 /* 解析有符号十进制整数并拒绝尾随字符。 */
@@ -68,13 +71,6 @@ static bool parse_integer(const char *text, long *value)
     }
     *value = parsed;
     return true;
-}
-
-/* 输出一项命令是否成功进入系统通知。 */
-static void print_command_result(const char *name, bool queued)
-{
-    printf("%s: %s\r\n", name, queued ? "queued" : "rejected-at-ingress");
-    fflush(stdout);
 }
 
 /* 处理 height 命令并校验桌面目标范围。 */
@@ -93,7 +89,7 @@ static void handle_height_command(char *line)
         .source    = OD2_SOURCE_USB_CONSOLE,
         .int_value = (int32_t)height,
     };
-    print_command_result("height", publish_console_command(&command));
+    publish_console_command("height", &command);
 }
 
 /* 处理桌面停止和档位运行、保存命令。 */
@@ -107,13 +103,13 @@ static void handle_desk_command(char *line)
     };
     if (operation != NULL && strcasecmp(operation, "stop") == 0) {
         command.type = OD2_CMD_DESK_STOP;
-        print_command_result("desk stop", publish_console_command(&command));
+        publish_console_command("desk stop", &command);
         return;
     }
     /* 调试入口：立柱运行中触发控制器执行遇阻回退。 */
     if (operation != NULL && strcasecmp(operation, "retreat") == 0) {
         command.type = OD2_CMD_DESK_OBSTACLE_RETRACT;
-        print_command_result("desk retreat", publish_console_command(&command));
+        publish_console_command("desk retreat", &command);
         return;
     }
     const char *action    = operation != NULL && strcasecmp(operation, "gear") == 0 ? next_token(&cursor) : NULL;
@@ -126,8 +122,7 @@ static void handle_desk_command(char *line)
     }
     command.type      = strcasecmp(action, "run") == 0 ? OD2_CMD_DESK_GEAR_RUN : OD2_CMD_DESK_GEAR_SAVE;
     command.int_value = (int32_t)gear;
-    print_command_result(
-        command.type == OD2_CMD_DESK_GEAR_RUN ? "desk gear run" : "desk gear save", publish_console_command(&command));
+    publish_console_command(command.type == OD2_CMD_DESK_GEAR_RUN ? "desk gear run" : "desk gear save", &command);
 }
 
 /* 处理小桌板位置、停止、跟随和联动命令。 */
@@ -141,7 +136,7 @@ static void handle_keyboard_command(char *line)
     };
     if (operation != NULL && strcasecmp(operation, "stop") == 0) {
         command.type = OD2_CMD_KEYBOARD_STOP;
-        print_command_result("keyboard stop", publish_console_command(&command));
+        publish_console_command("keyboard stop", &command);
         return;
     }
     if (operation != NULL && strcasecmp(operation, "follow") == 0) {
@@ -152,7 +147,7 @@ static void handle_keyboard_command(char *line)
         }
         command.type       = OD2_CMD_FOLLOW_SET;
         command.bool_value = strcasecmp(state, "on") == 0;
-        print_command_result("keyboard follow", publish_console_command(&command));
+        publish_console_command("keyboard follow", &command);
         return;
     }
     if (operation != NULL && strcasecmp(operation, "follow-delta") == 0) {
@@ -165,7 +160,7 @@ static void handle_keyboard_command(char *line)
         }
         command.type      = OD2_CMD_FOLLOW_HEIGHT_DELTA;
         command.int_value = (int32_t)delta_mm;
-        print_command_result("keyboard follow-delta", publish_console_command(&command));
+        publish_console_command("keyboard follow-delta", &command);
         return;
     }
     if (operation != NULL && strcasecmp(operation, "stall-current") == 0) {
@@ -179,7 +174,7 @@ static void handle_keyboard_command(char *line)
         }
         command.type      = OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT;
         command.int_value = (int32_t)current_raw;
-        print_command_result("keyboard stall-current", publish_console_command(&command));
+        publish_console_command("keyboard stall-current", &command);
         return;
     }
     if (operation != NULL && strcasecmp(operation, "stall-level") == 0) {
@@ -193,7 +188,7 @@ static void handle_keyboard_command(char *line)
         }
         command.type      = OD2_CMD_KEYBOARD_STALL_LEVEL;
         command.int_value = (int32_t)level;
-        print_command_result("keyboard stall-level", publish_console_command(&command));
+        publish_console_command("keyboard stall-level", &command);
         return;
     }
     long position = 0;
@@ -204,7 +199,7 @@ static void handle_keyboard_command(char *line)
     command.type        = OD2_CMD_KEYBOARD_POSITION;
     command.float_value = (float)position;
     command.bool_value  = true;
-    print_command_result("keyboard", publish_console_command(&command));
+    publish_console_command("keyboard", &command);
 }
 
 /* pressure 子命令：level <1..3> 设置档位；calibrate a|b 校准对应通道空载基准。 */
@@ -223,7 +218,7 @@ static void handle_pressure_command(char *line)
         }
         command.type      = OD2_CMD_PRESSURE_LEVEL;
         command.int_value = (int32_t)level;
-        print_command_result("pressure level", publish_console_command(&command));
+        publish_console_command("pressure level", &command);
         return;
     }
     if (operation != NULL && strcasecmp(operation, "calibrate") == 0) {
@@ -233,7 +228,7 @@ static void handle_pressure_command(char *line)
             return;
         }
         command.type = strcasecmp(channel_text, "a") == 0 ? OD2_CMD_PRESSURE_CALIBRATE_A : OD2_CMD_PRESSURE_CALIBRATE_B;
-        print_command_result("pressure calibrate", publish_console_command(&command));
+        publish_console_command("pressure calibrate", &command);
         return;
     }
     puts("usage: pressure level <1..3> | pressure calibrate a|b");
@@ -246,7 +241,7 @@ static const od2_console_command_t console_commands_[] = {
     { "keyboard", "position, stop, follow, follow-delta, stall-current, stall-level", handle_keyboard_command      },
     { "pressure", "level <1..3>, calibrate a|b pressure anti-collision",              handle_pressure_command      },
     { "status",   "show desk, keyboard, follow and resources",                        od2_diagnostic_handle_status },
-    { "diag",     "show diagnostics: boot|timing|fault",                              od2_diagnostic_handle_diag   },
+    { "diag",     "show diagnostics: boot|timing|fault|trace|config",                 od2_diagnostic_handle_diag   },
 };
 
 static bool commands_registered_;

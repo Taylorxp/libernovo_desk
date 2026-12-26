@@ -3,6 +3,31 @@
 
 #include "od2_tof_service.h"
 #include "od2_tray_device.h"
+#include <stdio.h>
+
+static const char *homing_phase_name(od2_tray_homing_phase_t value)
+{
+    switch (value) {
+    case OD2_TRAY_HOMING_NOT_STARTED:
+        return "not-started";
+    case OD2_TRAY_HOMING_WAITING:
+        return "waiting";
+    case OD2_TRAY_HOMING_SEEKING:
+        return "seeking";
+    case OD2_TRAY_HOMING_LIMIT_SETTLING:
+        return "limit-settling";
+    case OD2_TRAY_HOMING_DONE:
+        return "done";
+    case OD2_TRAY_HOMING_FAILED:
+        return "failed";
+    case OD2_TRAY_HOMING_RECOVERING:
+        return "recovering";
+    case OD2_TRAY_HOMING_UNKNOWN:
+        return "unknown";
+    default:
+        return "unknown";
+    }
+}
 
 void od2_device_diagnostics_read(od2_device_diagnostic_t *out)
 {
@@ -16,6 +41,14 @@ void od2_device_diagnostics_read(od2_device_diagnostic_t *out)
     out->tray_resync_events   = tray.resync_events;
     out->tray_read_errors     = tray.read_errors;
     out->tray_last_valid_ms   = tray.last_valid_ms;
+    od2_tray_homing_diagnostic_t homing;
+    if (od2_tray_device_homing_diagnostic(&homing)) {
+        out->homing_available  = true;
+        out->homing_sampled_ms = homing.sampled_ms;
+        (void)snprintf(out->homing_phase, sizeof(out->homing_phase), "%s", homing_phase_name(homing.phase));
+        (void)snprintf(
+            out->homing_reason, sizeof(out->homing_reason), "%s", homing.last_reason ? homing.last_reason : "none");
+    }
     if (!od2_tof_service_get_status(&out->tof))
         return;
     const size_t capacity = sizeof(out->tof_health) / sizeof(out->tof_health[0]);

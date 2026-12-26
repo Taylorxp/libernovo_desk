@@ -36,9 +36,21 @@ void od2_tasks_print_diagnostics(void)
         od2_work_stats_t              member;
         od2_work_pool_statistics((od2_work_slot_t)i, &member);
         printf(
-            "%s.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu budget_us=%lu overruns=%lu\r\n", spec->lane_name,
-            spec->name, (unsigned long)member.calls, (unsigned long)member.max_step_us,
-            (unsigned long)member.max_gap_ms, (unsigned long)spec->budget_us, (unsigned long)member.overruns);
+            "%s.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu budget_us=%lu overruns=%lu enabled=%u active=%u "
+            "closing=%u",
+            spec->lane_name, spec->name, (unsigned long)member.calls, (unsigned long)member.max_step_us,
+            (unsigned long)member.max_gap_ms, (unsigned long)spec->budget_us, (unsigned long)member.overruns,
+            member.enabled, member.active, member.closing);
+        const uint32_t now_ms = osal_now_ms();
+        if (member.active)
+            printf(" active_age_ms=%lu", (unsigned long)(now_ms - member.active_started_ms));
+        else
+            printf(" active_age_ms=unavailable");
+        if (member.calls)
+            printf(" last_start_age_ms=%lu", (unsigned long)(now_ms - member.last_start_ms));
+        else
+            printf(" last_start_age_ms=unavailable");
+        printf("\r\n");
     }
     od2_control_cycle_stats_t cycle;
     od2_control_cycle_statistics(&cycle);

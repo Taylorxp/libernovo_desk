@@ -1,10 +1,12 @@
 /** @file od2_diagnostic_console.c @brief USB 人机诊断，显示快照有效性、时间和分阶段证据。 */
 #include "od2_diagnostic_console.h"
+#include "od2_trace_console.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "od2_ble_unpair.h"
+#include "od2_control_diagnostic_console.h"
 #include "od2_exchange.h"
 #include "od2_product_limits.h"
 #include "od2_supervisor.h"
@@ -107,10 +109,13 @@ static void print_keyboard(const od2_keyboard_snapshot_t *keyboard, uint32_t now
         printf(" velocity=%.1frpm", (double)keyboard->velocity_rpm);
     else
         printf(" velocity=unavailable");
-    if (keyboard->iq_current_valid)
-        printf(" current=%umA", keyboard->current_ma);
+    const bool bus_valid = keyboard->online && keyboard->bus_current_valid;
+    printf(" bus_current_valid=%u", (unsigned)bus_valid);
+    if (bus_valid)
+        printf(" current=%umA current_kind=bus", keyboard->current_ma);
     else
         printf(" current=unavailable");
+
     printf(
         " speed_loop=%u current_loop=%u idle_mode_verified=%u fault=0x%02x\r\n", keyboard->speed_loop_active,
         keyboard->current_loop_active, keyboard->idle_mode_verified, keyboard->fault_code);
@@ -151,7 +156,7 @@ static void print_pressure(const od2_pressure_guard_snapshot_t *pressure)
 }
 
 /** @brief 展示一次实际业务发布；失效时不访问设备值。 */
-static void print_observation(void)
+static void print_observation(bool fault_detail)
 {
     od2_observation_t observation;
     if (!od2_exchange_read_view(&observation)) {
@@ -172,6 +177,8 @@ static void print_observation(void)
     else
         printf("keyboard: valid=0\r\n");
     print_pressure(&observation.pressure);
+    if (fault_detail)
+        od2_diagnostic_print_pressure(&observation.pressure.diagnostic);
     if (observation.follow_valid)
         printf(
             "follow: state=%u enabled=%u delta=%umm cycle=%u\r\n", (unsigned)observation.follow.state,
@@ -281,6 +288,12 @@ static void print_device_fault(void)
     od2_device_diagnostic_t device;
     device_read_(&device);
     const uint32_t now_ms = osal_now_ms();
+    if (device.homing_available)
+        printf(
+            "tray.homing: available=1 phase=%s last_reason=%s sample_age_ms=%lu\r\n", device.homing_phase,
+            device.homing_reason, (unsigned long)(now_ms - device.homing_sampled_ms));
+    else
+        printf("tray.homing: available=0\r\n");
     printf(
         "tray.rx: valid_frames=%lu discarded_bytes=%lu resync_events=%lu read_errors=%lu",
         (unsigned long)device.tray_valid_frames, (unsigned long)device.tray_discarded_bytes,
@@ -312,7 +325,7 @@ static void print_unpair(void)
 void od2_diagnostic_handle_status(char *line)
 {
     (void)line;
-    print_observation();
+    print_observation(false);
     od2_system_snapshot_t system;
     if (od2_supervisor_snapshot(&system))
         printf("components: ready=0x%04x failed=0x%04x\r\n", system.initialized_mask, system.failed_mask);
@@ -329,7 +342,7 @@ void od2_diagnostic_handle_diag(char *line)
     char      extra[2];
     const int fields = line ? sscanf(line, "%*s %15s %1s", command, extra) : 0;
     if (fields != 1) {
-        printf("usage: diag boot|timing|fault\r\n");
+        printf("usage: diag boot|timing|fault|trace|config\r\n");
         return;
     }
     if (!strcmp(command, "boot")) {
@@ -337,11 +350,16 @@ void od2_diagnostic_handle_diag(char *line)
     } else if (!strcmp(command, "timing")) {
         print_timing();
     } else if (!strcmp(command, "fault")) {
-        print_observation();
+        print_observation(true);
         print_device_fault();
         print_unpair();
+        od2_diagnostic_print_maintenance();
+    } else if (!strcmp(command, "trace")) {
+        od2_diagnostic_print_trace();
+    } else if (!strcmp(command, "config")) {
+        od2_diagnostic_print_config();
     } else {
-        printf("usage: diag boot|timing|fault\r\n");
+        printf("usage: diag boot|timing|fault|trace|config\r\n");
     }
     fflush(stdout);
 }

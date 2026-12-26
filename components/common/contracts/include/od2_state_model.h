@@ -137,9 +137,10 @@ typedef struct od2_keyboard_snapshot {
     float                target_mm;
     float                velocity_rpm;
     uint16_t             current_ma;
-    int16_t              iq_current_raw;   /**< 电机反馈 Iq 电流原始值，不转换为 mA。 */
-    int16_t              bus_current_raw;  /**< 电机反馈母线电流原始值，供 D2 状态帧偏移 25 复用上报，不转换为 mA。 */
-    bool                 iq_current_valid; /**< Iq 反馈是否新鲜有效。 */
+    int16_t              iq_current_raw;    /**< 电机反馈 Iq 电流原始值，不转换为 mA。 */
+    int16_t              bus_current_raw;   /**< 电机反馈母线电流原始值，供 D2 状态帧偏移 25 复用上报，不转换为 mA。 */
+    bool                 iq_current_valid;  /**< Iq 反馈是否新鲜有效。 */
+    bool                 bus_current_valid; /**< 母线毫安独立有效性；不得由 Iq 推断。 */
     uint16_t             speed_loop_stall_bus_current_raw; /**< 当前速度环母线电流遇阻阈值。 */
     uint8_t              speed_loop_stall_level;           /**< 由母线阈值反查的遇阻档位 1..4，0 表示现场自定义阈值。 */
     uint32_t             iq_current_sampled_ms;            /**< Iq 反馈采样时刻，单位 ms。 */

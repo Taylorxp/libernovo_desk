@@ -105,13 +105,14 @@ od2_status_t od2_m0603_driver_adapter_register_console(od2_console_register_fn r
 static void wake(void){}
 int main(void){
     const od2_keyboard_driver_t *driver=od2_tray_device_driver(wake);assert(driver);
-    for(unsigned bits=0;bits<16;++bits){
+    for(unsigned bits=0;bits<64;++bits){
         raw=(od2_m0603_snapshot_t){.online=true,.origin_valid=true,.current_loop_active=!!(bits&1),
-            .speed_loop_active=!!(bits&2),.moving=!!(bits&4),.fault=!!(bits&8),.iq_current_raw=77,
+            .speed_loop_active=!!(bits&2),.moving=!!(bits&4),.fault=!!(bits&8),.iq_current_raw=77,.iq_current_valid=!!(bits&16),.bus_current_valid=!!(bits&32),
             .position_sampled_ms=11,.velocity_sampled_ms=23};
         od2_keyboard_snapshot_t out;
         assert(driver->ops->get_snapshot(driver->context,&out));
         assert(out.current_loop_active==raw.current_loop_active&&out.idle_mode_verified==raw.current_loop_active);
+        assert(out.iq_current_valid==raw.iq_current_valid&&out.bus_current_valid==raw.bus_current_valid);
         assert(out.moving==raw.moving&&out.fault==raw.fault&&out.speed_loop_active==raw.speed_loop_active);
         assert(out.iq_current_raw==77&&out.position_sampled_ms==11&&out.velocity_sampled_ms==23);
     }
