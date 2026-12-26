@@ -2,8 +2,7 @@
  * @file od2_m0603_link.h
  * @brief M0603B223 高频通信任务、最新值邮箱和遥测快照接口。
  */
-#ifndef OD2_M0603_LINK_H
-#define OD2_M0603_LINK_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -101,5 +100,3 @@ od2_status_t od2_m0603_link_set_config_param(od2_m0603_config_param_t param, int
 od2_status_t od2_m0603_link_reset_config(void);
 od2_status_t od2_m0603_link_save_config(void);
 bool         od2_m0603_link_get_config(od2_m0603_config_t *config);
-
-#endif /* !OD2_M0603_LINK_H */

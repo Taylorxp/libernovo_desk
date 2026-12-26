@@ -27,12 +27,12 @@ enum {
 };
 
 static const char *TAG = "gn1650";
-static bool        s_started;
-static bool        s_display_valid;
-static char        s_display_text[3];
-static uint8_t     s_decimal_point_mask;
-static uint32_t    s_read_failure_count;
-static uint32_t    s_unknown_key_count;
+static bool        started_;
+static bool        display_valid_;
+static char        display_text_[3];
+static uint8_t     decimal_point_mask_;
+static uint32_t    read_failure_count_;
+static uint32_t    unknown_key_count_;
 
 /* 产生两线协议起始条件。 */
 static void bus_start(void)
@@ -120,7 +120,7 @@ static uint8_t digit_command(uint8_t index)
 /* 按旧工程时序初始化总线、清四位 RAM 并打开显示。 */
 od2_status_t od2_gn1650_start(void)
 {
-    if (s_started) {
+    if (started_) {
         return ESP_OK;
     }
     (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
@@ -158,12 +158,12 @@ od2_status_t od2_gn1650_start(void)
         (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
         return ESP_FAIL;
     }
-    s_started       = true;
-    s_display_valid = true;
-    memcpy(s_display_text, "   ", sizeof(s_display_text));
-    s_decimal_point_mask = 0U;
-    s_read_failure_count = 0U;
-    s_unknown_key_count  = 0U;
+    started_       = true;
+    display_valid_ = true;
+    memcpy(display_text_, "   ", sizeof(display_text_));
+    decimal_point_mask_ = 0U;
+    read_failure_count_ = 0U;
+    unknown_key_count_  = 0U;
     APP_LOGI(TAG, "Keypad initialized");
     return ESP_OK;
 }
@@ -171,11 +171,11 @@ od2_status_t od2_gn1650_start(void)
 /* 关闭显示并释放两线 GPIO。 */
 void od2_gn1650_stop(void)
 {
-    if (s_started) {
+    if (started_) {
         (void)write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_OFF);
     }
-    s_started       = false;
-    s_display_valid = false;
+    started_       = false;
+    display_valid_ = false;
     (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
     (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
 }
@@ -257,16 +257,16 @@ static uint8_t digit_segment_with_point(char value, bool is_decimal_point)
 /* 写入三位显示和固定为零的第四位 RAM，并按掩码点亮小数点。 */
 od2_status_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_mask)
 {
-    if (!s_started || text == NULL) {
+    if (!started_ || text == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     const uint8_t point_mask = (uint8_t)(decimal_point_mask & 0x07U);
     // 缓存同时比较文本和小数点掩码，避免小数点变化被去重逻辑吞掉。
-    if (s_display_valid && s_decimal_point_mask == point_mask &&
-        memcmp(s_display_text, text, sizeof(s_display_text)) == 0) {
+    if (display_valid_ && decimal_point_mask_ == point_mask &&
+        memcmp(display_text_, text, sizeof(display_text_)) == 0) {
         return ESP_OK;
     }
-    s_display_valid = false;
+    display_valid_ = false;
     // 先按掩码生成三位段码，第四位 RAM 保持 0，DIG4 只作按键公共基线。
     const uint8_t segments[3] = {
         digit_segment_with_point(text[0], (point_mask & 0x01U) != 0U),
@@ -277,9 +277,9 @@ od2_status_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_m
                    write_command(digit_command(2U), segments[2]) && write_command(digit_command(3U), 0U);
     written = written && write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_ON);
     if (written) {
-        memcpy(s_display_text, text, sizeof(s_display_text));
-        s_decimal_point_mask = point_mask;
-        s_display_valid      = true;
+        memcpy(display_text_, text, sizeof(display_text_));
+        decimal_point_mask_ = point_mask;
+        display_valid_      = true;
         // 仅在画面实际变化时输出调试日志，缓存命中不会打印。
         APP_LOGD(TAG, "Display frame=%c%c%c dp_mask=0x%02X", text[0], text[1], text[2], (unsigned)point_mask);
     } else {
@@ -291,7 +291,7 @@ od2_status_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_m
 /* 按原理图把 KI1～KI6 原始码映射为 SW1、SW3、SW5、SW2、SW4、SW6；bit6=0 表示全部释放。 */
 od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask)
 {
-    if (!s_started || pressed_mask == NULL) {
+    if (!started_ || pressed_mask == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
     *pressed_mask = 0U;
@@ -300,9 +300,9 @@ od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask)
     const uint8_t key_data     = read_byte();
     bus_stop();
     if (!acknowledged) {
-        ++s_read_failure_count;
-        if (s_read_failure_count == 1U || s_read_failure_count % 100U == 0U) {
-            APP_LOGW(TAG, "Key read failed: count=%lu", (unsigned long)s_read_failure_count);
+        ++read_failure_count_;
+        if (read_failure_count_ == 1U || read_failure_count_ % 100U == 0U) {
+            APP_LOGW(TAG, "Key read failed: count=%lu", (unsigned long)read_failure_count_);
         }
         return ESP_FAIL;
     }
@@ -332,10 +332,10 @@ od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask)
         *pressed_mask = OD2_HAND_KEY_SW1 | OD2_HAND_KEY_SW3;
         break;
     default:
-        ++s_unknown_key_count;
-        if (s_unknown_key_count == 1U || s_unknown_key_count % 100U == 0U) {
+        ++unknown_key_count_;
+        if (unknown_key_count_ == 1U || unknown_key_count_ % 100U == 0U) {
             APP_LOGW(
-                TAG, "Unknown key code: raw=0x%02X count=%lu", (unsigned)key_data, (unsigned long)s_unknown_key_count);
+                TAG, "Unknown key code: raw=0x%02X count=%lu", (unsigned)key_data, (unsigned long)unknown_key_count_);
         }
         return ESP_ERR_INVALID_RESPONSE;
     }

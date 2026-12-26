@@ -2,8 +2,7 @@
  * @file bsp_tof.h
  * @brief GP2AP04VT I2C1 原始字节接口。
  */
-#ifndef OD2_PLATFORM_BSP_TOF_H
-#define OD2_PLATFORM_BSP_TOF_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,5 +24,3 @@ bool    bsp_tof_write_addr(uint8_t address, const uint8_t *data, size_t size);
 bool    bsp_tof_transaction(const bsp_tof_transaction_t *transaction);
 uint8_t bsp_tof_broadcast_addr(void);
 bool    bsp_tof_chain_set(bool high);
-
-#endif /* !OD2_PLATFORM_BSP_TOF_H */

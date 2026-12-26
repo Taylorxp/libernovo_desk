@@ -2,8 +2,7 @@
  * @file bsp_pressure_film.h
  * @brief 提供压力膜 A/B 双路 ADC 原始计数读取接口。
  */
-#ifndef OD2_PLATFORM_BSP_PRESSURE_FILM_H
-#define OD2_PLATFORM_BSP_PRESSURE_FILM_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -39,5 +38,3 @@ bool bsp_pressure_film_read(bsp_pressure_film_sample_t *sample);
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !OD2_PLATFORM_BSP_PRESSURE_FILM_H */

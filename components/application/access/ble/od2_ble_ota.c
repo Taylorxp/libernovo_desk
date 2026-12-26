@@ -22,7 +22,7 @@ typedef struct ota_state {
     char     image_version[65];
 } ota_state_t;
 
-static ota_state_t s_ota;
+static ota_state_t ota_;
 
 /* 检查桌面与小桌板均静止后才允许 OTA。 */
 static bool motion_allows_ota(void)
@@ -38,8 +38,8 @@ static void save_metadata(bool confirmed)
     storage_backend_session_t session = { 0 };
     if (storage_backend_open(&session, "od2_ota", STORAGE_BACKEND_READ_WRITE) == OD2_OK) {
         (void)storage_backend_set_u8(STORAGE_BACKEND_RECORD(&session, "confirmed"), confirmed ? 1U : 0U);
-        (void)storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "update_id"), s_ota.update_id);
-        (void)storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "version"), s_ota.image_version);
+        (void)storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "update_id"), ota_.update_id);
+        (void)storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "version"), ota_.image_version);
         (void)storage_backend_commit(&session);
         storage_backend_close(&session);
     }
@@ -47,40 +47,40 @@ static void save_metadata(bool confirmed)
 
 od2_status_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
 {
-    if (message == NULL || result == NULL || s_ota.active) {
+    if (message == NULL || result == NULL || ota_.active) {
         return OD2_ERR_INVALID_STATE;
     }
     if (message->component.size != 5U || memcmp(message->component.data, "esp32", 5U) != 0 ||
-        message->image_sha256.size != sizeof(s_ota.expected_sha256) || !motion_allows_ota()) {
+        message->image_sha256.size != sizeof(ota_.expected_sha256) || !motion_allows_ota()) {
         *result = 3U;
         return OD2_ERR_INVALID_STATE;
     }
     if (ble_ota_port_prepare(message->image_size_bytes) != 0) {
         return OD2_ERR_INVALID_SIZE;
     }
-    memset(&s_ota, 0, sizeof(s_ota));
-    s_ota.image_size = message->image_size_bytes;
-    memcpy(s_ota.expected_sha256, message->image_sha256.data, sizeof(s_ota.expected_sha256));
+    memset(&ota_, 0, sizeof(ota_));
+    ota_.image_size = message->image_size_bytes;
+    memcpy(ota_.expected_sha256, message->image_sha256.data, sizeof(ota_.expected_sha256));
     const size_t update_size =
-        message->update_id.size < sizeof(s_ota.update_id) - 1U ? message->update_id.size : sizeof(s_ota.update_id) - 1U;
-    memcpy(s_ota.update_id, message->update_id.data, update_size);
-    const size_t version_size = message->image_version.size < sizeof(s_ota.image_version) - 1U
+        message->update_id.size < sizeof(ota_.update_id) - 1U ? message->update_id.size : sizeof(ota_.update_id) - 1U;
+    memcpy(ota_.update_id, message->update_id.data, update_size);
+    const size_t version_size = message->image_version.size < sizeof(ota_.image_version) - 1U
                                     ? message->image_version.size
-                                    : sizeof(s_ota.image_version) - 1U;
-    memcpy(s_ota.image_version, message->image_version.data, version_size);
-    if (ble_ota_port_begin(s_ota.image_size) != 0) {
+                                    : sizeof(ota_.image_version) - 1U;
+    memcpy(ota_.image_version, message->image_version.data, version_size);
+    if (ble_ota_port_begin(ota_.image_size) != 0) {
         od2_ble_ota_reset();
         return OD2_FAIL;
     }
-    s_ota.active = true;
-    *result      = 1U;
+    ota_.active = true;
+    *result     = 1U;
     return OD2_OK;
 }
 
 od2_status_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *result)
 {
-    if (message == NULL || result == NULL || !s_ota.active || message->chunk_offset != s_ota.received ||
-        message->chunk_data.size == 0U || message->chunk_data.size > s_ota.image_size - s_ota.received) {
+    if (message == NULL || result == NULL || !ota_.active || message->chunk_offset != ota_.received ||
+        message->chunk_data.size == 0U || message->chunk_data.size > ota_.image_size - ota_.received) {
         return OD2_ERR_INVALID_ARG;
     }
     const size_t size = message->chunk_data.size;
@@ -88,7 +88,7 @@ od2_status_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *resu
         od2_ble_ota_reset();
         return OD2_FAIL;
     }
-    s_ota.received += (uint32_t)size;
+    ota_.received += (uint32_t)size;
     *result = 1U;
     return OD2_OK;
 }
@@ -97,9 +97,9 @@ od2_status_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *res
 {
     (void)message;
     uint8_t actual_sha256[32];
-    if (result == NULL || !s_ota.active || s_ota.received != s_ota.image_size ||
+    if (result == NULL || !ota_.active || ota_.received != ota_.image_size ||
         ble_ota_port_hash_finish(actual_sha256) != 0 ||
-        memcmp(actual_sha256, s_ota.expected_sha256, sizeof(actual_sha256)) != 0) {
+        memcmp(actual_sha256, ota_.expected_sha256, sizeof(actual_sha256)) != 0) {
         od2_ble_ota_reset();
         return OD2_ERR_INVALID_CRC;
     }
@@ -112,20 +112,20 @@ od2_status_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *res
         od2_ble_ota_reset();
         return OD2_FAIL;
     }
-    s_ota.active = false;
-    *result      = 1U;
+    ota_.active = false;
+    *result     = 1U;
     return OD2_OK;
 }
 
 void od2_ble_ota_reset(void)
 {
     ble_ota_port_abort();
-    memset(&s_ota, 0, sizeof(s_ota));
+    memset(&ota_, 0, sizeof(ota_));
 }
 
 bool od2_ble_ota_active(void)
 {
-    return s_ota.active;
+    return ota_.active;
 }
 
 void od2_ble_ota_confirm_running(void)

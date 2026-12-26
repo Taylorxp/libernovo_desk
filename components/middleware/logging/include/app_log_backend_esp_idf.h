@@ -1,4 +1,4 @@
-/** @file app_log_backend.h @brief 保持 ESP-IDF 级别过滤和参数求值语义的日志宏后端。 */
+/** @file app_log_backend_esp_idf.h @brief 保持 ESP-IDF 级别过滤和参数求值语义的日志宏后端。 */
 
 #pragma once
 

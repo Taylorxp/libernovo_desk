@@ -51,11 +51,11 @@ static od2_work_step_t worker;
 static pthread_mutex_t sync_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sync_cv = PTHREAD_COND_INITIALIZER;
 static bool block_sdk, entered, permit, running;
-static bool sdk_active, change_in_call, fail_sdk, reject_tx, s_rx_leased, s_started, stopping;
+static bool sdk_active, change_in_call, fail_sdk, reject_tx, rx_leased_, started_, stopping;
 static unsigned begins, chunks, finishes, resets, confirms, acks, restarts, released, kicks;
 static unsigned generation, ack_result;
 static char ack_id[128], ack_error[64];
-static int s_reassembly;
+static int reassembly_;
 static const uint8_t payload[] = {65, 42, 13};
 static const uint8_t rid[] = "job.1";
 static unsigned calls(void) { return begins + chunks + finishes; }
@@ -70,21 +70,21 @@ static desk_ble_message_t make_job(desk_ble_message_kind_t kind) {
 static void run(void) { observe_unlocked(); assert(worker); worker(100); }
 static uint32_t od2_ble_session_generation(void) { return generation; }
 static const char *od2_status_name(od2_status_t e) { assert(e!=OD2_OK); return "SDK_ERROR"; }
-static void desk_ble_reassembly_reset(int *p) { assert(p==&s_reassembly); ++released; }
+static void desk_ble_reassembly_reset(int *p) { assert(p==&reassembly_); ++released; }
 typedef struct {const char *request_id,*error_code;uint32_t result;} response_view_t;
 static od2_status_t send_response_to_session(const response_view_t *reply,uint32_t session) {
     const char *id=reply->request_id,*err=reply->error_code;uint32_t code=reply->result;
     assert(session==generation);
-    observe_unlocked(); assert(!s_rx_leased); ++acks;
+    observe_unlocked(); assert(!rx_leased_); ++acks;
     assert(strlen(id)<sizeof(ack_id) && strlen(err)<sizeof(ack_error));
     strcpy(ack_id,id); strcpy(ack_error,err); ack_result=code;
     return reject_tx?OD2_ERR_INVALID_STATE:OD2_OK;
 }
-static uint32_t clock_ms=UINT32_MAX-250, s_unpair_due_ms, s_last_delta_eval_ms, s_last_full_state_ms;
-static uint64_t s_last_full_state_seq;
-static void *s_last_state_json;
-static struct {void *snapshot; uint64_t seq; uint32_t sampled_ms,unpair_generation; bool full,unpair;} s_after_tx;
-static struct {bool waiting_tx,armed;uint32_t due;}s_restart;
+static uint32_t clock_ms=UINT32_MAX-250, unpair_due_ms_, last_delta_eval_ms_, last_full_state_ms_;
+static uint64_t last_full_state_seq_;
+static void *last_state_json_;
+static struct {void *snapshot; uint64_t seq; uint32_t sampled_ms,unpair_generation; bool full,unpair;} after_tx_;
+static struct {bool waiting_tx,armed;uint32_t due;}restart_;
 typedef enum {OD2_TX_WAIT,OD2_TX_DONE,OD2_TX_FAILED} od2_tx_result_t;
 enum {BLE_UNPAIR_DRAIN_TIMEOUT_MS=2000};
 static int64_t osal_now_us(void){return (int64_t)clock_ms*1000;}
@@ -140,38 +140,38 @@ od2_status_t od2_ble_ota_finish(const desk_ble_message_t *m,uint32_t *r){ ++fini
 static void init(void) {
     assert(od2_ble_jobs_start());
     set_session(generation+1); run();
-    s_started=true; s_rx_leased=false; fail_sdk=false; reject_tx=false; s_restart.armed=s_restart.waiting_tx=false;
+    started_=true; rx_leased_=false; fail_sdk=false; reject_tx=false; restart_.armed=restart_.waiting_tx=false;
 }
 static void submit(desk_ble_message_kind_t kind) {
     desk_ble_message_t m=make_job(kind); assert(od2_ble_jobs_submit(&m,generation));
-    s_rx_leased=true; assert(!od2_ble_jobs_submit(&m,generation));
+    rx_leased_=true; assert(!od2_ble_jobs_submit(&m,generation));
 }
-static void consume(void) { take_ota_reply(); assert(!s_rx_leased); }
+static void consume(void) { take_ota_reply(); assert(!rx_leased_); }
 static void expect_restart(bool queued, bool cancel, od2_tx_result_t outcome) {
     unsigned before=restarts;
     if(queued) {
-        assert(s_restart.waiting_tx && !s_restart.armed);
+        assert(restart_.waiting_tx && !restart_.armed);
         tick_restart(clock_ms+600);assert(restarts==before);
-        finish_tx(OD2_TX_WAIT,clock_ms+700);assert(!s_restart.armed);
+        finish_tx(OD2_TX_WAIT,clock_ms+700);assert(!restart_.armed);
         clock_ms+=1000;finish_tx(outcome,clock_ms);
     }
-    assert(s_restart.armed && !s_restart.waiting_tx);
+    assert(restart_.armed && !restart_.waiting_tx);
     tick_restart(clock_ms+499);assert(restarts==before);
-    s_started=!cancel;tick_restart(clock_ms+500);
+    started_=!cancel;tick_restart(clock_ms+500);
     assert(restarts==before+(cancel?0:1)); tick_restart(clock_ms+501);
     assert(restarts==before+(cancel?0:1));clock_ms+=1000;
 }
 static void check_state_and_unpair(void) {
     const unsigned n=confirms;
-    int a,b;s_after_tx.snapshot=&a;s_after_tx.sampled_ms=123;s_after_tx.seq=88;s_after_tx.full=true;
-    s_after_tx.unpair=true;s_after_tx.unpair_generation=77;
-    finish_tx(OD2_TX_WAIT,540);assert(!s_last_state_json && !s_last_full_state_ms && !unpairs && !deletes);
-    finish_tx(OD2_TX_DONE,600);assert(s_last_state_json==&a && !s_after_tx.snapshot && unpairs==1 && !unpair_cancels);
-    assert(s_last_delta_eval_ms==123 && s_last_full_state_ms==123 && s_last_full_state_seq==88);
-    assert(s_unpair_due_ms==2600);run();assert(confirms==n+1);
-    s_after_tx.snapshot=&b;s_after_tx.seq=89;s_after_tx.unpair=true;s_after_tx.sampled_ms=777;
-    finish_tx(OD2_TX_FAILED,750);run();assert(s_last_state_json==&a && !s_after_tx.snapshot && confirms==n+1);
-    assert(s_last_delta_eval_ms==123 && s_last_full_state_seq==88 && state_requests==1 && unpair_cancels==1);
+    int a,b;after_tx_.snapshot=&a;after_tx_.sampled_ms=123;after_tx_.seq=88;after_tx_.full=true;
+    after_tx_.unpair=true;after_tx_.unpair_generation=77;
+    finish_tx(OD2_TX_WAIT,540);assert(!last_state_json_ && !last_full_state_ms_ && !unpairs && !deletes);
+    finish_tx(OD2_TX_DONE,600);assert(last_state_json_==&a && !after_tx_.snapshot && unpairs==1 && !unpair_cancels);
+    assert(last_delta_eval_ms_==123 && last_full_state_ms_==123 && last_full_state_seq_==88);
+    assert(unpair_due_ms_==2600);run();assert(confirms==n+1);
+    after_tx_.snapshot=&b;after_tx_.seq=89;after_tx_.unpair=true;after_tx_.sampled_ms=777;
+    finish_tx(OD2_TX_FAILED,750);run();assert(last_state_json_==&a && !after_tx_.snapshot && confirms==n+1);
+    assert(last_delta_eval_ms_==123 && last_full_state_seq_==88 && state_requests==1 && unpair_cancels==1);
 }
 static void *dispatch_thread(void *ignored) {
     (void)ignored; run();
@@ -188,7 +188,7 @@ int main(void) {
     assert(od2_ble_jobs_confirm()); assert(od2_ble_jobs_confirm()); assert(confirms==0); run(); assert(confirms==1);
     for(int k=6;k<=8;k++) {
         unsigned before=acks, before_rel=released;
-        submit((desk_ble_message_kind_t)k); take_ota_reply(); assert(s_rx_leased && acks==before);
+        submit((desk_ble_message_kind_t)k); take_ota_reply(); assert(rx_leased_ && acks==before);
         run(); consume(); assert(acks==before+1 && released==before_rel+1);
         assert(!strcmp(ack_id,"job.1") && !ack_error[0] && ack_result==1);
         take_ota_reply(); assert(acks==before+1);  /* consume once */
@@ -223,7 +223,7 @@ int main(void) {
     expect_restart(false,false,OD2_TX_WAIT);reject_tx=false;
     submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH);run();consume();
     expect_restart(true,true,OD2_TX_DONE);
-    assert(!s_started);
+    assert(!started_);
     check_state_and_unpair();
     /* Queued stop releases borrowed input without executing it. */
     n=calls(); submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_CHUNK); od2_ble_jobs_stop();

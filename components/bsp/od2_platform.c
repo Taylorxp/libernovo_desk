@@ -17,15 +17,15 @@
 #include "freertos/task.h"
 
 static const char               *TAG = "od2_platform";
-static bool                      s_desk_uart_ready;
-static bool                      s_tray_uart_ready;
-static bool                      s_limit_ready;
-static bool                      s_bridge_ready;
-static bool                      s_pressure_ready;
-static adc_oneshot_unit_handle_t s_adc_handle;
+static bool                      desk_uart_ready_;
+static bool                      tray_uart_ready_;
+static bool                      limit_ready_;
+static bool                      bridge_ready_;
+static bool                      pressure_ready_;
+static adc_oneshot_unit_handle_t adc_handle_;
 /* 记录两路上一次压力膜均值，用于捕获高位跌落的跳变沿。 */
-static int32_t s_last_pressure_raw_a = -1;
-static int32_t s_last_pressure_raw_b = -1;
+static int32_t last_pressure_raw_a_ = -1;
+static int32_t last_pressure_raw_b_ = -1;
 
 typedef struct uart_install_config {
     uart_port_t port;
@@ -96,7 +96,7 @@ void od2_platform_tray_bridge_safe(void)
     (void)configure_output(OD2_BRIDGE_SLEEP_GPIO, false);
     (void)configure_output(OD2_BRIDGE_RESET_GPIO, false);
     (void)configure_input_pullup(OD2_BRIDGE_FAULT_GPIO);
-    s_bridge_ready = true;
+    bridge_ready_ = true;
 }
 
 /** 压力膜 ADC 固定映射：A=GPIO16/ADC2 通道 5，B=GPIO15/ADC2 通道 4。 */
@@ -116,20 +116,20 @@ static bool init_pressure_film_adc(void)
         .unit_id  = ADC_UNIT_2,
         .ulp_mode = ADC_ULP_MODE_DISABLE,
     };
-    if (adc_oneshot_new_unit(&init_config, &s_adc_handle) != ESP_OK) {
+    if (adc_oneshot_new_unit(&init_config, &adc_handle_) != ESP_OK) {
         return false;
     }
     const adc_oneshot_chan_cfg_t channel_config = {
         .atten    = ADC_ATTEN_DB_12,
         .bitwidth = ADC_BITWIDTH_12,
     };
-    if (adc_oneshot_config_channel(s_adc_handle, PRESSURE_FILM_ADC_CHANNEL_A, &channel_config) != ESP_OK ||
-        adc_oneshot_config_channel(s_adc_handle, PRESSURE_FILM_ADC_CHANNEL_B, &channel_config) != ESP_OK) {
-        (void)adc_oneshot_del_unit(s_adc_handle);
-        s_adc_handle = NULL;
+    if (adc_oneshot_config_channel(adc_handle_, PRESSURE_FILM_ADC_CHANNEL_A, &channel_config) != ESP_OK ||
+        adc_oneshot_config_channel(adc_handle_, PRESSURE_FILM_ADC_CHANNEL_B, &channel_config) != ESP_OK) {
+        (void)adc_oneshot_del_unit(adc_handle_);
+        adc_handle_ = NULL;
         return false;
     }
-    s_pressure_ready = true;
+    pressure_ready_ = true;
     return true;
 }
 
@@ -137,7 +137,7 @@ static bool init_pressure_film_adc(void)
 static bool prv_read_pressure_channel(adc_channel_t channel, int32_t *raw, bool *saturated)
 {
     const bool is_channel_a = channel == (adc_channel_t)PRESSURE_FILM_ADC_CHANNEL_A;
-    int32_t   *last_raw     = is_channel_a ? &s_last_pressure_raw_a : &s_last_pressure_raw_b;
+    int32_t   *last_raw     = is_channel_a ? &last_pressure_raw_a_ : &last_pressure_raw_b_;
     int        samples[PRESSURE_FILM_SAMPLE_COUNT];
     uint32_t   sum_raw            = 0U;
     uint8_t    successful_samples = 0U;
@@ -147,7 +147,7 @@ static bool prv_read_pressure_channel(adc_channel_t channel, int32_t *raw, bool 
     *saturated = false;
     while (successful_samples < PRESSURE_FILM_SAMPLE_COUNT) {
         int sample = -1;
-        if (adc_oneshot_read(s_adc_handle, channel, &sample) != ESP_OK || sample < 0) {
+        if (adc_oneshot_read(adc_handle_, channel, &sample) != ESP_OK || sample < 0) {
             if (retried) {
                 return false;
             }
@@ -199,7 +199,7 @@ bool bsp_pressure_film_read(bsp_pressure_film_sample_t *sample)
         return false;
     }
     *sample = (bsp_pressure_film_sample_t){ .raw_a = -1, .raw_b = -1 };
-    if (!s_pressure_ready || s_adc_handle == NULL) {
+    if (!pressure_ready_ || adc_handle_ == NULL) {
         return false;
     }
     bool       channel_a_saturated = false;
@@ -240,8 +240,8 @@ od2_platform_init_result_t od2_platform_init(void)
         .rx_gpio   = OD2_TRAY_UART_RX_GPIO,
         .baud_rate = 115200,
     };
-    s_desk_uart_ready = install_uart(&desk_uart);
-    s_tray_uart_ready = install_uart(&tray_uart);
+    desk_uart_ready_ = install_uart(&desk_uart);
+    tray_uart_ready_ = install_uart(&tray_uart);
 
     const gpio_config_t limit_config = {
         .pin_bit_mask = 1ULL << OD2_TRAY_LIMIT_GPIO,
@@ -250,11 +250,11 @@ od2_platform_init_result_t od2_platform_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type    = GPIO_INTR_DISABLE,
     };
-    s_limit_ready = gpio_config(&limit_config) == ESP_OK;
+    limit_ready_ = gpio_config(&limit_config) == ESP_OK;
     od2_platform_tray_bridge_safe();
-    result.desk_uart    = s_desk_uart_ready;
-    result.tray_uart    = s_tray_uart_ready;
-    result.limit_gpio   = s_limit_ready;
+    result.desk_uart    = desk_uart_ready_;
+    result.tray_uart    = tray_uart_ready_;
+    result.limit_gpio   = limit_ready_;
     result.pressure_adc = init_pressure_film_adc();
     APP_LOGI(
         TAG, "Platform init desk=%u tray=%u limit=%u pressure=%u", result.desk_uart, result.tray_uart,
@@ -264,23 +264,23 @@ od2_platform_init_result_t od2_platform_init(void)
 
 bool bsp_desk_init(void)
 {
-    return s_desk_uart_ready;
+    return desk_uart_ready_;
 }
 
 void bsp_desk_deinit(void)
 {
     (void)uart_driver_delete(UART_NUM_1);
-    s_desk_uart_ready = false;
+    desk_uart_ready_ = false;
 }
 
 bool bsp_desk_write(const uint8_t *data, size_t size)
 {
-    return data != NULL && s_desk_uart_ready && uart_write_bytes(UART_NUM_1, data, size) == (int)size;
+    return data != NULL && desk_uart_ready_ && uart_write_bytes(UART_NUM_1, data, size) == (int)size;
 }
 
 bool bsp_desk_read(uint8_t *data, size_t capacity, size_t *size)
 {
-    if (data == NULL || size == NULL || !s_desk_uart_ready) {
+    if (data == NULL || size == NULL || !desk_uart_ready_) {
         return false;
     }
     const int received = uart_read_bytes(UART_NUM_1, data, capacity, 0);
@@ -293,22 +293,22 @@ bool bsp_desk_read(uint8_t *data, size_t capacity, size_t *size)
 
 bool bsp_desk_discard_rx(void)
 {
-    return s_desk_uart_ready && uart_flush_input(UART_NUM_1) == ESP_OK;
+    return desk_uart_ready_ && uart_flush_input(UART_NUM_1) == ESP_OK;
 }
 
 bool bsp_tray_limit_init(void)
 {
-    return s_limit_ready;
+    return limit_ready_;
 }
 
 void bsp_tray_limit_deinit(void)
 {
-    s_limit_ready = false;
+    limit_ready_ = false;
 }
 
 bool bsp_tray_limit_active(bool *active)
 {
-    if (active == NULL || !s_limit_ready) {
+    if (active == NULL || !limit_ready_) {
         return false;
     }
     *active = gpio_get_level(OD2_TRAY_LIMIT_GPIO) == 0;
@@ -317,13 +317,13 @@ bool bsp_tray_limit_active(bool *active)
 
 bool bsp_tray_limit_active_from_isr(void)
 {
-    return !s_limit_ready || gpio_get_level(OD2_TRAY_LIMIT_GPIO) == 0;
+    return !limit_ready_ || gpio_get_level(OD2_TRAY_LIMIT_GPIO) == 0;
 }
 
 bool bsp_tray_m0603b223_init(void)
 {
     /* 电机电流全部来自串口反馈，启动只要求 UART 和供电桥就绪，GPIO16 仅归压力膜。 */
-    if (!s_tray_uart_ready || !s_bridge_ready) {
+    if (!tray_uart_ready_ || !bridge_ready_) {
         return false;
     }
     const bool prepared =
@@ -364,17 +364,17 @@ void bsp_tray_m0603b223_deinit(void)
 
 bool bsp_tray_m0603b223_write(const uint8_t *data, size_t size)
 {
-    return data != NULL && s_tray_uart_ready && uart_write_bytes(UART_NUM_2, data, size) == (int)size;
+    return data != NULL && tray_uart_ready_ && uart_write_bytes(UART_NUM_2, data, size) == (int)size;
 }
 
 bool bsp_tray_m0603b223_wait_tx_done(uint32_t timeout_ms)
 {
-    return s_tray_uart_ready && uart_wait_tx_done(UART_NUM_2, pdMS_TO_TICKS(timeout_ms)) == ESP_OK;
+    return tray_uart_ready_ && uart_wait_tx_done(UART_NUM_2, pdMS_TO_TICKS(timeout_ms)) == ESP_OK;
 }
 
 bool bsp_tray_m0603b223_read(uint8_t *data, size_t capacity, size_t *size)
 {
-    if (data == NULL || size == NULL || !s_tray_uart_ready) {
+    if (data == NULL || size == NULL || !tray_uart_ready_) {
         return false;
     }
     const int received = uart_read_bytes(UART_NUM_2, data, capacity, 0);

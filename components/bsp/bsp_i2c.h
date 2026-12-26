@@ -3,8 +3,7 @@
  * @brief 固定 I2C 资源的私有原始传输接口。
  */
 
-#ifndef OD2_PLATFORM_BSP_I2C_H
-#define OD2_PLATFORM_BSP_I2C_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -88,5 +87,3 @@ bool bsp_i2c_read(bsp_i2c_port_t port, uint8_t addr, uint8_t *dat, size_t size, 
 bool bsp_i2c_write_read(
     bsp_i2c_port_t port, uint8_t addr, const uint8_t *write_dat, size_t write_sz, uint8_t *read_dat, size_t read_sz,
     uint32_t tout_ms);
-
-#endif /* !OD2_PLATFORM_BSP_I2C_H */

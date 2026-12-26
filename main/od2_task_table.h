@@ -3,7 +3,7 @@
 
 #include "osal_worker.h"
 
-typedef enum {
+typedef enum od2_task_role {
     OD2_TASK_FAST,
     OD2_TASK_BACKGROUND,
     OD2_TASK_MOTOR,

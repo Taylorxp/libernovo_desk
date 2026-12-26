@@ -6,8 +6,7 @@
  * 上层只依赖 drv_jcb35n_desk.h 和反馈结构，不直接调用本协议。
  */
 
-#ifndef JCB35N_PROTO_H
-#define JCB35N_PROTO_H
+#pragma once
 
 #include "drv_jcb35n_status.h"
 #include <stdbool.h>
@@ -69,5 +68,3 @@ uint8_t jcb35n_proto_build_cmd_frm(jcb35n_proto_cmd_t cmd, uint16_t param, uint8
  */
 jcb35n_proto_parse_res_t
 jcb35n_proto_parse_resp(const uint8_t *dat, uint8_t size, uint8_t *consumed, jcb35n_proto_sts_t *sts);
-
-#endif /* !JCB35N_PROTO_H */

@@ -27,20 +27,20 @@ enum { OD2_OK, OD2_ERR_INVALID_ARG, OD2_ERR_INVALID_STATE, OD2_ERR_NO_MEM,
        OD2_BLE_UNPAIR_IDLE, OD2_BLE_UNPAIR_DRAINING, OD2_BLE_UNPAIR_OTHER };
 enum {pdPASS=1, BLE_FRAME_LIMIT=509};
 typedef struct {uint32_t session; size_t length; uint8_t bytes[BLE_FRAME_LIMIT];} direct_frame_item_t;
-static direct_frame_item_t s_task_frame,s_submit_frame,q[2]; /* deliberately small */
-static unsigned count,phase_value,generation=7,lock,s_submit_active,s_meta_lock,s_phase;
-static uint32_t current,s_resource_logged_ms;
-static bool s_started,s_rx_leased,s_followup_state,s_followup_full,s_state_send_pending;
-static struct {bool armed;} s_restart;
+static direct_frame_item_t task_frame_,submit_frame_,q[2]; /* deliberately small */
+static unsigned count,phase_value,generation=7,lock,submit_active_,meta_lock_,phase_;
+static uint32_t current,resource_logged_ms_;
+static bool started_,rx_leased_,followup_state_,followup_full_,state_send_pending_;
+static struct {bool armed;} restart_;
 static unsigned checks,rx_reads,rx_events,ota_reads,notice_reads,state_reads,force_full,mtu,logs,step,post,unpair,restart;
 static bool tx, create_rx_tx, create_ota_tx, create_notice_tx, create_state_tx, create_unpair_tx, close_on_entry;
-static void *s_rx_queue=q;
-#define osal_critical_enter(p) do {assert((p)==&s_meta_lock && !lock);lock=1;if(close_on_entry){s_started=false;close_on_entry=false;}}while(0)
-#define osal_critical_exit(p) do {assert((p)==&s_meta_lock && lock);lock=0;}while(0)
+static void *rx_queue_=q;
+#define osal_critical_enter(p) do {assert((p)==&meta_lock_ && !lock);lock=1;if(close_on_entry){started_=false;close_on_entry=false;}}while(0)
+#define osal_critical_exit(p) do {assert((p)==&meta_lock_ && lock);lock=0;}while(0)
 static uint32_t od2_ble_session_generation(void){assert(!lock);return generation;}
 static od2_ble_unpair_phase_t od2_ble_unpair_phase(void *p){assert(!p && !lock);return (int)phase_value;}
 static int osal_queue_send(void *target,const direct_frame_item_t *f,unsigned wait){
-    assert(!lock && s_submit_active==1 && target==q && !wait);
+    assert(!lock && submit_active_==1 && target==q && !wait);
     if(count>=2)return 0; q[count++]=*f;return 1;
 }
 static int osal_queue_receive(void *target,direct_frame_item_t *f,unsigned wait){
@@ -51,8 +51,8 @@ static void od2_ble_mtu_poll(uint32_t n){assert(n==current);++mtu;}
 static void od2_ble_log_host_resources(void){++logs;}
 static bool od2_ble_tx_busy(void){++checks;return tx;}
 static void tick_unpair(uint32_t n){assert(n==current);++unpair;tx|=create_unpair_tx;}
-static void od2_ble_protocol_request_state(void){++force_full;s_state_send_pending=true;}
-static void poll_state(void){++state_reads;s_state_send_pending=false;tx|=create_state_tx;}
+static void od2_ble_protocol_request_state(void){++force_full;state_send_pending_=true;}
+static void poll_state(void){++state_reads;state_send_pending_=false;tx|=create_state_tx;}
 static void poll_notice(void){++notice_reads;tx|=create_notice_tx;}
 static void take_ota_reply(void){++ota_reads;tx|=create_ota_tx;}
 static void process_frame(const direct_frame_item_t *f){assert(f->length>0);++rx_events;tx|=create_rx_tx;}
@@ -67,19 +67,19 @@ static void run(void){++current;protocol_step(current);}
 static void clear(void){
     rx_reads=rx_events=ota_reads=notice_reads=state_reads=force_full=mtu=logs=step=post=unpair=restart=checks=0;
     tx=create_rx_tx=create_ota_tx=create_notice_tx=create_state_tx=create_unpair_tx=false;
-    s_restart.armed=s_followup_state=s_followup_full=s_state_send_pending=s_rx_leased=false;s_phase=0;
+    restart_.armed=followup_state_=followup_full_=state_send_pending_=rx_leased_=false;phase_=0;
 }
 static void put(uint8_t b){assert(od2_ble_protocol_submit_frame(&b,1)==OD2_OK);}
 int main(void){
     const uint8_t b=1;phase_value=OD2_BLE_UNPAIR_IDLE;
     run();assert(!restart && !step);assert(od2_ble_protocol_submit_frame(&b,1)!=OD2_OK);
-    s_started=true;close_on_entry=true;assert(od2_ble_protocol_submit_frame(&b,1)==OD2_ERR_INVALID_STATE && !s_submit_active);
-    s_started=true;phase_value=OD2_BLE_UNPAIR_OTHER;assert(od2_ble_protocol_submit_frame(&b,1)==OD2_ERR_INVALID_STATE);
+    started_=true;close_on_entry=true;assert(od2_ble_protocol_submit_frame(&b,1)==OD2_ERR_INVALID_STATE && !submit_active_);
+    started_=true;phase_value=OD2_BLE_UNPAIR_OTHER;assert(od2_ble_protocol_submit_frame(&b,1)==OD2_ERR_INVALID_STATE);
     phase_value=OD2_BLE_UNPAIR_DRAINING;
     assert(od2_ble_protocol_submit_frame(NULL,1)!=OD2_OK && od2_ble_protocol_submit_frame(&b,0)!=OD2_OK);
     assert(od2_ble_protocol_submit_frame(&b,BLE_FRAME_LIMIT+1)!=OD2_OK);
     put(3);generation=8;put(4);assert(od2_ble_protocol_submit_frame(&b,1)==OD2_ERR_NO_MEM);
-    assert(!s_submit_active && count==2 && q[0].bytes[0]==3 && q[0].session==7 && q[1].session==8);
+    assert(!submit_active_ && count==2 && q[0].bytes[0]==3 && q[0].session==7 && q[1].session==8);
     phase_value=OD2_BLE_UNPAIR_IDLE;
     /* Continuous work in all three lanes: RR after each accepted transmission. */
     clear();create_rx_tx=create_notice_tx=create_state_tx=true;run();
@@ -88,13 +88,13 @@ int main(void){
     tx=false;run();assert(notice_reads==1 && !state_reads && rx_reads==1);
     tx=false;run();assert(state_reads==1 && notice_reads==1 && rx_reads==1);
     tx=false;run();assert(rx_events==2 && !count && step==5);
-    clear();s_rx_leased=true;put(9);run();assert(ota_reads==1 && !rx_reads && count==1 && !unpair);
+    clear();rx_leased_=true;put(9);run();assert(ota_reads==1 && !rx_reads && count==1 && !unpair);
     assert(notice_reads==1 && state_reads==1 && step==1);
     clear();create_unpair_tx=true;run();assert(unpair==1 && !rx_reads && !notice_reads && !state_reads && step==1);
-    clear();s_followup_state=s_followup_full=true;create_state_tx=true;run();
-    assert(force_full==1 && state_reads==1 && !s_followup_state && !s_followup_full && !rx_reads && !notice_reads);
-    clear();s_restart.armed=true;run();assert(restart==1 && !mtu && !unpair && !rx_reads && !step);
-    clear();s_started=false;run();assert(!mtu && !restart && !step);return 0;
+    clear();followup_state_=followup_full_=true;create_state_tx=true;run();
+    assert(force_full==1 && state_reads==1 && !followup_state_ && !followup_full_ && !rx_reads && !notice_reads);
+    clear();restart_.armed=true;run();assert(restart==1 && !mtu && !unpair && !rx_reads && !step);
+    clear();started_=false;run();assert(!mtu && !restart && !step);return 0;
 }
 '''
 root = Path(__file__).resolve().parents[2]

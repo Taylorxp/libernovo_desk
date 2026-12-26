@@ -331,7 +331,7 @@ static void handle_status_command(char *line)
     fflush(stdout);
 }
 
-static const od2_console_command_t s_console_commands[] = {
+static const od2_console_command_t console_commands_[] = {
     { "height",   "move desk to height in mm",                                        handle_height_command   },
     { "desk",     "desk stop, retreat or gear run|save",                              handle_desk_command     },
     { "keyboard", "position, stop, follow, follow-delta, stall-current, stall-level", handle_keyboard_command },
@@ -339,23 +339,23 @@ static const od2_console_command_t s_console_commands[] = {
     { "status",   "show desk, keyboard, follow and resources",                        handle_status_command   },
 };
 
-static bool s_commands_registered;
+static bool commands_registered_;
 
 od2_status_t od2_control_register_console_commands(const osal_worker_t *rows, size_t count)
 {
     if (!rows || !count)
         return OD2_ERR_INVALID_ARG;
-    if (s_commands_registered) {
+    if (commands_registered_) {
         return OD2_OK;
     }
     task_rows_  = rows;
     task_count_ = count;
-    for (size_t index = 0U; index < sizeof(s_console_commands) / sizeof(s_console_commands[0]); ++index) {
-        const od2_status_t error = od2_console_register_command(&s_console_commands[index]);
+    for (size_t index = 0U; index < sizeof(console_commands_) / sizeof(console_commands_[0]); ++index) {
+        const od2_status_t error = od2_console_register_command(&console_commands_[index]);
         if (error != OD2_OK) {
             return error;
         }
     }
-    s_commands_registered = true;
+    commands_registered_ = true;
     return OD2_OK;
 }

@@ -3,8 +3,7 @@
  * @brief 定义 OD2 BLE Mesh 设备 UUID 和 Static OOB 派生接口。
  */
 
-#ifndef OD2_BLE_MESH_UUID_H
-#define OD2_BLE_MESH_UUID_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -29,5 +28,3 @@ bool od2_mesh_derive_static_oob(const uint8_t uuid[OD2_MESH_UUID_LENGTH], uint8_
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !OD2_BLE_MESH_UUID_H */

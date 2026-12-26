@@ -2,8 +2,7 @@
  * @file od2_gn1650.h
  * @brief 声明 GN1650 两线显示和按键扫描接口。
  */
-#ifndef OD2_GN1650_H
-#define OD2_GN1650_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -31,5 +30,3 @@ void         od2_gn1650_stop(void);
  */
 od2_status_t od2_gn1650_display_text(const char text[3], uint8_t decimal_point_mask);
 od2_status_t od2_gn1650_read_keys(uint8_t *pressed_mask);
-
-#endif /* !OD2_GN1650_H */

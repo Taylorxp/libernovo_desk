@@ -6,8 +6,7 @@
  * 校准轮询状态判定。全部 static inline 纯函数，不含任何全局状态。
  */
 
-#ifndef OD2_GP2AP04VT_LOGIC_H
-#define OD2_GP2AP04VT_LOGIC_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -37,7 +36,7 @@ extern "C" {
 #define GP2AP04VT_LOGIC_DAISY_BASE_ADDR 0x40U
 
 /** 校准轮询判定结果。 */
-typedef enum {
+typedef enum gp2ap04vt_logic_cal_poll_res {
     GP2AP04VT_LOGIC_CAL_WAITING = 0, /**< 继续等待。 */
     GP2AP04VT_LOGIC_CAL_DONE,        /**< 校准完成（data ready）。 */
     GP2AP04VT_LOGIC_CAL_IO_ERR,      /**< 轮询 IO 失败。 */
@@ -45,7 +44,7 @@ typedef enum {
 } gp2ap04vt_logic_cal_poll_res_t;
 
 /** GP2AP04VT 单槽原始距离中值滤波状态。 */
-typedef struct {
+typedef struct gp2ap04vt_logic_range_filt {
     int16_t values[GP2AP04VT_LOGIC_FILT_WINDOW]; /**< 最近三帧距离（单位 0.1 mm）。 */
     uint8_t nxt_idx;                             /**< 下一帧覆盖位置。 */
     bool    initialized;                         /**< 是否已经完成首帧填充。 */
@@ -184,5 +183,3 @@ gp2ap04vt_logic_evaluate_cal_poll(uint32_t now_ms, uint32_t start_ms, bool dat_r
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !OD2_GP2AP04VT_LOGIC_H */

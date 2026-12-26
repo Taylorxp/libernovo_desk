@@ -2,8 +2,7 @@
  * @file od2_pressure_guard.h
  * @brief 声明压力膜防撞保护组件：空载基准、越限判定、急停与原生遇阻回退。
  */
-#ifndef OD2_PRESSURE_GUARD_H
-#define OD2_PRESSURE_GUARD_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -127,5 +126,3 @@ void od2_pressure_guard_snapshot(od2_pressure_guard_snapshot_t *snapshot);
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !OD2_PRESSURE_GUARD_H */

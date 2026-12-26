@@ -2,8 +2,7 @@
  * @file od2_app_stored.h
  * @brief 声明应用参数持久化接口。
  */
-#ifndef OD2_APP_STORED_H
-#define OD2_APP_STORED_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -48,5 +47,3 @@ od2_status_t od2_app_stored_save_follow_safe_distance(uint8_t distance_mm);
 od2_status_t od2_app_stored_save_follow_height_delta(uint16_t height_delta_mm);
 od2_status_t od2_app_stored_save_desk_speed_limit(uint8_t speed_type);
 od2_status_t od2_app_stored_save_desk_run_speed(uint8_t speed_type);
-
-#endif /* !OD2_APP_STORED_H */

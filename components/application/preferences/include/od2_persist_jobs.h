@@ -2,12 +2,11 @@
  * @file od2_persist_jobs.h
  * @brief 一个不可覆盖的持久化请求，内联持有齿位对或标量，后台只返回存储结果。
  */
-#ifndef OD2_PERSIST_JOBS_H
-#define OD2_PERSIST_JOBS_H
+#pragma once
 #include "od2_contracts.h"
 #include "od2_status.h"
 
-typedef struct {
+typedef struct od2_persist_request {
     od2_command_type_t type;
     uint16_t           value;
     uint16_t           heights[OD2_GEAR_COUNT];
@@ -29,4 +28,3 @@ bool od2_persist_jobs_submit(const od2_persist_request_t *request);
 bool od2_persist_jobs_take(od2_persist_request_t *request, od2_status_t *result);
 /** @brief 只读恢复 A 的 od2_press/delta 原始 U16；不隐式初始化、迁移或修补存储。 */
 od2_status_t od2_pressure_pref_read(uint16_t *delta);
-#endif /* !OD2_PERSIST_JOBS_H */

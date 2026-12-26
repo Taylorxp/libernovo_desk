@@ -2,8 +2,7 @@
  * @file od2_contracts.h
  * @brief 定义 OD2 应用命令、状态快照、错误码和事件标识。
  */
-#ifndef OD2_CONTRACTS_H
-#define OD2_CONTRACTS_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -418,5 +417,3 @@ typedef enum od2_error_code {
 
 /** 编译期检查系统通知框架可承载命令对象。 */
 _Static_assert(sizeof(od2_command_t) <= 96U, "command exceeds notify payload");
-
-#endif /* !OD2_CONTRACTS_H */

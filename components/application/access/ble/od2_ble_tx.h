@@ -5,7 +5,7 @@
 #pragma once
 #include "desk_ble_message.h"
 #include "od2_status.h"
-typedef enum {
+typedef enum od2_tx_result {
     OD2_TX_WAIT,
     OD2_TX_DONE,
     OD2_TX_FAILED

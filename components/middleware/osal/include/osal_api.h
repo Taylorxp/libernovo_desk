@@ -33,13 +33,13 @@ typedef uint8_t osal_stack_word_t;
 /** @brief 主机测试的任务控制块占位。 */
 typedef max_align_t osal_task_storage_t;
 /** @brief 主机测试的信号量控制块占位。 */
-typedef struct {
+typedef struct osal_semaphore_storage {
     bool available;
 } osal_semaphore_storage_t;
 /** @brief 主机测试的事件组控制块占位。 */
 typedef max_align_t osal_event_storage_t;
 /** @brief host 静态队列的确定性 FIFO 状态；不模拟真实线程调度。 */
-typedef struct {
+typedef struct osal_queue_storage {
     uint8_t *buffer;
     size_t   length, item_size, head, count;
 } osal_queue_storage_t;
@@ -63,7 +63,7 @@ typedef void *osal_queue_handle_t;
 /** @brief 已经过的节拍换算为毫秒；遵循后端原有舍入。 */
 uint32_t osal_ticks_to_ms(osal_ticks_t ticks);
 /** @brief 查询原有诊断使用的所有可字节访问堆，或内部堆（含不支持 8 位的数据）。 */
-typedef enum {
+typedef enum osal_heap_scope {
     OSAL_HEAP_BYTE_ACCESSIBLE,
     OSAL_HEAP_INTERNAL,
     OSAL_HEAP_DEFAULT

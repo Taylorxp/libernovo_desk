@@ -2,8 +2,7 @@
  * @file desk_ble_identity.h
  * @brief 桌面 BLE DeviceIdentity 的有界 Protobuf 解码与校验接口。
  */
-#ifndef DESK_BLE_IDENTITY_H
-#define DESK_BLE_IDENTITY_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -68,5 +67,3 @@ bool desk_ble_identity_has_capability(const desk_ble_identity_t *identity, uint3
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !DESK_BLE_IDENTITY_H */

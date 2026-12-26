@@ -2,8 +2,7 @@
  * @file od2_control.h
  * @brief 声明统一控制服务。
  */
-#ifndef OD2_CONTROL_H
-#define OD2_CONTROL_H
+#pragma once
 
 #include <stdbool.h>
 
@@ -18,5 +17,3 @@ void od2_control_run(void *context);
 void od2_control_stop(void);
 bool od2_control_snapshot(od2_control_snapshot_t *snapshot);
 bool od2_control_get_hand_gear_save(uint8_t *gear, uint32_t *sequence);
-
-#endif /* !OD2_CONTROL_H */

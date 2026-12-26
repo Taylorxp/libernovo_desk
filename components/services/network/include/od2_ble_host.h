@@ -2,13 +2,12 @@
  * @file od2_ble_host.h
  * @brief NimBLE/GATT/广播/工厂地址边界；Host 回调只向固定接入口提交工作。
  */
-#ifndef OD2_BLE_HOST_H
-#define OD2_BLE_HOST_H
+#pragma once
 #include "od2_status.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-typedef struct {
+typedef struct od2_ble_host_hooks {
     void (*session_changed)(uint32_t session);
     od2_status_t (*identity)(uint8_t *bytes, size_t capacity, size_t *length);
     od2_status_t (*receive)(const uint8_t *bytes, size_t length);
@@ -35,7 +34,7 @@ bool         od2_ble_can_notify(void);
 /** 周期状态仅在通知缓冲余量充足时入队，避免占满关键回执所需内存。 */
 bool od2_ble_can_queue_state(void);
 /** 临界区保护阶段与代次，协议任务推进通知，Host 执行断线和删除。 */
-typedef enum {
+typedef enum od2_ble_unpair_phase {
     OD2_BLE_UNPAIR_IDLE,
     OD2_BLE_UNPAIR_PREPARING,
     OD2_BLE_UNPAIR_READY,
@@ -79,5 +78,3 @@ od2_status_t od2_ble_mesh_address_load(uint8_t *address);
 od2_status_t od2_ble_mesh_address_save(const uint8_t *address);
 
 uint32_t od2_ble_session_generation(void);
-
-#endif /* !OD2_BLE_HOST_H */

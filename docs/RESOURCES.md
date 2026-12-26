@@ -270,3 +270,7 @@ ESP-IDF 自带 `esp_idf_size --archives` 分析 A 的 MAP；BSS、DATA 是归属
 |libod2_supervisor.a|88|8|242|0|
 |libble_mesh_protocol.a|0|0|204|0|
 |libod2_contracts.a|0|0|162|0|
+
+## B 编码收口资源复核（相对 c5a48e2）
+
+同一常规 build 路径的实际固件为 913,952 B，静态 DRAM = .dram0.data 24,135 + .dram0.bss 91,536 = 115,671 B，IRAM = .iram0.vectors 1,028 + .iram0.text 82,811 = 83,839 B；与上轮默认固件完全同尺寸。六项任务/快慢池、任务栈 34,816 B、1,842 项 SDK 有效配置及分区表保持不变。历史账本中的旧 `s_` 符号保留当时产物的实测名称，不再作为当前源码命名示例；本轮统一私有符号为 B 的后缀下划线。资源统计并非实际堆余量或线程栈使用量。

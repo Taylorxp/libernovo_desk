@@ -3,8 +3,7 @@
  * @brief M0603B_223 电机 10 字节 UART 协议编解码。
  */
 
-#ifndef M0603B223_PROTO_H
-#define M0603B223_PROTO_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -130,5 +129,3 @@ bool m0603b223_proto_build_speed_pi_config(const m0603b223_speed_pi_config_t *re
 /** @brief 校验并解析一帧 10 字节反馈。 */
 m0603b223_proto_parse_result_t
 m0603b223_proto_parse(const uint8_t *frame, uint8_t motor_id, m0603b223_proto_telemetry_t *telemetry);
-
-#endif /* !M0603B223_PROTO_H */

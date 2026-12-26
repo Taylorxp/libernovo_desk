@@ -70,7 +70,7 @@ static void prv_handle_mesh_command(char *line)
     }
 }
 
-static const od2_console_command_t s_mesh_console_command = {
+static const od2_console_command_t mesh_console_command_ = {
     .name    = "mesh",
     .help    = "reset BLE Mesh network state only",
     .handler = prv_handle_mesh_command,
@@ -179,7 +179,7 @@ static void prv_handle_mesh_address_command(char *line)
     fflush(stdout);
 }
 
-static const od2_console_command_t s_mesh_address_console_command = {
+static const od2_console_command_t mesh_address_console_command_ = {
     .name    = "meshaddr",
     .help    = "show or set persisted Mesh static random address",
     .handler = prv_handle_mesh_address_command,
@@ -188,11 +188,11 @@ static const od2_console_command_t s_mesh_address_console_command = {
 /* 在终端启动前登记 Mesh 命令，保证通用终端只依赖命令表而不依赖 BLE 业务。 */
 od2_status_t od2_ble_register_console_commands(void)
 {
-    const od2_status_t error = od2_console_register_command(&s_mesh_console_command);
+    const od2_status_t error = od2_console_register_command(&mesh_console_command_);
     if (error != OD2_OK) {
         return error;
     }
-    return od2_console_register_command(&s_mesh_address_console_command);
+    return od2_console_register_command(&mesh_address_console_command_);
 }
 
 od2_status_t od2_ble_request_mesh_reset(void)

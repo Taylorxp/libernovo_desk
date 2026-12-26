@@ -3,8 +3,7 @@
  * @brief BLE Mesh 档位 Vendor Model 的固定长度 payload 编解码接口。
  */
 
-#ifndef BLE_MESH_PROTOCOL_H
-#define BLE_MESH_PROTOCOL_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -58,5 +57,3 @@ bool ble_mesh_gear_encode(
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !BLE_MESH_PROTOCOL_H */

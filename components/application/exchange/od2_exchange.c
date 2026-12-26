@@ -17,21 +17,21 @@ enum {
     DIRECT_SLOTS     = 8,
     MESH_SLOTS       = 4
 };
-typedef struct {
+typedef struct route {
     bool              open;
     uint8_t           head, count;
     od2_route_stats_t stats;
 } route_t;
-typedef struct {
+typedef struct command_slot {
     od2_command_t value;
     osal_ticks_t  tick;
     bool          canceled, candidate;
 } command_slot_t;
-typedef struct {
+typedef struct direct_slot {
     od2_notice_t value;
     osal_ticks_t tick;
 } direct_slot_t;
-typedef struct {
+typedef struct mesh_slot {
     od2_mesh_gear_event_t value;
     osal_ticks_t          tick;
 } mesh_slot_t;

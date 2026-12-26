@@ -11,7 +11,7 @@ enum {
     HAND_TICK_MS   = 10U,
     DIRECT_TICK_MS = 5U
 };
-typedef struct {
+typedef struct work_member {
     od2_work_step_t  step;
     bool             active, closing;
     uint32_t         last_ms;

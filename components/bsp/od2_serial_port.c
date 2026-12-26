@@ -20,13 +20,13 @@ enum {
 };
 
 static const char *TAG = "od2_serial_port";
-static bool        s_started;
-static bool        s_installed;
+static bool        started_;
+static bool        installed_;
 
 /* 安装驱动并启用驱动发送模式；重复调用保持幂等，供 console 启动时调用。 */
 od2_status_t od2_serial_port_start(void)
 {
-    if (s_started) {
+    if (started_) {
         return ESP_OK;
     }
 
@@ -39,12 +39,12 @@ od2_status_t od2_serial_port_start(void)
             APP_LOGE(TAG, "USB serial port driver install failed");
             return ESP_FAIL;
         }
-        s_installed = true;
+        installed_ = true;
     }
 
     /* 文本日志也改走驱动 TX 环形缓冲，与二进制接口共用 tx_mux，避免两条发送路径交错。 */
     usb_serial_jtag_vfs_use_driver();
-    s_started = true;
+    started_ = true;
     APP_LOGI(
         TAG, "USB serial port started: tx_buffer=%u rx_buffer=%u", (unsigned int)SERIAL_PORT_TX_BUFFER_BYTES,
         (unsigned int)SERIAL_PORT_RX_BUFFER_BYTES);
@@ -54,23 +54,23 @@ od2_status_t od2_serial_port_start(void)
 /* 只卸载本模块安装的驱动，并在卸载前恢复 VFS 默认非驱动路径。 */
 void od2_serial_port_stop(void)
 {
-    if (!s_started) {
+    if (!started_) {
         return;
     }
 
     usb_serial_jtag_vfs_use_nonblocking();
-    if (s_installed && usb_serial_jtag_is_driver_installed()) {
+    if (installed_ && usb_serial_jtag_is_driver_installed()) {
         (void)usb_serial_jtag_driver_uninstall();
     }
-    s_installed = false;
-    s_started   = false;
+    installed_ = false;
+    started_   = false;
     APP_LOGI(TAG, "USB serial port stopped");
 }
 
 /* 转发原始接收字节；未启动时返回 0，避免访问未安装的驱动。 */
 int od2_serial_port_read_bytes(void *buffer, uint32_t length, uint32_t ticks_to_wait)
 {
-    if (buffer == NULL || length == 0U || !s_started || !usb_serial_jtag_is_driver_installed()) {
+    if (buffer == NULL || length == 0U || !started_ || !usb_serial_jtag_is_driver_installed()) {
         return 0;
     }
 
@@ -83,7 +83,7 @@ od2_status_t od2_serial_port_write_binary(const uint8_t *data, size_t length, ui
     if (data == NULL || length == 0U || length > (size_t)SERIAL_PORT_TX_BUFFER_BYTES) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!s_started || !usb_serial_jtag_is_driver_installed()) {
+    if (!started_ || !usb_serial_jtag_is_driver_installed()) {
         return ESP_ERR_INVALID_STATE;
     }
 

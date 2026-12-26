@@ -2,8 +2,7 @@
  * @file od2_serial_protocol.h
  * @brief 声明 USB 串口二进制调试协议 D2。
  */
-#ifndef OD2_SERIAL_PROTOCOL_H
-#define OD2_SERIAL_PROTOCOL_H
+#pragma once
 
 #include "od2_status.h"
 
@@ -15,5 +14,3 @@ od2_status_t od2_serial_protocol_start(void);
 
 /** @brief 关闭二进制解析和状态上报，不销毁 USB 任务；已在途的帧不能撤回。 */
 void od2_serial_protocol_stop(void);
-
-#endif /* !OD2_SERIAL_PROTOCOL_H */

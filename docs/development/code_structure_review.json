@@ -3,13 +3,13 @@
   "review_scope": "按当前自有文件的归一化指纹和逐项职责复核；相同口径 A 基线存在 75 个候选，实际数量由 dev static 输出。",
   "files": {
     "components/application/access/ble/od2_ble_mesh.c": {
-      "sha256": "b64e395944e92aefb1bd23ce55792a0e41e6281c5285781df7e9aea7105e23bf",
+      "sha256": "6c3114d4e1e150d17e59ed3a3420ab35c0a861988d625a272aae127bde3c125c",
       "findings": {
         "state": "应用独占 TID 去重和重发窗口；退网和直连时序保留原临界区。SDK 模型与配网结构均已迁入网络端口。"
       }
     },
     "components/application/access/ble/od2_ble_protocol.c": {
-      "sha256": "bd7a967b5a78d4f8aadcbd2aa0068d3346e451af72581f98b4c11b0fba294c4e",
+      "sha256": "9e31d050434e843dbeea92c8c9814260df1e71c04353bdc5bacd34bcdcb08c0b",
       "findings": {
         "function:tick_unpair": "仅为当前代次提交解绑或请求 Host 检查排空，超时报取消；不在快速执行域进入 SDK 锁。",
         "function:send_state": "以各域兼容投影构造候选树，仅最后分片成功才替换基线并允许镜像确认；失败释放候选。",
@@ -19,20 +19,20 @@
       }
     },
     "components/application/access/diagnostics/od2_console.c": {
-      "sha256": "eaaf6dcd3afc3e1e6b054339c5d8a676450a49b853abfadb75ce11ea312fa02f",
+      "sha256": "7ac739423691a47ecf6e10ce2eccac64610d67f7000b932656e2c5e2d76c35d4",
       "findings": {
         "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。"
       }
     },
     "components/application/access/diagnostics/od2_control_console.c": {
-      "sha256": "bcc8704989cbac350341a6a5f3a7b2a70702bbc2d4dc2d7b1cc3e9445973db23",
+      "sha256": "d6c8306fd0e7fde8db1835cc19fc7280844aedb876be99c357ead864b607c648",
       "findings": {
         "function:handle_keyboard_command": "文本命令解析位置/速度/加速度/回零等子命令，再提交到控制入口；保留用户命令拼写及参数含义。",
         "function:handle_status_command": "只读输出路由/池成员和装配层注入的完整任务表；逐行借用句柄读取剩余栈，避免诊断与静态 TCB 回收竞争。"
       }
     },
     "components/application/access/od2_hand_controller.c": {
-      "sha256": "30b7b5e21d49a240604e5c9245257b8bbcd0f17d1892543c22f1c7a6774bf7e9",
+      "sha256": "27275194ccd51676f8ca1e6a1f5cb3bd65bc79e11d19bb9e7dbf03b5c4d93558",
       "findings": {
         "function:update_display": "同一个 GN1650 画面的优先顺序：故障/复位/档位提示/桌高，不在此写运动状态；若拆分，应先固定提示抢占顺序。",
         "state": "手控状态只由到期快成员推进；启动准备好后绑定，结束等已进入步骤退出再关闭设备，不再拥有线程栈。 复核：堆诊断仍查询 8-bit 能力，锁/按键时序和手势入口未改变。",
@@ -40,7 +40,7 @@
       }
     },
     "components/application/access/diagnostics/od2_serial_protocol.c": {
-      "sha256": "a88b670be31363e333c469677aa3cd42396ad445679ae7c18f2de67ca85c221f",
+      "sha256": "3e507848b374ac32dc6e09cec03ffcf6c49df5c8d6f5b0949525a2d5f1cde90a",
       "findings": {
         "function:publish_state": "串口兼容协议把多个域快照按既定字段顺序编码成一帧；保留协议入口，不借格式迁移更改数据单位或帧长度。",
         "function:handle_command_frame": "串口输入按历史 opcode 做长度/参数校验，路由至受理或错误回执；不能改命令号及 ACK 时机。",
@@ -48,13 +48,13 @@
       }
     },
     "components/bsp/od2_platform.c": {
-      "sha256": "f646fba3ff077735cabfa1be9cdb7d5034cf4e8000026de63fa46564ee442d41",
+      "sha256": "75fe0fc9274eb563c048ca651e402b7dd00e52f3f27cc2c6de6eb5c0045a0c7e",
       "findings": {
         "state": "UART/限位/电源桥/ADC 板级就绪标记、读数与 handle 是 OD2 板资源；业务层不接管初始化或重配。"
       }
     },
     "components/application/core/od2_control.c": {
-      "sha256": "8d0d3082ea110e6d386e91ac37d4c7608d9b52507e83e2fa906061fdbf282929",
+      "sha256": "1f15f039a896de98c8bd9c12de7615d542ccf00de5092dd08d0a581e40d12489",
       "findings": {
         "function:prv_filtered_tof_distance": "单一采样窗口按有效时间戳去重并求抗离群距离；空值、样本不足和过期不应变成可用避障距离。",
         "function:start_gear": "同一档位事务依据当前随动所有权、轴反馈及起始运动选择第一阶段；失败的停机和回执顺序不能仅为缩行而改。",
@@ -68,7 +68,7 @@
       }
     },
     "components/hardware/device/od2_m0603_driver_adapter.c": {
-      "sha256": "30e1c4c00a27670f4ac85fc54b2ae00945d5b3e0c4437185d9e233cd72581df3",
+      "sha256": "45897cbc636d47c0d812f04c81bf6651949e0f8ea83d95930326ffa744dc6ba5",
       "findings": {
         "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。 复核：目标换算、快照翻译和硬件操作表不变；状态类型与原整数 ABI 相同。"
       }
@@ -80,14 +80,14 @@
       }
     },
     "components/application/domain_services/od2_desk_service.c": {
-      "sha256": "6abf2527d233e8af271f68e76eb880a46fbe7bf5fd275e727fe02005000cc7c9",
+      "sha256": "838f9588f48324e6d317f51616df0b4d4ba0282b7507fc6586aaa629e008ce6b",
       "findings": {
         "function:od2_desk_service_handle": "桌控命令枚举分别映射到 JCB35N 原有命令及快速反馈窗口；反馈获取不等于动作完成，不在迁移中改 UART 命令序。",
         "state": "串口反馈、手控刷新、启动查询和带锁快照属于桌轴状态；时间窗口逻辑不能由 transport 并行写。 复核：快照仍由同一把锁保护；启动等待及手动续发仍以 RTOS tick 换算为毫秒。"
       }
     },
     "components/application/domain_services/od2_follow_service.c": {
-      "sha256": "237de214a89b35b2fc6d9582a30ab3beb7de95d0204fb82057a5bb6ba6c46025",
+      "sha256": "8fbcdc6256629ae490f498b0893ad5586050ecb283fd1ed0efe907ed4415807b",
       "findings": {
         "function:command_safe_follow_target": "同一随动周期用过滤距离、有效样本、机械边界与当前方向决定停机或新目标；改变该顺序需要台架回归。",
         "state": "距离窗口、高度基线、循环、反向确认和终态序号各属随动域；跨任务状态复制经锁，不共享内部变量。 复核：只替换时间、锁和错误类型，运动发起、停止及等待顺序未改。",
@@ -95,7 +95,7 @@
       }
     },
     "components/application/domain_services/od2_keyboard.c": {
-      "sha256": "6025f900485b72f24f4db081a8938b015152683b6e927985ea181bd72c6d8ed6",
+      "sha256": "bfbe15624acdbc5d53c1703a2db87bea640fabba3ddab33ab55e323ce26e0397",
       "findings": {
         "function:refresh_snapshot": "读取设备单份遥测后在锁内更新键盘公共快照，故障/原点映射及日志不交给网络读者写。",
         "function:od2_keyboard_handle": "原有命令表在回零状态、位置上限与保护条件下调用注册设备；为兼容保留各 case 的错误及拒绝行为。",
@@ -103,7 +103,7 @@
       }
     },
     "components/application/domain_services/od2_pressure_guard.c": {
-      "sha256": "60e607f9b6f8567733352ac1753237a4fd0092edbdfe896a6c11c1cfdff1b0d4",
+      "sha256": "6a8790c83aea1c8ef6cb079d45beda9458d9764e9d145bb10364aebd3f2f3697",
       "findings": {
         "function:prv_calibrate_stationary": "要求静止且桌轴反馈新鲜，并过滤压力触发后才累计自动/手动校准；顺序及取消语义属保护条件。",
         "function:od2_pressure_guard_tick": "采样、触发确认、当前事务撤退/停止/失败、静止校准推进在一次 tick 中有序执行；重构不能抢先清活动保护。",
@@ -112,13 +112,13 @@
       }
     },
     "components/drivers/gn1650/od2_gn1650.c": {
-      "sha256": "f4bea9cbcde4f4d882129617d907b58bf5a313b771439ed82b552945545772a6",
+      "sha256": "b6a92f7f1f55d1bf1357f4b4c69fd1d1b2ca519884af80ada83102012599e2b1",
       "findings": {
         "state": "显示缓冲、按键采样和 ACK/错误计数由 GN1650 接口拥有；GPIO 时序不可与其他调用任意交错。 公共错误类型已独立，收发位序、引脚、电气时序和静态状态未变。 日志调用改为 APP_LOG，所有计数、状态写入、GPIO 操作均在日志实参外执行。"
       }
     },
     "components/drivers/m0603/drv_m0603b223_motor.c": {
-      "sha256": "7ddb92f3c04480f8f0287488edf023cae1433ffb1ce7f50f727ce258cc54a0e1",
+      "sha256": "e4598535d861f197af03a0639115270638abd272c72ed713cdfd100118cd3668",
       "findings": {
         "function:process_mode_control": "电机模式切换按制动、选择控制模式、配置同步、反馈确认的条件推进；保留失败回退和时间门限。",
         "function:process_homing": "回零从释放限位、停稳、重新寻零、消抖到确认原点，各分支共享一次物理操作；不能仅以位置数值替代限位。",
@@ -138,7 +138,7 @@
       }
     },
     "components/drivers/m0603/od2_m0603_link.c": {
-      "sha256": "64a70d51ac6711947c3b52e8e2a52580dacad1915114f3c77093952d71b4592f",
+      "sha256": "35ebf29ba252e1fe5b7699fbb991ba149222ce01d6d6cfab7a5a51ace0e8bd3b",
       "findings": {
         "function:update_snapshot": "从电机实例取配置和遥测，锁内更新跨任务副本，再作日志；保持读取者无法改变 UART 状态。",
         "function:update_speed_loop_progress_stall": "按实际运动、观测到的原始位置和时间窗判断速度环进度堵转，需保留 A 的启动宽限和制动结果。",
@@ -186,7 +186,7 @@
       }
     },
     "components/services/network/od2_ble_host.c": {
-      "sha256": "026b03b3c6ac5e4ad27e9a92ed1d833f2835fbb3203c474be72c440ec0d0ce8f",
+      "sha256": "a57411aedaedb49378f43b46e89b7ecba8ed2b862ecbf2eca2582e902c5e7081",
       "findings": {
         "function:gap_event": "NimBLE 平台回调按事件类型更新链路/订阅、MTU/重连和退网门控；平台执行上下文不是业务单写者。",
         "function:od2_ble_host_start": "SDK 生命周期统一串行，静态事件初始化后才开放 Direct；回滚等 SDK 停机确认才释放，失败保留并禁止复用。",
@@ -207,7 +207,7 @@
       }
     },
     "components/services/network/mesh_port_esp_idf.c": {
-      "sha256": "ce0fe4153a48a751adebd408bf05739199de951fd387044ea3ae9792a7422e96",
+      "sha256": "a56b2aac7f6a538ffa14d95caff0e75dcab61e3c87ef7d6a9ba7fc0707cb9f55",
       "findings": {
         "state": "SDK 注册需持续存活的单元素模型、配置服务器、注册表与静态回调。入站 ctx 仅在同次同步回调借用，不创建任务或缓存回包。"
       }

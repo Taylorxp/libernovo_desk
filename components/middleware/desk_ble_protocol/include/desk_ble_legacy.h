@@ -2,8 +2,7 @@
  * @file desk_ble_legacy.h
  * @brief 旧业务状态与命令的 Protobuf 值对象转换接口。
  */
-#ifndef DESK_BLE_LEGACY_H
-#define DESK_BLE_LEGACY_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -47,5 +46,3 @@ bool desk_ble_legacy_decode(desk_ble_legacy_input_t *input, cJSON **object);
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !DESK_BLE_LEGACY_H */

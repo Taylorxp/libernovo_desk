@@ -2,8 +2,7 @@
  * @file od2_console.h
  * @brief 声明可注册命令的 USB 文本调试终端。
  */
-#ifndef OD2_CONSOLE_H
-#define OD2_CONSOLE_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -49,5 +48,3 @@ od2_status_t od2_console_start(const struct osal_worker *worker);
 void od2_console_run(void *context);
 /** @brief 串行生命周期调用：从诊断线程之外请求退出并等待当前 USB/命令调用完成，再回收驱动。 */
 void od2_console_stop(void);
-
-#endif /* !OD2_CONSOLE_H */

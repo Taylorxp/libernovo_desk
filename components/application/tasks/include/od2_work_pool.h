@@ -2,8 +2,7 @@
  * @file od2_work_pool.h
  * @brief 静态后台执行器：固定成员、顺序轮转，不拥有业务数据。
  */
-#ifndef OD2_WORK_POOL_H
-#define OD2_WORK_POOL_H
+#pragma once
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -14,7 +13,7 @@ void od2_work_pool_fast_run(void *context);
 /** @brief 产品表使用的慢组入口，由调度器调用。 @param context 未使用。 */
 void od2_work_pool_slow_run(void *context);
 
-typedef enum {
+typedef enum od2_work_slot {
     OD2_WORK_OTA,
     OD2_WORK_MESH,
     OD2_WORK_PREFS,
@@ -24,7 +23,7 @@ typedef enum {
 } od2_work_slot_t;
 /** @brief 时间戳为单调时钟低 32 位毫秒；成员应执行一个有界工作步骤后交回执行权。 */
 typedef void (*od2_work_step_t)(uint32_t now_ms);
-typedef struct {
+typedef struct od2_work_stats {
     uint32_t calls, max_step_us, max_gap_ms;
 } od2_work_stats_t;
 
@@ -45,4 +44,3 @@ void od2_work_pool_statistics(od2_work_slot_t slot, od2_work_stats_t *stats);
 /** @brief 返回后台任务的栈历史最低余量字节；未启动返回 0。 */
 uint32_t od2_work_pool_stack_free(void);
 uint32_t od2_work_pool_fast_stack_free(void);
-#endif /* !OD2_WORK_POOL_H */

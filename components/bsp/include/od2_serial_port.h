@@ -2,8 +2,7 @@
  * @file od2_serial_port.h
  * @brief 声明 USB Serial/JTAG 原始字节通道，文本日志与二进制帧共用驱动发送队列。
  */
-#ifndef OD2_SERIAL_PORT_H
-#define OD2_SERIAL_PORT_H
+#pragma once
 
 #include <stddef.h>
 #include <stdint.h>
@@ -48,5 +47,3 @@ od2_status_t od2_serial_port_write_binary(const uint8_t *data, size_t length, ui
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !OD2_SERIAL_PORT_H */

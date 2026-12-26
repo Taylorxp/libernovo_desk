@@ -52,14 +52,14 @@ int64_t esp_timer_get_time(void){return (int64_t)clock_ms*1000;}
 static int session_lock_;
 static bool host_turn;
 static unsigned allocs,frees,sdk_calls,attempts,success,generation;
-static uint16_t s_connection,s_response_handle=3,mtu;
-static bool s_response_subscribed,s_notify_exhaustion_logged;
+static uint16_t connection_,response_handle_=3,mtu;
+static bool response_subscribed_,notify_exhaustion_logged_;
 static struct os_mbuf pkt;
 static uint8_t expected[8192], body_bytes[500];
 static size_t expected_size, delivered;
 static uint64_t message_id;
 static bool reconnected;
-static void change(void){++generation;s_connection=8;reconnected=true;}
+static void change(void){++generation;connection_=8;reconnected=true;}
 uint32_t od2_ble_session_generation(void){return generation;}
 uint16_t od2_ble_negotiated_mtu(void){return mtu;}
 static uint16_t prv_sync_negotiated_mtu(uint16_t h){
@@ -95,7 +95,7 @@ struct ble_npl_event {void *event;};
 struct ble_npl_eventq_freertos {void *q;};
 struct ble_npl_eventq {void *eventq;};
 static struct ble_npl_event_freertos se;
-static struct ble_npl_event s_unpair_event={&se};
+static struct ble_npl_event unpair_event_={&se};
 static int queue_storage,sync_storage;
 static void *npl_eventq_sync=&sync_storage;
 static struct ble_npl_eventq_freertos sq={&queue_storage};
@@ -109,14 +109,14 @@ static int xSemaphoreTakeRecursive(void *m,unsigned wait){assert(m==npl_eventq_s
 static bool npl_eventq_queued_claim(struct ble_npl_event_freertos *ev){assert(locked);bool prev=ev->queued;ev->queued=true;return prev;}
 static void npl_eventq_queued_set_task(struct ble_npl_event_freertos *ev,bool value){assert(locked && !value);ev->queued=value;}
 static int xQueueSendToBack(void *q,struct ble_npl_event **e,unsigned wait){
-    assert(locked && !wait && q==&queue_storage && e && *e==&s_unpair_event); ++posts;return !full;
+    assert(locked && !wait && q==&queue_storage && e && *e==&unpair_event_); ++posts;return !full;
 }
 static void npl_eventq_unlock(bool yes){assert(locked && yes);locked=false;++unlocks;
     /* Instrument the real normal-race recovery when a different event wins the claim on another core. */
-    if(interleave){interleave=false;host_turn=true;io_host_event(&s_unpair_event);host_turn=false;}
+    if(interleave){interleave=false;host_turn=true;io_host_event(&unpair_event_);host_turn=false;}
 }
 #include "try_put.inc"
-static void unpair_host_event(struct ble_npl_event *ev){assert(host_turn && ev==&s_unpair_event);++maintenances;}
+static void unpair_host_event(struct ble_npl_event *ev){assert(host_turn && ev==&unpair_event_);++maintenances;}
 static bool host_tx_idle(void){assert(host_turn);return wire_idle;}
 static void host_tx_drained(uint32_t g){assert(host_turn && g==generation);++drains;}
 od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *g){
@@ -126,11 +126,11 @@ od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *g){
 #include <stdio.h>
 static const od2_ble_host_hooks_t *hooks_;
 static unsigned host_inits,port_stops,event_creates,event_frees,port_frees,direct_creates,direct_frees;
-static bool fail_stop,sync_fails,advertise_fails,s_started,s_stop_pending,online,live_event;
-static bool s_advertising_configured,s_mtu_exchange_requested,s_mtu_retry_pending,s_unpair_success_pending;
-static int s_unpair_lock,s_sync_storage,*s_sync_signal,s_services;
-static uint16_t s_mtu;
-static char s_device_name[32];
+static bool fail_stop,sync_fails,advertise_fails,started_,stop_pending_,online,live_event;
+static bool advertising_configured_,mtu_exchange_requested_,mtu_retry_pending_,unpair_success_pending_;
+static int unpair_lock_,sync_storage_,*sync_signal_,services_;
+static uint16_t mtu_;
+static char device_name_[32];
 #define BLE_ATT_MTU_DFLT 23
 #define ESP_MAC_BT 7
 #define BLE_SM_PAIR_KEY_DIST_ENC 1
@@ -144,7 +144,7 @@ static void host_reset(void){}
 static void ble_store_util_status_rr(void){}
 static bool platform_bt_address(uint8_t *b){memset(b,7,6);return true;}
 static void set_unpair_phase(od2_ble_unpair_phase_t phase){assert(phase==OD2_BLE_UNPAIR_IDLE);}
-static void advance_session(uint16_t h){assert(!online && h==BLE_HS_CONN_HANDLE_NONE);s_connection=h;++generation;}
+static void advance_session(uint16_t h){assert(!online && h==BLE_HS_CONN_HANDLE_NONE);connection_=h;++generation;}
 static int *xSemaphoreCreateBinaryStatic(int *s){return s;}
 static int nimble_port_init(void){assert(!online && !live_event);++host_inits;return ESP_OK;}
 static void ble_svc_gap_init(void){}
@@ -156,17 +156,17 @@ static int ble_gatts_add_svcs(int service){(void)service;return 0;}
 static void ble_store_config_init(void){}
 static void host_task(void *p){(void)p;}
 static void ble_npl_event_init(struct ble_npl_event *e,void (*cb)(struct ble_npl_event *),void *arg){
-    assert(!live_event && e==&s_unpair_event && cb==io_host_event && arg==NULL);se.queued=false;live_event=true;++event_creates;
+    assert(!live_event && e==&unpair_event_ && cb==io_host_event && arg==NULL);se.queued=false;live_event=true;++event_creates;
 }
 static void nimble_port_freertos_init(void (*cb)(void*)){assert(cb==host_task && live_event);online=true;}
-static int xSemaphoreTake(int *s,unsigned t){assert(s==s_sync_signal && t==BLE_HOST_SYNC_TIMEOUT_MS);return !sync_fails;}
+static int xSemaphoreTake(int *s,unsigned t){assert(s==sync_signal_ && t==BLE_HOST_SYNC_TIMEOUT_MS);return !sync_fails;}
 static int start_advertising(void){return advertise_fails;}
 static int nimble_port_stop(void){++port_stops;assert(!io_.open && live_event && online);if(fail_stop)return 17;
     /* stop succeeds only once the target Host queue is no longer running. */
-    if(se.queued){se.queued=false;host_turn=true;io_host_event(&s_unpair_event);host_turn=false;}
+    if(se.queued){se.queued=false;host_turn=true;io_host_event(&unpair_event_);host_turn=false;}
     online=false;return 0;
 }
-static void ble_npl_event_deinit(struct ble_npl_event *e){assert(e==&s_unpair_event && !online && live_event);++event_frees;live_event=false;}
+static void ble_npl_event_deinit(struct ble_npl_event *e){assert(e==&unpair_event_ && !online && live_event);++event_frees;live_event=false;}
 static void nimble_port_deinit(void){assert(!online && !live_event);++port_frees;}
 static void session_hook(uint32_t s){(void)s;}
 static esp_err_t identity_hook(uint8_t *a,size_t b,size_t *c){(void)a;(void)b;(void)c;return ESP_OK;}
@@ -181,7 +181,7 @@ static od2_ble_host_hooks_t hooks={.session_changed=session_hook,.identity=ident
     .mesh_stop=nop_hook,.mesh_link=link_hook,.mesh_status=status_hook};
 #include "lifecycle.inc"
 static void dispatch(void){
-    assert(se.queued && !locked);se.queued=false;host_turn=true;io_host_event(&s_unpair_event);host_turn=false;
+    assert(se.queued && !locked);se.queued=false;host_turn=true;io_host_event(&unpair_event_);host_turn=false;
 }
 
 
@@ -200,8 +200,8 @@ static desk_ble_message_t make_msg(bool full){
 }
 static void clean(void){
     od2_ble_tx_reset();assert(!od2_ble_tx_busy());
-    allocs=frees=attempts=success=sdk_calls=0;delivered=0;sdk_duration=clock_ms=0;generation=42;s_connection=7;
-    s_response_subscribed=true;reconnected=false;mtu=160;mode=NORMAL;
+    allocs=frees=attempts=success=sdk_calls=0;delivered=0;sdk_duration=clock_ms=0;generation=42;connection_=7;
+    response_subscribed_=true;reconnected=false;mtu=160;mode=NORMAL;
     atomic_store(&io_.state,IO_IDLE);atomic_store(&io_.open,true);atomic_store(&io_.maintenance,false);
     atomic_store(&io_.drain,false);full=lock_busy=locked=draining=wire_idle=host_turn=interleave=se.queued=false;
     posts=maintenances=drains=unlocks=0;
@@ -310,18 +310,18 @@ int main(void){
         if(!test){assert(initial==ESP_OK);begin(false,1);assert(fast(1)==OD2_TX_WAIT && se.queued);
             od2_ble_host_stop();
         } else assert(initial==(test==1?ESP_ERR_TIMEOUT:ESP_FAIL));
-        assert(s_stop_pending && !s_started && !io_.open && live_event && online && event_frees==frees0);
+        assert(stop_pending_ && !started_ && !io_.open && live_event && online && event_frees==frees0);
         assert(od2_ble_host_start(&hooks)==ESP_ERR_INVALID_STATE && host_inits==h+1 && event_creates==creates0+1);
         assert(direct_frees==d+1 && direct_creates==c+1);od2_ble_host_stop();
-        assert(s_stop_pending && port_stops==ps+2 && event_frees==frees0 && !success);
-        fail_stop=false;od2_ble_host_stop();assert(!live_event && !online && !s_stop_pending && event_frees==frees0+1);
+        assert(stop_pending_ && port_stops==ps+2 && event_frees==frees0 && !success);
+        fail_stop=false;od2_ble_host_stop();assert(!live_event && !online && !stop_pending_ && event_frees==frees0+1);
         assert(port_stops==ps+3 && direct_frees==d+1 && !success);
         sync_fails=advertise_fails=false;assert(od2_ble_host_start(&hooks)==ESP_OK && io_.state==IO_IDLE && io_.open);
         esp_err_t old;uint32_t old_ms;assert(!od2_ble_host_take_notify(&old,&old_ms));
-        s_connection=7;s_response_subscribed=true;mtu=160;
+        connection_=7;response_subscribed_=true;mtu=160;
         begin(false,100);for(unsigned i=0;i<20 && od2_ble_tx_busy();i++)step(100+i);
         assert(success>=2 && delivered==expected_size);od2_ble_host_stop();
-        assert(!online && !live_event && !s_stop_pending && event_frees==frees0+2 && port_frees==event_frees);
+        assert(!online && !live_event && !stop_pending_ && event_frees==frees0+2 && port_frees==event_frees);
     }
     clean();desk_ble_message_t m=make_msg(true);mtu=23;
     assert(od2_ble_tx_begin(&m,generation,0)!=ESP_OK && !od2_ble_tx_busy());
@@ -373,16 +373,16 @@ MTU = r"""
 #define BLE_HS_EALREADY 111
 #define BLE_MTU_RETRY_MS 500U
 static const char *TAG="mtu";
-static int s_unpair_lock;
-static uint16_t s_connection=7,s_mtu=23,host_mtu=23;
-static bool s_mtu_retry_pending,s_mtu_exchange_requested,encrypt=true,log_enabled=true;
-static uint32_t s_mtu_retry_due_ms;
+static int unpair_lock_;
+static uint16_t connection_=7,mtu_=23,host_mtu=23;
+static bool mtu_retry_pending_,mtu_exchange_requested_,encrypt=true,log_enabled=true;
+static uint32_t mtu_retry_due_ms_;
 static unsigned reads,requests;
 static int request_result;
 #define portENTER_CRITICAL(p) do {assert(!*(p));*(p)=1;}while(0)
 #define portEXIT_CRITICAL(p) do {assert(*(p));*(p)=0;}while(0)
 static int64_t esp_timer_get_time(void){return 10000;}
-static uint16_t ble_att_mtu(uint16_t connection){assert(connection==7 && !s_unpair_lock);++reads;return host_mtu;}
+static uint16_t ble_att_mtu(uint16_t connection){assert(connection==7 && !unpair_lock_);++reads;return host_mtu;}
 struct ble_gap_conn_desc {struct {bool encrypted;}sec_state;};
 static int ble_gap_conn_find(uint16_t conn,struct ble_gap_conn_desc *d){assert(conn==7);d->sec_state.encrypted=encrypt;return 0;}
 struct ble_gatt_error {int status;};
@@ -390,27 +390,27 @@ static int prv_on_mtu_exchange(uint16_t conn,const struct ble_gatt_error *e,uint
     (void)conn;(void)e;(void)mtu;(void)arg;return 0;
 }
 static int ble_gattc_exchange_mtu(uint16_t conn,int (*cb)(uint16_t,const struct ble_gatt_error *,uint16_t,void *),void *arg){
-    assert(conn==7 && cb==prv_on_mtu_exchange && !arg && !s_unpair_lock);++requests;
+    assert(conn==7 && cb==prv_on_mtu_exchange && !arg && !unpair_lock_);++requests;
     if(!request_result)host_mtu=160;return request_result;
 }
 static void log_sink(const char *tag,const char *format,...){(void)tag;(void)format;}
 #include "mtu.inc"
 static void clean(void){
-    s_mtu=host_mtu=23;reads=requests=0;s_mtu_exchange_requested=s_mtu_retry_pending=false;
-    s_mtu_retry_due_ms=0;encrypt=true;request_result=0;
+    mtu_=host_mtu=23;reads=requests=0;mtu_exchange_requested_=mtu_retry_pending_=false;
+    mtu_retry_due_ms_=0;encrypt=true;request_result=0;
 }
 int main(void){
     for(int use_logs=0;use_logs<=1;use_logs++){
         log_enabled=(bool)use_logs;
         clean();prv_request_mtu_exchange(8);assert(!reads && !requests);
         prv_request_mtu_exchange(7);
-        assert(reads==2 && requests==1 && s_mtu==160 && s_mtu_exchange_requested && !s_mtu_retry_pending);
+        assert(reads==2 && requests==1 && mtu_==160 && mtu_exchange_requested_ && !mtu_retry_pending_);
         prv_request_mtu_exchange(7);assert(reads==3 && requests==1);
         clean();request_result=-1;prv_request_mtu_exchange(7);
-        assert(reads==2 && requests==1 && s_mtu==23 && !s_mtu_exchange_requested && s_mtu_retry_pending);
-        assert(s_mtu_retry_due_ms==510 && !s_unpair_lock);
+        assert(reads==2 && requests==1 && mtu_==23 && !mtu_exchange_requested_ && mtu_retry_pending_);
+        assert(mtu_retry_due_ms_==510 && !unpair_lock_);
         clean();encrypt=false;prv_request_mtu_exchange(7);
-        assert(reads==1 && !requests && !s_mtu_exchange_requested);
+        assert(reads==1 && !requests && !mtu_exchange_requested_);
     }
     return 0;
 }

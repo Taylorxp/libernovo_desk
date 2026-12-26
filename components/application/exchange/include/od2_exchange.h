@@ -2,26 +2,25 @@
  * @file od2_exchange.h
  * @brief OD2 固定路由：生产者只复制消息，控制、直连和 Mesh 各自消费。
  */
-#ifndef OD2_EXCHANGE_H
-#define OD2_EXCHANGE_H
+#pragma once
 
 #include "od2_events.h"
 
-typedef enum {
+typedef enum od2_endpoint {
     OD2_ENDPOINT_CONTROL,
     OD2_ENDPOINT_DIRECT,
     OD2_ENDPOINT_MESH,
     OD2_ENDPOINT_COUNT
 } od2_endpoint_t;
 
-typedef enum {
+typedef enum od2_notice_kind {
     OD2_NOTICE_RESULT,
     OD2_NOTICE_OUTCOME,
     OD2_NOTICE_STATE,
     OD2_NOTICE_FAULT
 } od2_notice_kind_t;
 
-typedef struct {
+typedef struct od2_notice {
     od2_notice_kind_t kind;
     union {
         od2_command_result_t        result;
@@ -32,7 +31,7 @@ typedef struct {
 } od2_notice_t;
 
 /** @brief 统计按路由区分满/未上线；水位指消息个数，不是栈字节。 */
-typedef struct {
+typedef struct od2_route_stats {
     uint32_t offered, delivered, full, closed, discarded, peak, max_wait_ms;
 } od2_route_stats_t;
 
@@ -42,7 +41,7 @@ bool od2_exchange_start(void);
 void od2_exchange_open(od2_endpoint_t endpoint, bool open);
 /** @brief 非阻塞复制单个输入，true 只表示准入，不表示控制受理或物理运动。 */
 bool od2_exchange_command(const od2_command_t *command);
-typedef struct {
+typedef struct od2_delivery {
     od2_command_t command;
     bool          canceled;
 } od2_delivery_t;
@@ -72,5 +71,3 @@ void od2_exchange_hand_lock(bool locked);
 bool od2_exchange_take_hand_lock(bool *locked);
 /** @brief 对端点的投递/drop/水位/等待统计作线程安全拷贝。 */
 void od2_exchange_statistics(od2_endpoint_t endpoint, od2_route_stats_t *out);
-
-#endif /* !OD2_EXCHANGE_H */

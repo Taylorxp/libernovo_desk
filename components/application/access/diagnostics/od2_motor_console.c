@@ -21,7 +21,7 @@ static void prv_handle_motorlog_command(char *line)
     printf("motorlog: UART frame log is %s\r\n", od2_m0603_link_get_uart_log_enabled() ? "on" : "off");
 }
 
-static const od2_console_command_t s_motorlog_command = {
+static const od2_console_command_t motorlog_command_ = {
     .name    = "motorlog",
     .help    = "enable or disable motor UART frame logging",
     .handler = prv_handle_motorlog_command,
@@ -40,7 +40,7 @@ static void prv_handle_motorstatus_command(char *line)
 }
 
 /* 主动查询只增加调试入口，回帧继续使用现有模式反馈解析。 */
-static const od2_console_command_t s_motorstatus_command = {
+static const od2_console_command_t motorstatus_command_ = {
     .name    = "motorstatus",
     .help    = "query motor mode, enable state, and fault code once",
     .handler = prv_handle_motorstatus_command,
@@ -114,7 +114,7 @@ static void prv_handle_motorpid_command(char *line)
     }
 }
 
-static const od2_console_command_t s_motorpid_command = {
+static const od2_console_command_t motorpid_command_ = {
     .name    = "motorpid",
     .help    = "show, update, or reset speed-loop PID parameters",
     .handler = prv_handle_motorpid_command,
@@ -185,7 +185,7 @@ static void prv_handle_motorcfg_command(char *line)
     puts("usage: motorcfg show | motorcfg set <name> <value> | motorcfg reset");
 }
 
-static const od2_console_command_t s_motorcfg_command = {
+static const od2_console_command_t motorcfg_command_ = {
     .name    = "motorcfg",
     .help    = "show, update, or reset current and motion parameters",
     .handler = prv_handle_motorcfg_command,
@@ -205,7 +205,7 @@ static void prv_handle_motorsave_command(char *line)
                         : "motorsave: request failed");
 }
 
-static const od2_console_command_t s_motorsave_command = {
+static const od2_console_command_t motorsave_command_ = {
     .name    = "motorsave",
     .help    = "save the current motor configuration to ESP32 flash",
     .handler = prv_handle_motorsave_command,
@@ -214,19 +214,19 @@ static const od2_console_command_t s_motorsave_command = {
 /* 在控制台启动前注册驱动调试命令，任一注册失败即返回错误。 */
 od2_status_t od2_m0603_driver_adapter_register_console(void)
 {
-    od2_status_t error = od2_console_register_command(&s_motorlog_command);
+    od2_status_t error = od2_console_register_command(&motorlog_command_);
     /* 主动查询与已有驱动调试命令共用动态注册入口。 */
     if (error == OD2_OK) {
-        error = od2_console_register_command(&s_motorstatus_command);
+        error = od2_console_register_command(&motorstatus_command_);
     }
     if (error == OD2_OK) {
-        error = od2_console_register_command(&s_motorpid_command);
+        error = od2_console_register_command(&motorpid_command_);
     }
     if (error == OD2_OK) {
-        error = od2_console_register_command(&s_motorcfg_command);
+        error = od2_console_register_command(&motorcfg_command_);
     }
     if (error == OD2_OK) {
-        error = od2_console_register_command(&s_motorsave_command);
+        error = od2_console_register_command(&motorsave_command_);
     }
     return error;
 }

@@ -7,20 +7,20 @@
 enum {
     MESH_PORT_SET_MIN_LENGTH = 7
 };
-typedef enum {
+typedef enum mesh_port_event {
     MESH_PORT_PROVISIONED,
     MESH_PORT_RESET
 } mesh_port_event_t;
 typedef struct mesh_port_reply_token mesh_port_reply_token_t;
 /** @brief 当前 SDK 回调借用的入站视图；data 和 reply 均不得保存到回调返回以后。 */
-typedef struct {
+typedef struct mesh_port_packet {
     uint16_t                       source;
     bool                           local;
     const uint8_t                 *data;
     size_t                         length;
     const mesh_port_reply_token_t *reply;
 } mesh_port_packet_t;
-typedef struct {
+typedef struct mesh_port_callbacks {
     void (*received)(const mesh_port_packet_t *packet);
     void (*provisioning)(mesh_port_event_t event);
     void (*configured)(void);

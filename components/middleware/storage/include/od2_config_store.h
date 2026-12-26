@@ -2,8 +2,7 @@
  * @file od2_config_store.h
  * @brief 定义各配置域共用的版本和用户修改位持久化接口。
  */
-#ifndef OD2_CONFIG_STORE_H
-#define OD2_CONFIG_STORE_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -42,5 +41,3 @@ void od2_config_store_reset(od2_config_store_metadata_t *metadata, uint16_t sett
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !OD2_CONFIG_STORE_H */

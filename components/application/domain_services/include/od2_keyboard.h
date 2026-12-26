@@ -2,8 +2,7 @@
  * @file od2_keyboard.h
  * @brief 声明键盘小桌板应用状态机、驱动注册和命令入口。
  */
-#ifndef OD2_KEYBOARD_H
-#define OD2_KEYBOARD_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -47,5 +46,3 @@ od2_status_t od2_keyboard_emergency_stop(void);
 
 /** 清除当前驱动可恢复的软件故障锁存。 */
 od2_status_t od2_keyboard_clear_fault(void);
-
-#endif /* !OD2_KEYBOARD_H */

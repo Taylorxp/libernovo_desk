@@ -25,15 +25,15 @@ enum {
 };
 
 static const char                     *TAG = "od2_console";
-static const od2_console_command_t    *s_commands[CONSOLE_MAX_COMMANDS];
-static size_t                          s_command_count;
-static od2_console_byte_handler_fn     s_byte_handler;
-static od2_console_protocol_control_fn s_protocol_control;
-static od2_console_protocol_service_fn s_protocol_service;
-static osal_semaphore_storage_t        s_exit_store;
-static osal_semaphore_handle_t         s_exit;
-static const osal_worker_t            *s_task;
-static atomic_bool                     s_started;
+static const od2_console_command_t    *commands_[CONSOLE_MAX_COMMANDS];
+static size_t                          command_count_;
+static od2_console_byte_handler_fn     byte_handler_;
+static od2_console_protocol_control_fn protocol_control_;
+static od2_console_protocol_service_fn protocol_service_;
+static osal_semaphore_storage_t        exit_store_;
+static osal_semaphore_handle_t         exit_;
+static const osal_worker_t            *task_;
+static atomic_bool                     started_;
 
 /* 输出提示符并立即刷新，便于串口工具稳定显示。 */
 static void print_prompt(void)
@@ -52,13 +52,13 @@ static void print_help(void)
     puts("  version         - show firmware version");
     puts("  reboot          - restart ESP32-S3");
     puts("  proto           - enable or disable the binary debug protocol");
-    for (size_t index = 0U; index < s_command_count; ++index) {
-        const size_t name_length = strlen(s_commands[index]->name);
-        printf("  %s", s_commands[index]->name);
+    for (size_t index = 0U; index < command_count_; ++index) {
+        const size_t name_length = strlen(commands_[index]->name);
+        printf("  %s", commands_[index]->name);
         for (size_t padding = name_length; padding < 15U; ++padding) {
             putchar(' ');
         }
-        printf(" - %s\r\n", s_commands[index]->help);
+        printf(" - %s\r\n", commands_[index]->help);
     }
     putchar('\r');
     putchar('\n');
@@ -79,15 +79,15 @@ static void handle_proto_command(char *line)
 {
     char      action[8] = { 0 };
     const int fields    = line != NULL ? sscanf(line, "%*s %7s", action) : 0;
-    if (s_protocol_control == NULL) {
+    if (protocol_control_ == NULL) {
         puts("proto: not supported");
         fflush(stdout);
         return;
     }
     if (fields == 1 && strcasecmp(action, "on") == 0) {
-        puts(s_protocol_control(true) ? "proto: on" : "proto: start failed");
+        puts(protocol_control_(true) ? "proto: on" : "proto: start failed");
     } else if (fields == 1 && strcasecmp(action, "off") == 0) {
-        (void)s_protocol_control(false);
+        (void)protocol_control_(false);
         puts("proto: off");
     } else {
         puts("usage: proto on|off");
@@ -139,9 +139,9 @@ static void dispatch_line(char *line)
         handle_proto_command(line);
         return;
     }
-    for (size_t index = 0U; index < s_command_count; ++index) {
-        if (strcmp(command, s_commands[index]->name) == 0) {
-            s_commands[index]->handler(line);
+    for (size_t index = 0U; index < command_count_; ++index) {
+        if (strcmp(command, commands_[index]->name) == 0) {
+            commands_[index]->handler(line);
             return;
         }
     }
@@ -163,18 +163,18 @@ void od2_console_run(void *context)
 
     print_help();
     print_prompt();
-    while (s_started) {
+    while (started_) {
         /* 每次只等到下一个服务期限。输入持续到达时也会回到这里检查，避免状态帧被饿死。 */
-        uint32_t wait_ms = s_protocol_service != NULL ? s_protocol_service() : UINT32_MAX;
+        uint32_t wait_ms = protocol_service_ != NULL ? protocol_service_() : UINT32_MAX;
         if (wait_ms > CONSOLE_IDLE_WAIT_MS) {
             wait_ms = CONSOLE_IDLE_WAIT_MS;
         }
         const int received = od2_serial_port_read_bytes(&value, 1U, osal_ticks_from_ms(wait_ms));
-        if (!s_started || received <= 0) {
+        if (!started_ || received <= 0) {
             continue;
         }
         /* 二进制协议优先消费字节；返回 true 时不回显、不进入文本行。 */
-        if (s_byte_handler != NULL && s_byte_handler(value)) {
+        if (byte_handler_ != NULL && byte_handler_(value)) {
             continue;
         }
         if (value == '\n' && skip_lf) {
@@ -209,70 +209,70 @@ void od2_console_run(void *context)
         }
     }
     /* 退出请求不是强杀：完成当前写/解析，关闭 D2，再交还 USB 资源。 */
-    if (s_protocol_control != NULL) {
-        (void)s_protocol_control(false);
+    if (protocol_control_ != NULL) {
+        (void)protocol_control_(false);
     }
-    (void)osal_semaphore_give(s_exit);
+    (void)osal_semaphore_give(exit_);
     /* 返回统一入口后由它确认退出并自挂起。 */
 }
 
 /* 注册唯一原始字节处理器；仅在终端启动前的组装阶段调用。 */
 void od2_console_set_byte_handler(od2_console_byte_handler_fn handler)
 {
-    s_byte_handler = handler;
+    byte_handler_ = handler;
 }
 
 /* 注入协议开关回调；console 只负责命令文本，不依赖协议组件。 */
 void od2_console_set_protocol_control(od2_console_protocol_control_fn control)
 {
-    s_protocol_control = control;
+    protocol_control_ = control;
 }
 
 void od2_console_set_protocol_service(od2_console_protocol_service_fn service)
 {
-    s_protocol_service = service;
+    protocol_service_ = service;
 }
 
 od2_status_t od2_console_register_command(const od2_console_command_t *command)
 {
     if (command == NULL || command->name == NULL || command->help == NULL || command->handler == NULL ||
-        command->name[0] == '\0' || s_started) {
+        command->name[0] == '\0' || started_) {
         return OD2_ERR_INVALID_ARG;
     }
-    if (s_command_count >= CONSOLE_MAX_COMMANDS) {
+    if (command_count_ >= CONSOLE_MAX_COMMANDS) {
         return OD2_ERR_NO_MEM;
     }
-    for (size_t index = 0U; index < s_command_count; ++index) {
-        if (strcmp(command->name, s_commands[index]->name) == 0) {
+    for (size_t index = 0U; index < command_count_; ++index) {
+        if (strcmp(command->name, commands_[index]->name) == 0) {
             return OD2_ERR_INVALID_STATE;
         }
     }
-    s_commands[s_command_count++] = command;
+    commands_[command_count_++] = command;
     return OD2_OK;
 }
 
 od2_status_t od2_console_start(const osal_worker_t *worker)
 {
-    if (!worker || worker->entry != od2_console_run || (s_task && s_task != worker))
+    if (!worker || worker->entry != od2_console_run || (task_ && task_ != worker))
         return OD2_ERR_INVALID_ARG;
-    if (!s_task)
-        s_task = worker;
-    if (s_started) {
+    if (!task_)
+        task_ = worker;
+    if (started_) {
         return OD2_OK;
     }
     if (od2_serial_port_start() != OD2_OK) {
         return OD2_FAIL;
     }
-    if (s_exit == NULL) {
-        s_exit = osal_binary_semaphore_create_static(&s_exit_store);
+    if (exit_ == NULL) {
+        exit_ = osal_binary_semaphore_create_static(&exit_store_);
     }
-    if (s_exit == NULL) {
+    if (exit_ == NULL) {
         od2_serial_port_stop();
         return OD2_ERR_NO_MEM;
     }
-    s_started = true;
-    if (!osal_worker_start(s_task, od2_console_run)) {
-        s_started = false;
+    started_ = true;
+    if (!osal_worker_start(task_, od2_console_run)) {
+        started_ = false;
         od2_serial_port_stop();
         return OD2_ERR_NO_MEM;
     }
@@ -281,13 +281,13 @@ od2_status_t od2_console_start(const osal_worker_t *worker)
 
 void od2_console_stop(void)
 {
-    if (!s_started) {
+    if (!started_) {
         return;
     }
-    assert(!osal_worker_is_current(s_task));
-    s_started = false;
-    (void)osal_semaphore_take(s_exit, osal_max_delay());
+    assert(!osal_worker_is_current(task_));
+    started_ = false;
+    (void)osal_semaphore_take(exit_, osal_max_delay());
     /* 双核上退出信号可能先于自挂起被观察到。等待挂起，避免重启复用尚在另一核运行的静态栈。 */
-    osal_worker_join(s_task);
+    osal_worker_join(task_);
     od2_serial_port_stop();
 }

@@ -2,8 +2,7 @@
  * @file od2_board.h
  * @brief 定义 OD2 新板唯一硬件资源和产品运动边界。
  */
-#ifndef OD2_PLATFORM_BOARD_H
-#define OD2_PLATFORM_BOARD_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -52,5 +51,3 @@ typedef struct od2_platform_init_result {
     bool pressure_adc; /**< 压力膜双路 ADC 已就绪；GPIO16 固定分配给压力膜 A 路。 */
     bool tof_i2c;
 } od2_platform_init_result_t;
-
-#endif /* !OD2_PLATFORM_BOARD_H */

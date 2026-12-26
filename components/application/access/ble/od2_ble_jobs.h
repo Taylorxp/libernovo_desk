@@ -2,14 +2,13 @@
  * @file od2_ble_jobs.h
  * @brief BLE 协议任务借出唯一重组缓冲给 OTA，回收完成结果后才复用它。
  */
-#ifndef OD2_BLE_JOBS_H
-#define OD2_BLE_JOBS_H
+#pragma once
 #include "desk_ble_message.h"
 #include "od2_status.h"
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef struct {
+typedef struct od2_ble_ota_reply {
     uint32_t     result, session;
     od2_status_t error;
     bool         restart;
@@ -35,4 +34,3 @@ void od2_ble_jobs_session_changed(uint32_t session);
 void od2_ble_jobs_abort(void);
 /** @brief 合并启动验证请求；true 仅表示已安排，不代表 SDK 已确认当前镜像。 */
 bool od2_ble_jobs_confirm(void);
-#endif /* !OD2_BLE_JOBS_H */

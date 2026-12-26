@@ -77,9 +77,9 @@
 #define MOTOR_CURRENT_RAW_FULL_SCALE      32767.0
 #define MOTOR_CURRENT_FULL_SCALE_MA       4000.0
 
-static const char  *TAG                = "m0603b223";
-static portMUX_TYPE s_uart_log_lock    = portMUX_INITIALIZER_UNLOCKED;
-static bool         s_uart_log_enabled = false;
+static const char  *TAG               = "m0603b223";
+static portMUX_TYPE uart_log_lock_    = portMUX_INITIALIZER_UNLOCKED;
+static bool         uart_log_enabled_ = false;
 
 typedef enum motor_mode_switch_phase {
     MODE_SWITCH_IDLE = 0,
@@ -261,9 +261,9 @@ static void log_uart_frame(const char *direction, const uint8_t *frame);
 /** @brief 读取串口原始帧日志开关。 */
 static bool uart_log_enabled(void)
 {
-    portENTER_CRITICAL(&s_uart_log_lock);
-    const bool enabled = s_uart_log_enabled;
-    portEXIT_CRITICAL(&s_uart_log_lock);
+    portENTER_CRITICAL(&uart_log_lock_);
+    const bool enabled = uart_log_enabled_;
+    portEXIT_CRITICAL(&uart_log_lock_);
     return enabled;
 }
 
@@ -2607,9 +2607,9 @@ bool drv_m0603b223_motor_set_uart_log_enabled(bool enabled)
     if (!motor_.initialized) {
         return false;
     }
-    portENTER_CRITICAL(&s_uart_log_lock);
-    s_uart_log_enabled = enabled;
-    portEXIT_CRITICAL(&s_uart_log_lock);
+    portENTER_CRITICAL(&uart_log_lock_);
+    uart_log_enabled_ = enabled;
+    portEXIT_CRITICAL(&uart_log_lock_);
     return true;
 }
 

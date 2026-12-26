@@ -14,7 +14,7 @@ enum {
     TOF_READ_CAPACITY          = 16U,
 };
 
-static bool s_chain_configured;
+static bool chain_configured_;
 
 bool bsp_tof_init(void)
 {
@@ -30,7 +30,7 @@ bool bsp_tof_init(void)
 void bsp_tof_deinit(void)
 {
     bsp_i2c_deinit(BSP_I2C_PORT_I2C1);
-    s_chain_configured = false;
+    chain_configured_ = false;
 }
 
 uint8_t bsp_tof_broadcast_addr(void)
@@ -58,7 +58,7 @@ bool bsp_tof_transaction(const bsp_tof_transaction_t *transaction)
 
 bool bsp_tof_chain_set(bool high)
 {
-    if (!s_chain_configured) {
+    if (!chain_configured_) {
         const gpio_config_t config = {
             .pin_bit_mask = 1ULL << OD2_TOF_CHAIN_GPIO,
             .mode         = GPIO_MODE_OUTPUT,
@@ -69,7 +69,7 @@ bool bsp_tof_chain_set(bool high)
         if (gpio_config(&config) != ESP_OK) {
             return false;
         }
-        s_chain_configured = true;
+        chain_configured_ = true;
     }
     return gpio_set_level(OD2_TOF_CHAIN_GPIO, high ? 1 : 0) == ESP_OK;
 }

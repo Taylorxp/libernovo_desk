@@ -1,6 +1,5 @@
 /** @file drv_m0603b223_motor.h @brief 新电机串口驱动接口。 */
-#ifndef OD2_M0603B223_MOTOR_H
-#define OD2_M0603B223_MOTOR_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -114,5 +113,3 @@ bool drv_m0603b223_motor_set_config_param(od2_m0603_config_param_t param, int32_
 bool drv_m0603b223_motor_reset_config(void);
 /** @brief 将当前参数表保存到 ESP32 NVS。 */
 bool drv_m0603b223_motor_save_config(void);
-
-#endif /* !OD2_M0603B223_MOTOR_H */

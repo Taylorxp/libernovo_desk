@@ -46,15 +46,15 @@ HOST = r"""
 #define APP_LOGW(...) ((void)0)
 #define APP_LOGD(...) ((void)0)
 enum {CONTROL_COMMAND_HISTORY_SIZE=8, CONTROL_FOLLOW_RESUME_DELAY_MS=2000, CONTROL_TICK_MS=10};
-static control_command_history_entry_t s_command_history[CONTROL_COMMAND_HISTORY_SIZE];
-static unsigned s_command_history_next;
+static control_command_history_entry_t command_history_[CONTROL_COMMAND_HISTORY_SIZE];
+static unsigned command_history_next_;
 static struct {bool pending,prewrite,publish,online;od2_command_t command;} persistence_;
-static bool s_motion_ready_logged,homing;
-static uint32_t s_follow_resume_after_ms;
-static control_operation_t s_desk_operation,s_keyboard_operation,s_gear_operation,s_follow_operation;
-static od2_app_stored_t s_app_stored;
-static uint16_t s_gear_height_mm[OD2_GEAR_COUNT]={640,650,660,670};
-static float s_gear_keyboard_mm[OD2_GEAR_COUNT]={1,2,3,4};
+static bool motion_ready_logged_,homing;
+static uint32_t follow_resume_after_ms_;
+static control_operation_t desk_operation_,keyboard_operation_,gear_operation_,follow_operation_;
+static od2_app_stored_t app_stored_;
+static uint16_t gear_height_mm_[OD2_GEAR_COUNT]={640,650,660,670};
+static float gear_keyboard_mm_[OD2_GEAR_COUNT]={1,2,3,4};
 static unsigned applied_pressure,ac,fc,dc,notes,last_os,lastid;
 static int ackerr,terminal;
 static unsigned kinds_dispatched[128];
@@ -105,11 +105,11 @@ int main(void){
     }
     for(unsigned i=0;i<2;i++){
         od2_command_t gear=make(OD2_CMD_DESK_GEAR_SAVE,40+i,2);
-        unsigned a=ac,n=notes;const uint16_t h=s_gear_height_mm[1];float pos=s_gear_keyboard_mm[1];
+        unsigned a=ac,n=notes;const uint16_t h=gear_height_mm_[1];float pos=gear_keyboard_mm_[1];
         (void)execute_command(&gear,true);assert(queued && job.heights[1]==799 && job.positions[1]==82.5f);
-        service_persistence();assert(s_gear_height_mm[1]==h && s_gear_keyboard_mm[1]==pos && ac==a && notes==n);
+        service_persistence();assert(gear_height_mm_[1]==h && gear_keyboard_mm_[1]==pos && ac==a && notes==n);
         int result=i?OD2_OK:-26;complete(result);
-        assert(ac==a+1 && ackerr==result && s_gear_height_mm[1]==(i?799:h) && s_gear_keyboard_mm[1]==(i?82.5f:pos));
+        assert(ac==a+1 && ackerr==result && gear_height_mm_[1]==(i?799:h) && gear_keyboard_mm_[1]==(i?82.5f:pos));
         assert(notes==n+i);
         (void)execute_command(&gear,true);assert(!queued && ackerr==result && notes==n+i);
     }

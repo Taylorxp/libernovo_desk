@@ -43,6 +43,7 @@ function Invoke-Style([bool]$Apply) {
     Write-Host "[format] $($paths.Count) owned .c/.h files"
 }
 function Invoke-Static {
+    Invoke-Checked python @("tools/py/check_style_contracts.py")
     Invoke-Checked python @("tools/py/add_endif_comments.py","--check")
     Invoke-Checked python @("tools/py/check_code_structure.py")
 }

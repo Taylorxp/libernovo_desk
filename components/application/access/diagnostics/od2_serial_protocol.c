@@ -57,15 +57,15 @@ enum {
 
 static const char *TAG = "od2_protocol";
 /* 奇数代启用、偶数代停用；跨任务开关只更新代次，解析器、定时器与序号均由 USB 任务持有。 */
-static atomic_uint s_session;
-static unsigned    s_observed_session;
-static int64_t     s_due_us;
-static uint32_t    s_sequence;
-static int64_t     s_last_write_error_log_us;
+static atomic_uint session_;
+static unsigned    observed_session_;
+static int64_t     due_us_;
+static uint32_t    sequence_;
+static int64_t     last_write_error_log_us_;
 /* 记录是否已打印过母线电流字段上线日志，避免每帧重复打印。 */
-static bool s_bus_current_logged;
+static bool bus_current_logged_;
 /* 记录上次上报给上位机的桌面故障码，用于变化时打印一次日志。 */
-static uint8_t s_last_reported_desk_error_code;
+static uint8_t last_reported_desk_error_code_;
 
 typedef enum receive_state {
     RECEIVE_HEAD_0 = 0,
@@ -76,12 +76,12 @@ typedef enum receive_state {
     RECEIVE_CRC_HIGH,
 } receive_state_t;
 
-static receive_state_t s_receive_state;
-static bool            s_at_line_start = true;
-static uint8_t         s_receive_body[FRAME_MAX_BYTES];
-static size_t          s_receive_length;
-static size_t          s_receive_target;
-static uint16_t        s_receive_crc;
+static receive_state_t receive_state_;
+static bool            at_line_start_ = true;
+static uint8_t         receive_body_[FRAME_MAX_BYTES];
+static size_t          receive_length_;
+static size_t          receive_target_;
+static uint16_t        receive_crc_;
 
 /* 计算 CRC16-CCITT-FALSE，覆盖 LEN、CMD 与 PAYLOAD。 */
 static uint16_t crc16_ccitt_false(const uint8_t *data, size_t length)
@@ -120,10 +120,10 @@ static int32_t millimeters_to_micrometers(float millimeters)
 static void log_write_failure(od2_status_t error)
 {
     const int64_t now_us = osal_now_us();
-    if (s_last_write_error_log_us != 0 && now_us - s_last_write_error_log_us < (int64_t)WRITE_ERROR_LOG_INTERVAL_US) {
+    if (last_write_error_log_us_ != 0 && now_us - last_write_error_log_us_ < (int64_t)WRITE_ERROR_LOG_INTERVAL_US) {
         return;
     }
-    s_last_write_error_log_us = now_us;
+    last_write_error_log_us_ = now_us;
     APP_LOGW(TAG, "Binary frame write failed: error=%d", (int)error);
 }
 
@@ -194,7 +194,7 @@ static void publish_state(void)
                   (slot.too_close ? 0x08U : 0U) | (slot.error_code != 0U ? 0x10U : 0U));
     const int32_t tof_mm = slot.distance_valid ? (int32_t)slot.distance_mm : -1;
 
-    const uint32_t sequence = ++s_sequence;
+    const uint32_t sequence = ++sequence_;
     const uint32_t now_ms   = (uint32_t)(osal_now_us() / 1000);
     /* 当前契约速度是浮点 rpm，按协议 0.1 rpm 换算并四舍五入。 */
     const float speed_tenths = keyboard.velocity_rpm * 10.0F;
@@ -213,8 +213,8 @@ static void publish_state(void)
     /* 偏移 25 复用为母线电流原始值，当前分支原 Iq 增量字段没有数据源。 */
     put_u16(payload, 25U, (uint16_t)(int16_t)keyboard.bus_current_raw);
     /* 首次收到非零母线原始值时打印一次，确认状态帧母线字段已上线。 */
-    if (!s_bus_current_logged && keyboard.bus_current_raw != 0) {
-        s_bus_current_logged = true;
+    if (!bus_current_logged_ && keyboard.bus_current_raw != 0) {
+        bus_current_logged_ = true;
         APP_LOGI(TAG, "State frame bus current online raw=%d", (int)keyboard.bus_current_raw);
     }
     /* 偏移 27 上报当前母线电流遇阻阈值，不再上报已停用的 Iq 阈值。 */
@@ -244,9 +244,9 @@ static void publish_state(void)
     /* 偏移 58 上报桌面控制器当前故障码（如 0x0E/0x0F 显示 H01），无故障固定为 0。 */
     const uint8_t desk_error_code = desk.error_valid ? desk.error_code : 0U;
     payload[58]                   = desk_error_code;
-    if (desk_error_code != s_last_reported_desk_error_code) {
+    if (desk_error_code != last_reported_desk_error_code_) {
         APP_LOGI(TAG, "State frame desk fault code updated code=0x%02X", (unsigned)desk_error_code);
-        s_last_reported_desk_error_code = desk_error_code;
+        last_reported_desk_error_code_ = desk_error_code;
     }
     send_frame(FRAME_CMD_STATE, payload, sizeof(payload));
 }
@@ -444,62 +444,62 @@ static void handle_command_frame(const uint8_t *body, size_t body_length)
 /* 接收状态机：逐字节组帧，返回 true 表示该字节已被协议消费。 */
 static bool feed_byte(uint8_t byte)
 {
-    switch (s_receive_state) {
+    switch (receive_state_) {
     case RECEIVE_HEAD_0:
         /* 只在行首把 0xAA 当候选帧头；日志正文里的 0xAA 继续进入文本行。 */
-        if (byte == FRAME_HEAD_0 && s_at_line_start) {
-            s_receive_state = RECEIVE_HEAD_1;
+        if (byte == FRAME_HEAD_0 && at_line_start_) {
+            receive_state_ = RECEIVE_HEAD_1;
             return false;
         }
-        s_at_line_start = byte == '\n';
+        at_line_start_ = byte == '\n';
         return false;
     case RECEIVE_HEAD_1:
         if (byte == FRAME_HEAD_1) {
-            s_receive_state = RECEIVE_LENGTH;
+            receive_state_ = RECEIVE_LENGTH;
             return true;
         }
-        s_receive_state = RECEIVE_HEAD_0;
-        s_at_line_start = byte == '\n';
+        receive_state_ = RECEIVE_HEAD_0;
+        at_line_start_ = byte == '\n';
         return false;
     case RECEIVE_LENGTH:
         if (byte == 0U || byte > FRAME_MAX_BYTES - FRAME_HEADER_BYTES - 1U - FRAME_CRC_BYTES) {
-            s_receive_state = RECEIVE_HEAD_0;
-            s_at_line_start = true;
+            receive_state_ = RECEIVE_HEAD_0;
+            at_line_start_ = true;
             return true;
         }
-        s_receive_target = byte;
-        s_receive_length = 0U;
-        s_receive_crc    = 0U;
-        s_receive_state  = RECEIVE_BODY;
+        receive_target_ = byte;
+        receive_length_ = 0U;
+        receive_crc_    = 0U;
+        receive_state_  = RECEIVE_BODY;
         return true;
     case RECEIVE_BODY:
-        s_receive_body[s_receive_length++] = byte;
-        if (s_receive_length >= s_receive_target) {
-            s_receive_state = RECEIVE_CRC_LOW;
+        receive_body_[receive_length_++] = byte;
+        if (receive_length_ >= receive_target_) {
+            receive_state_ = RECEIVE_CRC_LOW;
         }
         return true;
     case RECEIVE_CRC_LOW:
-        s_receive_crc   = byte;
-        s_receive_state = RECEIVE_CRC_HIGH;
+        receive_crc_   = byte;
+        receive_state_ = RECEIVE_CRC_HIGH;
         return true;
     case RECEIVE_CRC_HIGH:
-        s_receive_crc |= (uint16_t)byte << 8;
-        s_receive_state = RECEIVE_HEAD_0;
-        s_at_line_start = true;
+        receive_crc_ |= (uint16_t)byte << 8;
+        receive_state_ = RECEIVE_HEAD_0;
+        at_line_start_ = true;
         {
             uint8_t framed[FRAME_MAX_BYTES];
-            framed[0] = (uint8_t)s_receive_target;
-            memcpy(&framed[1], s_receive_body, s_receive_target);
-            if (crc16_ccitt_false(framed, 1U + s_receive_target) == s_receive_crc) {
-                handle_command_frame(s_receive_body, s_receive_target);
+            framed[0] = (uint8_t)receive_target_;
+            memcpy(&framed[1], receive_body_, receive_target_);
+            if (crc16_ccitt_false(framed, 1U + receive_target_) == receive_crc_) {
+                handle_command_frame(receive_body_, receive_target_);
             } else {
                 send_error(0U, 3U);
             }
         }
         return true;
     default:
-        s_receive_state = RECEIVE_HEAD_0;
-        s_at_line_start = true;
+        receive_state_ = RECEIVE_HEAD_0;
+        at_line_start_ = true;
         return false;
     }
 }
@@ -510,13 +510,13 @@ static bool feed_byte(uint8_t byte)
  */
 static bool protocol_enabled(void)
 {
-    const unsigned session = atomic_load(&s_session);
-    if (session != s_observed_session) {
-        s_receive_state      = RECEIVE_HEAD_0;
-        s_at_line_start      = true;
-        s_due_us             = 0;
-        s_bus_current_logged = false;
-        s_observed_session   = session;
+    const unsigned session = atomic_load(&session_);
+    if (session != observed_session_) {
+        receive_state_      = RECEIVE_HEAD_0;
+        at_line_start_      = true;
+        due_us_             = 0;
+        bus_current_logged_ = false;
+        observed_session_   = session;
     }
     return (session & 1U) != 0U;
 }
@@ -533,21 +533,21 @@ static uint32_t protocol_service(void)
     if (!protocol_enabled()) {
         return UINT32_MAX;
     }
-    const int64_t remaining_us = s_due_us - osal_now_us();
+    const int64_t remaining_us = due_us_ - osal_now_us();
     if (remaining_us > 0) {
         return (uint32_t)((remaining_us + 999) / 1000);
     }
     publish_state();
-    s_due_us = osal_now_us() + (int64_t)PROTOCOL_PERIOD_MS * 1000;
+    due_us_ = osal_now_us() + (int64_t)PROTOCOL_PERIOD_MS * 1000;
     return PROTOCOL_PERIOD_MS;
 }
 
 /** @brief 只变更诊断运行意图，无需动态创建/销毁任务；重复同向请求不打断半帧。 */
 static bool protocol_control(bool enabled)
 {
-    unsigned session = atomic_load(&s_session);
+    unsigned session = atomic_load(&session_);
     while (((session & 1U) != 0U) != enabled) {
-        if (atomic_compare_exchange_weak(&s_session, &session, session + 1U)) {
+        if (atomic_compare_exchange_weak(&session_, &session, session + 1U)) {
             if (enabled) {
                 APP_LOGI(
                     TAG, "Binary protocol started: period_ms=%u payload=%u", (unsigned int)PROTOCOL_PERIOD_MS,

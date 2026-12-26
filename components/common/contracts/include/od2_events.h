@@ -2,8 +2,7 @@
  * @file od2_events.h
  * @brief 定义低频模块事件键和事件载荷。
  */
-#ifndef OD2_EVENTS_H
-#define OD2_EVENTS_H
+#pragma once
 
 #include "od2_contracts.h"
 
@@ -77,5 +76,3 @@ typedef struct od2_operation_outcome {
 
 _Static_assert(sizeof(od2_state_changed_event_t) <= 96U, "state change exceeds notify payload");
 _Static_assert(sizeof(od2_operation_outcome_t) <= 96U, "operation outcome exceeds notify payload");
-
-#endif /* !OD2_EVENTS_H */

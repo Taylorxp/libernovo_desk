@@ -3,8 +3,7 @@
  * @brief GP2AP04VT 设备生命周期、多槽位测距与偏移校准。
  */
 
-#ifndef OD2_DRV_GP2AP04VT_H
-#define OD2_DRV_GP2AP04VT_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -16,7 +15,7 @@
 #define DRV_GP2AP04VT_MAX_SLOTS 3U
 
 /** 单槽测距样本（每槽实体的可见子集 + 校准态）。 */
-typedef struct {
+typedef struct drv_gp2ap04vt_samp {
     bool     rdy;            /**< I2C 通信正常（对应源 ready 二进制实体）。 */
     bool     new_frm;        /**< 本次读取了新测距帧，帧本身仍可能无效。 */
     bool     distance_valid; /**< 本拍距离有效（status=0、10～700 mm 且通过中值滤波）。 */
@@ -124,5 +123,3 @@ bool drv_gp2ap04vt_is_rdy(void);
  * @retval false 传感器未就绪、参数为空、暂无新数据、测距无效或设备 IO 失败。
  */
 bool drv_gp2ap04vt_measure_distance_mm(float *distance_mm);
-
-#endif /* !OD2_DRV_GP2AP04VT_H */

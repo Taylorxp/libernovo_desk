@@ -135,7 +135,7 @@ int od2_serial_port_read_bytes(void *buf,uint32_t len,uint32_t wait){
     case QUEUE_FULL:allow_cmd=false;return 0;
     case QUEUE_OK:allow_cmd=true;return 0;
     case TX_FAIL:fail_next=true;return 0;
-    case END:atomic_store(&waiting,true);while(s_started)sched_yield();return 0;
+    case END:atomic_store(&waiting,true);while(started_)sched_yield();return 0;
     default:assert(code<=255);*(uint8_t*)buf=(uint8_t)code;return 1;
     }
 }

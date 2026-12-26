@@ -2,8 +2,7 @@
  * @file od2_follow_service.h
  * @brief 声明桌高变化随动状态机接口。
  */
-#ifndef OD2_FOLLOW_SERVICE_H
-#define OD2_FOLLOW_SERVICE_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -55,5 +54,3 @@ void od2_follow_service_update(
     const od2_desk_snapshot_t *desk, const od2_keyboard_snapshot_t *keyboard, uint32_t now_ms);
 bool od2_follow_service_get_state(od2_follow_state_t *state);
 bool od2_follow_service_get_status(od2_follow_status_t *status);
-
-#endif /* !OD2_FOLLOW_SERVICE_H */

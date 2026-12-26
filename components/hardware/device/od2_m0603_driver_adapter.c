@@ -169,7 +169,7 @@ static bool prv_get_snapshot(void *context, od2_keyboard_snapshot_t *snapshot)
     return true;
 }
 
-static const od2_keyboard_driver_ops_t s_ops = {
+static const od2_keyboard_driver_ops_t ops_ = {
     .start                                = prv_start,
     .stop                                 = prv_stop,
     .set_target_um                        = prv_set_target,
@@ -185,7 +185,7 @@ static const od2_keyboard_driver_ops_t s_ops = {
 };
 
 static const osal_worker_t        *motor_worker_;
-static const od2_keyboard_driver_t s_driver = {
+static const od2_keyboard_driver_t driver_ = {
     .identifier   = "m0603b223",
     .capabilities = OD2_KEYBOARD_CAP_POSITION | OD2_KEYBOARD_CAP_HOMING | OD2_KEYBOARD_CAP_CURRENT |
                     OD2_KEYBOARD_CAP_SPEED_LIMIT | OD2_KEYBOARD_CAP_EMERGENCY_STOP | OD2_KEYBOARD_CAP_ACCELERATION |
@@ -193,7 +193,7 @@ static const od2_keyboard_driver_t s_driver = {
     .command_max_mm    = OD2_TRAY_COMMAND_MAX_MM,
     .structural_max_mm = OD2_TRAY_STRUCTURAL_MAX_MM,
     .context           = &motor_worker_,
-    .ops               = &s_ops,
+    .ops               = &ops_,
 };
 
 const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(const osal_worker_t *worker)
@@ -202,5 +202,5 @@ const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(const osal_worker_t *w
         return NULL;
     if (!motor_worker_)
         motor_worker_ = worker;
-    return &s_driver;
+    return &driver_;
 }

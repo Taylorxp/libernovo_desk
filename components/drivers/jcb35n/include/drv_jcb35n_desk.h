@@ -3,8 +3,7 @@
  * @brief JCB35N 升降桌设备 IO 与原始状态。
  */
 
-#ifndef OD2_JCB35N_DESK_H
-#define OD2_JCB35N_DESK_H
+#pragma once
 
 #include "drv_jcb35n_status.h"
 
@@ -137,5 +136,3 @@ bool drv_jcb35n_desk_query_sts(void);
  * @retval false 驱动未就绪、参数为空、无接收数据或本次接收无完整帧。
  */
 bool drv_jcb35n_desk_poll_sts(drv_jcb35n_sts_t *sts);
-
-#endif /* !OD2_JCB35N_DESK_H */

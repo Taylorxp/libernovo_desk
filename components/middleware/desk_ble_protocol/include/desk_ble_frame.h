@@ -2,8 +2,7 @@
  * @file desk_ble_frame.h
  * @brief 桌面 BLE Protobuf 分片编解码与有界重组接口。
  */
-#ifndef DESK_BLE_FRAME_H
-#define DESK_BLE_FRAME_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -87,5 +86,3 @@ desk_ble_reassembly_accept(desk_ble_reassembly_t *reassembly, const desk_ble_rea
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* !DESK_BLE_FRAME_H */

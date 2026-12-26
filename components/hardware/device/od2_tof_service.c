@@ -17,20 +17,20 @@ enum {
 };
 
 static const char          *TAG = "tof_service";
-static const osal_worker_t *s_task;
-static osal_critical_t      s_lock = OSAL_CRITICAL_INITIALIZER;
-static od2_tof_status_t     s_status;
-static atomic_bool          s_started;
+static const osal_worker_t *task_;
+static osal_critical_t      lock_ = OSAL_CRITICAL_INITIALIZER;
+static od2_tof_status_t     status_;
+static atomic_bool          started_;
 
 /* 周期读取三个槽位，单槽失败只关闭该槽能力。 */
 void od2_tof_service_run(void *context)
 {
     (void)context;
-    while (s_started) {
+    while (started_) {
         od2_tof_status_t status;
-        osal_critical_enter(&s_lock);
-        status = s_status;
-        osal_critical_exit(&s_lock);
+        osal_critical_enter(&lock_);
+        status = status_;
+        osal_critical_exit(&lock_);
         const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
         for (size_t index = 0U; index < status.slot_count; ++index) {
             drv_gp2ap04vt_samp_t sample = { 0 };
@@ -63,9 +63,9 @@ void od2_tof_service_run(void *context)
                 };
             }
         }
-        osal_critical_enter(&s_lock);
-        s_status = status;
-        osal_critical_exit(&s_lock);
+        osal_critical_enter(&lock_);
+        status_ = status;
+        osal_critical_exit(&lock_);
         osal_delay_ticks(osal_ticks_from_ms(TOF_POLL_MS));
     }
     /* 返回统一入口后由它确认退出并自挂起。 */
@@ -73,11 +73,11 @@ void od2_tof_service_run(void *context)
 
 od2_status_t od2_tof_service_start(const osal_worker_t *worker)
 {
-    if (!worker || worker->entry != od2_tof_service_run || (s_task && s_task != worker))
+    if (!worker || worker->entry != od2_tof_service_run || (task_ && task_ != worker))
         return OD2_ERR_INVALID_ARG;
-    if (!s_task)
-        s_task = worker;
-    if (s_started) {
+    if (!task_)
+        task_ = worker;
+    if (started_) {
         return OD2_OK;
     }
     if (!drv_gp2ap04vt_init()) {
@@ -89,15 +89,15 @@ od2_status_t od2_tof_service_start(const osal_worker_t *worker)
         drv_gp2ap04vt_deinit();
         return OD2_ERR_INVALID_SIZE;
     }
-    osal_critical_enter(&s_lock);
-    s_status = (od2_tof_status_t){ .slot_count = slot_count };
+    osal_critical_enter(&lock_);
+    status_ = (od2_tof_status_t){ .slot_count = slot_count };
     for (size_t index = 0U; index < slot_count; ++index) {
-        s_status.slots[index].error_code = UINT16_MAX;
+        status_.slots[index].error_code = UINT16_MAX;
     }
-    osal_critical_exit(&s_lock);
-    s_started = true;
-    if (!osal_worker_start(s_task, od2_tof_service_run)) {
-        s_started = false;
+    osal_critical_exit(&lock_);
+    started_ = true;
+    if (!osal_worker_start(task_, od2_tof_service_run)) {
+        started_ = false;
         drv_gp2ap04vt_deinit();
         return OD2_ERR_NO_MEM;
     }
@@ -106,21 +106,21 @@ od2_status_t od2_tof_service_start(const osal_worker_t *worker)
 
 void od2_tof_service_stop(void)
 {
-    if (!s_started) {
+    if (!started_) {
         return;
     }
-    s_started = false;
-    osal_worker_join(s_task);
+    started_ = false;
+    osal_worker_join(task_);
     drv_gp2ap04vt_deinit();
 }
 
 bool od2_tof_service_get_status(od2_tof_status_t *status)
 {
-    if (status == NULL || !s_started) {
+    if (status == NULL || !started_) {
         return false;
     }
-    osal_critical_enter(&s_lock);
-    *status = s_status;
-    osal_critical_exit(&s_lock);
+    osal_critical_enter(&lock_);
+    *status = status_;
+    osal_critical_exit(&lock_);
     return true;
 }

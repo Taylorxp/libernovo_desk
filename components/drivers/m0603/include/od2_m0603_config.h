@@ -2,8 +2,7 @@
  * @file od2_m0603_config.h
  * @brief 定义 M0603 电机速度环 PID、电流助力、保护阈值和持久化接口。
  */
-#ifndef OD2_M0603_CONFIG_H
-#define OD2_M0603_CONFIG_H
+#pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -79,5 +78,3 @@ od2_status_t od2_m0603_config_save(const od2_m0603_config_t *config);
 
 /** @brief 修改单个参数并检查结果是否合法。 */
 bool od2_m0603_config_set_param(od2_m0603_config_t *config, od2_m0603_config_param_t param, int32_t value);
-
-#endif /* !OD2_M0603_CONFIG_H */

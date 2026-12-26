@@ -8,13 +8,13 @@
 #include "osal_api.h"
 #include <string.h>
 
-typedef enum {
+typedef enum job_phase {
     JOB_IDLE,
     JOB_QUEUED,
     JOB_ACTIVE,
     JOB_DONE
 } job_phase_t;
-typedef struct {
+typedef struct ota_job {
     job_phase_t         phase;
     bool                open, abort, confirm;
     desk_ble_message_t  message;

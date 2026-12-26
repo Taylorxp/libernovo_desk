@@ -9,7 +9,7 @@
 #include "storage_backend.h"
 #include <assert.h>
 
-typedef enum {
+typedef enum persist_phase {
     PERSIST_IDLE,
     PERSIST_QUEUED,
     PERSIST_WRITING,

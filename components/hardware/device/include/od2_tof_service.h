@@ -2,8 +2,7 @@
  * @file od2_tof_service.h
  * @brief 声明三槽 TOF 周期采样服务。
  */
-#ifndef OD2_TOF_SERVICE_H
-#define OD2_TOF_SERVICE_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -24,5 +23,3 @@ od2_status_t od2_tof_service_start(const struct osal_worker *worker);
 void od2_tof_service_run(void *context);
 void od2_tof_service_stop(void);
 bool od2_tof_service_get_status(od2_tof_status_t *status);
-
-#endif /* !OD2_TOF_SERVICE_H */

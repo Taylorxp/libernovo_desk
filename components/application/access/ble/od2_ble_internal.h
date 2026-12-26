@@ -2,8 +2,7 @@
  * @file od2_ble_internal.h
  * @brief BLE 直连、协议和 Mesh 子模块的内部接口。
  */
-#ifndef OD2_BLE_INTERNAL_H
-#define OD2_BLE_INTERNAL_H
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -24,4 +23,3 @@ void         od2_ble_mesh_set_direct_connection(bool connected);
 od2_status_t od2_ble_mesh_request_reset(void);
 uint32_t     od2_ble_mesh_take_reset_success(void);
 void         od2_ble_mesh_tick(uint32_t now_ms);
-#endif /* !OD2_BLE_INTERNAL_H */
