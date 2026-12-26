@@ -11,11 +11,8 @@
 #include "app_log.h"
 #include "od2_ble.h"
 #include "od2_contracts.h"
-#include "od2_control.h"
-#include "od2_desk_service.h"
 #include "od2_events.h"
 #include "od2_exchange.h"
-#include "od2_follow_service.h"
 #include "od2_work_pool.h"
 
 enum {
@@ -148,7 +145,7 @@ static void poll_gear_save_result(uint32_t now_ms)
 {
     uint8_t  gear     = 0U;
     uint32_t sequence = 0U;
-    if (!od2_control_get_hand_gear_save(&gear, &sequence) || sequence == gear_save_sequence_) {
+    if (!od2_exchange_read_hand_save(&gear, &sequence) || sequence == gear_save_sequence_) {
         return;
     }
     gear_save_sequence_ = sequence;
@@ -244,7 +241,7 @@ static void update_display(uint32_t now_ms)
         APP_LOGD(TAG, "Child lock display finished");
     }
     od2_desk_snapshot_t desk = { 0 };
-    (void)od2_desk_service_snapshot(&desk);
+    (void)od2_exchange_read_desk(&desk);
     update_reset_display_state(&desk, now_ms);
     if (reset_display_active_) {
         (void)keypad_->display("RST", 0U);
@@ -271,7 +268,7 @@ static void update_display(uint32_t now_ms)
     }
     if (follow_display_valid_ && (int32_t)(now_ms - follow_display_until_ms_) < 0) {
         od2_follow_status_t status  = { 0 };
-        const bool          enabled = od2_follow_service_get_status(&status) && status.follow_enabled;
+        const bool          enabled = od2_exchange_read_follow(&status) && status.follow_enabled;
         (void)keypad_->display(enabled ? "ON " : "OFF", 0U);
         return;
     }
@@ -312,7 +309,7 @@ static void handle_follow_press(uint32_t now_ms)
         return;
     }
     od2_follow_status_t status = { 0 };
-    if (!od2_follow_service_get_status(&status)) {
+    if (!od2_exchange_read_follow(&status)) {
         return;
     }
     if (follow_toggle_armed_ && follow_display_valid_ && (int32_t)(now_ms - follow_display_until_ms_) < 0) {
@@ -668,7 +665,7 @@ od2_status_t od2_hand_controller_start(const od2_keypad_port_t *port)
     combo_handled_     = false;
     od2_exchange_hand_lock(false);
     uint8_t saved_gear = 0U;
-    (void)od2_control_get_hand_gear_save(&saved_gear, &gear_save_sequence_);
+    (void)od2_exchange_read_hand_save(&saved_gear, &gear_save_sequence_);
     gear_save_display_gear_ = 0U;
     resource_logged_ms_     = 0U;
 

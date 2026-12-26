@@ -5,6 +5,7 @@
 #pragma once
 
 #include "od2_events.h"
+#include "od2_observation.h"
 
 typedef enum od2_endpoint {
     OD2_ENDPOINT_CONTROL,
@@ -71,3 +72,16 @@ void od2_exchange_hand_lock(bool locked);
 bool od2_exchange_take_hand_lock(bool *locked);
 /** @brief 对端点的投递/drop/水位/等待统计作线程安全拷贝。 */
 void od2_exchange_statistics(od2_endpoint_t endpoint, od2_route_stats_t *out);
+
+/** @brief 仅 Control 发布完整观察值；关闭控制端点后拒绝迟到发布。 */
+void od2_exchange_publish_view(const od2_observation_t *view);
+/** @brief 读取同一次发布的观察值；无发布时返回 false 且清空输出。 */
+bool od2_exchange_read_view(od2_observation_t *view);
+/** @brief 手控器仅取同一共享观察值中的桌面字段。 */
+bool od2_exchange_read_desk(od2_desk_snapshot_t *desk);
+/** @brief 手控器仅取同一共享观察值中的随动字段。 */
+bool od2_exchange_read_follow(od2_follow_status_t *follow);
+/** @brief 获取同一发布的手控档位保存结果及序号。 */
+bool od2_exchange_read_hand_save(uint8_t *gear, uint32_t *sequence);
+/** @brief 获取已发布的设备能力上限；未发布返回零。 */
+float od2_exchange_keyboard_max_mm(void);

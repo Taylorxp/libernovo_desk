@@ -17,13 +17,9 @@
 #include "app_log.h"
 #include "od2_console.h"
 #include "od2_contracts.h"
-#include "od2_desk_service.h"
 #include "od2_events.h"
 #include "od2_exchange.h"
-#include "od2_keyboard.h"
-#include "od2_pressure_guard.h"
 #include "od2_serial_port.h"
-#include "od2_tof_service.h"
 
 enum {
     PROTOCOL_PERIOD_MS = 10U, /**< 状态帧周期与压力膜 10 ms 采样对齐。 */
@@ -171,12 +167,11 @@ static void send_error(uint8_t command_id, uint8_t code)
 /* 组装并发送一帧状态；所有多字节字段按小端写入。 */
 static void publish_state(void)
 {
-    od2_desk_snapshot_t     desk     = { 0 };
-    od2_keyboard_snapshot_t keyboard = { 0 };
-    od2_tof_status_t        tof      = { 0 };
-    (void)od2_desk_service_snapshot(&desk);
-    (void)od2_keyboard_snapshot(&keyboard);
-    (void)od2_tof_service_get_status(&tof);
+    od2_observation_t observation = { 0 };
+    (void)od2_exchange_read_view(&observation);
+    const od2_desk_snapshot_t     desk     = observation.desk;
+    const od2_keyboard_snapshot_t keyboard = observation.keyboard;
+    const od2_tof_status_t        tof      = observation.tof;
 
     const uint8_t desk_flags =
         (uint8_t)((desk.online ? 0x01U : 0U) | (desk.moving ? 0x02U : 0U) | (desk.height_valid ? 0x04U : 0U) |
@@ -230,8 +225,7 @@ static void publish_state(void)
     /* 偏移 39 的 Iq 突变阈值来自防撞改动，当前分支没有数据源，固定输出 0。 */
     put_u32(payload, 39U, 0U);
     /* 偏移 43..53 上报压力膜遥测：A/B 滤波值、基准、触发偏差与档位。 */
-    od2_pressure_guard_snapshot_t pressure = { 0 };
-    od2_pressure_guard_snapshot(&pressure);
+    const od2_pressure_guard_snapshot_t pressure = observation.pressure;
     put_u16(payload, 43U, (uint16_t)pressure.filtered_a_raw);
     put_u16(payload, 45U, (uint16_t)pressure.filtered_b_raw);
     put_u16(payload, 47U, (uint16_t)pressure.baseline_a_raw);

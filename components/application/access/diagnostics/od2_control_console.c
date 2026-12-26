@@ -14,13 +14,8 @@
 
 #include "od2_console.h"
 #include "od2_contracts.h"
-#include "od2_control.h"
-#include "od2_desk_service.h"
 #include "od2_events.h"
 #include "od2_exchange.h"
-#include "od2_follow_service.h"
-#include "od2_keyboard.h"
-#include "od2_pressure_guard.h"
 #include "od2_supervisor.h"
 #include "od2_work_pool.h"
 #include "osal_api.h"
@@ -274,15 +269,13 @@ static void print_task_status(const od2_task_descriptor_t *descriptor)
 static void handle_status_command(char *line)
 {
     (void)line;
-    od2_desk_snapshot_t     desk     = { 0 };
-    od2_keyboard_snapshot_t keyboard = { 0 };
-    od2_follow_status_t     follow   = { 0 };
-    od2_control_snapshot_t  control  = { 0 };
-    od2_system_snapshot_t   system   = { 0 };
-    (void)od2_desk_service_snapshot(&desk);
-    (void)od2_keyboard_snapshot(&keyboard);
-    (void)od2_follow_service_get_status(&follow);
-    (void)od2_control_snapshot(&control);
+    od2_observation_t observation = { 0 };
+    (void)od2_exchange_read_view(&observation);
+    const od2_desk_snapshot_t     desk     = observation.desk;
+    const od2_keyboard_snapshot_t keyboard = observation.keyboard;
+    const od2_follow_status_t     follow   = observation.follow;
+    const od2_control_snapshot_t  control  = observation.control;
+    od2_system_snapshot_t         system   = { 0 };
     (void)od2_supervisor_snapshot(&system);
     printf(
         "desk: online=%u moving=%u height=%ldmm target_valid=%u target=%ldmm err=0x%02x\r\n", desk.online, desk.moving,
@@ -301,8 +294,7 @@ static void handle_status_command(char *line)
         keyboard.iq_current_raw, keyboard.iq_current_valid, keyboard.speed_loop_stall_bus_current_raw,
         (unsigned)keyboard.speed_loop_stall_level, keyboard.fault_latched, keyboard.mode_failed);
     /* 压力膜遥测：原始值、滤波值、基准与档位来源于保护组件快照。 */
-    od2_pressure_guard_snapshot_t pressure = { 0 };
-    od2_pressure_guard_snapshot(&pressure);
+    const od2_pressure_guard_snapshot_t pressure = observation.pressure;
     printf(
         "pressure_protection: raw_a=%d raw_b=%d filtered_a=%d filtered_b=%d base_a=%d base_b=%d "
         "delta=%u level=%u\r\n",

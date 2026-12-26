@@ -19,14 +19,9 @@
 #include "od2_ble_jobs.h"
 #include "od2_ble_tx.h"
 #include "od2_contracts.h"
-#include "od2_control.h"
-#include "od2_desk_service.h"
 #include "od2_events.h"
 #include "od2_exchange.h"
-#include "od2_follow_service.h"
-#include "od2_keyboard.h"
 #include "od2_supervisor.h"
-#include "od2_tof_service.h"
 #include "od2_work_pool.h"
 #include "platform.h"
 #include <stdatomic.h>
@@ -950,18 +945,15 @@ static void send_state(bool force_full)
     if (!full && now_ms - last_delta_eval_ms_ < BLE_STATE_DELTA_DEBOUNCE_MS) {
         return;
     }
-    od2_desk_snapshot_t     desk     = { 0 };
-    od2_keyboard_snapshot_t keyboard = { 0 };
-    od2_follow_status_t     follow   = { 0 };
-    od2_tof_status_t        tof      = { 0 };
-    od2_system_snapshot_t   system   = { 0 };
-    od2_control_snapshot_t  control  = { 0 };
-    (void)od2_desk_service_snapshot(&desk);
-    (void)od2_keyboard_snapshot(&keyboard);
-    (void)od2_follow_service_get_status(&follow);
-    (void)od2_tof_service_get_status(&tof);
+    od2_observation_t observation = { 0 };
+    (void)od2_exchange_read_view(&observation);
+    const od2_desk_snapshot_t     desk     = observation.desk;
+    const od2_keyboard_snapshot_t keyboard = observation.keyboard;
+    const od2_follow_status_t     follow   = observation.follow;
+    const od2_tof_status_t        tof      = observation.tof;
+    const od2_control_snapshot_t  control  = observation.control;
+    od2_system_snapshot_t         system   = { 0 };
     (void)od2_supervisor_snapshot(&system);
-    (void)od2_control_snapshot(&control);
     int32_t first_component_error = 0;
     for (size_t index = 0U; index < OD2_COMPONENT_COUNT; ++index) {
         if (system.component_error[index] != OD2_OK) {
@@ -986,7 +978,7 @@ static void send_state(bool force_full)
     (void)cJSON_AddStringToObject(
         root, "desk_error", desk.error_valid && desk.error_code != 0U ? "desk fault" : "none");
     (void)cJSON_AddNumberToObject(root, "desk_error_code", desk.error_code);
-    const float keyboard_max_mm = od2_keyboard_command_max_mm();
+    const float keyboard_max_mm = observation.keyboard_max_mm;
     const float keyboard_position_mm =
         keyboard_max_mm > 0.0F && keyboard.position_mm > keyboard_max_mm ? keyboard_max_mm : keyboard.position_mm;
     (void)cJSON_AddNumberToObject(root, "keyboard_position_mm", keyboard_position_mm);
@@ -1019,7 +1011,7 @@ static void send_state(bool force_full)
     (void)cJSON_AddStringToObject(root, "keyboard_stepper_fault", keyboard.fault ? "fault" : "none");
     (void)cJSON_AddBoolToObject(root, "keyboard_fault_latched", keyboard.fault_latched);
     (void)cJSON_AddBoolToObject(root, "keyboard_control_mode_failed", keyboard.mode_failed);
-    (void)cJSON_AddStringToObject(root, "keyboard_motor_model", od2_keyboard_driver_identifier());
+    (void)cJSON_AddStringToObject(root, "keyboard_motor_model", observation.keyboard_model);
     (void)cJSON_AddNumberToObject(root, "keyboard_motor_error_code", keyboard.fault_code);
     (void)cJSON_AddStringToObject(root, "keyboard_follow_status", follow_status_text(follow.state));
     (void)cJSON_AddBoolToObject(root, "keyboard_follow_enabled", follow.follow_enabled);
@@ -1181,7 +1173,7 @@ static bool parse_keyboard_motion(const char *text, od2_command_type_t *type, fl
     }
     if (strcmp(text, "forward") == 0) {
         *type      = OD2_CMD_KEYBOARD_POSITION;
-        *target_mm = od2_keyboard_command_max_mm();
+        *target_mm = od2_exchange_keyboard_max_mm();
     } else if (strcmp(text, "reverse") == 0) {
         *type      = OD2_CMD_KEYBOARD_POSITION;
         *target_mm = 1.0F;

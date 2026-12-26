@@ -4,6 +4,7 @@ import re
 
 # key -> dependency layers which cannot call up into the product/control plane
 FORBIDDEN = {
+    "access": {"core", "domain", "device"},
     "core": {"access", "driver", "network", "runtime"},
     "device": {"access", "core", "network", "runtime"},
     "domain": {"access", "core", "network", "runtime", "driver", "bsp"},

@@ -141,10 +141,9 @@ int od2_serial_port_read_bytes(void *buf,uint32_t len,uint32_t wait){
 }
 static void probe(char *line){assert(in_worker);if(!strcmp(line,"probe slow"))now_us+=100000;probes++;}
 bool od2_exchange_command(const od2_command_t *cmd){assert(in_worker && cmd->source==OD2_SOURCE_USB_CONSOLE);assert(cmd->type==OD2_CMD_KEYBOARD_EMERGENCY_STOP);commands++;return allow_cmd;}
-bool od2_desk_service_snapshot(od2_desk_snapshot_t *s){s->height_valid=true;s->height_mm=713;return true;}
-bool od2_keyboard_snapshot(od2_keyboard_snapshot_t *s){s->position_mm=1.25f;return true;}
-bool od2_tof_service_get_status(od2_tof_status_t *s){(void)s;return true;}
-void od2_pressure_guard_snapshot(od2_pressure_guard_snapshot_t *s){s->delta_raw=400;}
+bool od2_exchange_read_view(od2_observation_t *s){
+    *s=(od2_observation_t){.desk={.height_valid=true,.height_mm=713},
+        .keyboard={.position_mm=1.25f},.pressure={.delta_raw=400},.desk_valid=true,.keyboard_valid=true};return true;}
 od2_status_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t timeout){
     assert(installed && in_worker && timeout==10 && n_sent<128);
     assert(p[0]==13 && p[1]==10 && p[2]==0xaa && p[3]==0x55 && n==(size_t)(p[4]+7));

@@ -24,7 +24,20 @@ int main(void) {
     od2_command_t x={.type=OD2_CMD_STATE_QUERY},y={0};
     od2_route_stats_t stats;
     assert(od2_exchange_start()); assert(!od2_exchange_command(&x));
+    od2_observation_t view={.desk={.height_mm=700},.desk_valid=true,.keyboard_valid=true,
+          .keyboard={.position_mm=14.5f},.follow_valid=true,.hand_saved_gear=2,.hand_save_sequence=9,.keyboard_max_mm=225};
+    od2_observation_t read;
+    assert(!od2_exchange_read_view(&read));
+    od2_exchange_publish_view(&view);assert(!od2_exchange_read_view(&read));
     od2_exchange_open(OD2_ENDPOINT_CONTROL,true);
+    od2_exchange_publish_view(&view);view.desk.height_mm=999;
+    assert(od2_exchange_read_view(&read)&&read.desk.height_mm==700&&read.keyboard.position_mm==14.5f);
+    od2_desk_snapshot_t desk;assert(od2_exchange_read_desk(&desk)&&desk.height_mm==700);
+    uint8_t g;uint32_t seq;assert(od2_exchange_read_hand_save(&g,&seq)&&g==2&&seq==9);
+    assert(od2_exchange_keyboard_max_mm()==225);
+    od2_exchange_open(OD2_ENDPOINT_CONTROL,false);od2_exchange_publish_view(&view);
+    assert(!od2_exchange_read_view(&read)&&!read.desk_valid&&!read.keyboard_valid);
+    od2_exchange_open(OD2_ENDPOINT_CONTROL,true);assert(!od2_exchange_read_view(&read));
     for(unsigned round=0; round<100; ++round){
         for(unsigned i=0; i<8; ++i){x.request_id=i; assert(od2_exchange_command(&x));}
         assert(!od2_exchange_command(&x)); x.type=OD2_CMD_DESK_EMERGENCY_STOP;

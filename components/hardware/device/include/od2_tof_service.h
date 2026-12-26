@@ -8,15 +8,10 @@
 #include <stddef.h>
 
 #include "od2_contracts.h"
+#include "od2_observation.h"
 #include "od2_status.h"
 
 struct osal_worker;
-
-/** 当前实际安装的 TOF 槽位状态。 */
-typedef struct od2_tof_status {
-    size_t         slot_count;
-    od2_tof_slot_t slots[3];
-} od2_tof_status_t;
 
 od2_status_t od2_tof_service_start(const struct osal_worker *worker);
 /** @brief 产品任务表的执行入口。 @param context 当前只读 osal_worker_t 任务行；只能由调度器调用。 */

@@ -188,9 +188,6 @@ od2_status_t od2_gn1650_read_keys(uint8_t *v){
     if(scan_count)assert(t>scans[scan_count-1]); assert(scan_count<128);scans[scan_count++]=t;return OD2_OK;
 }
 od2_status_t od2_gn1650_display_text(const char text[3],uint8_t dots){(void)dots;assert(text);return OD2_OK;}
-bool od2_desk_service_snapshot(od2_desk_snapshot_t*v){memset(v,0,sizeof(*v));return false;}
-bool od2_follow_service_get_status(od2_follow_status_t*v){memset(v,0,sizeof(*v));return false;}
-bool od2_control_get_hand_gear_save(uint8_t*g,uint32_t*s){*g=0;*s=0;return false;}
 uint32_t od2_ble_take_unpair_success(void){return 0;}
 uint32_t od2_ble_take_mesh_reset_success(void){return 0;}
 od2_status_t od2_ble_request_unpair(void){return OD2_OK;}

@@ -130,8 +130,6 @@ static control_command_history_entry_t command_history_[CONTROL_COMMAND_HISTORY_
 static size_t                          command_history_next_;
 static od2_command_outcome_t           last_command_outcome_;
 static uint32_t                        last_command_os_error_;
-static od2_control_snapshot_t          control_snapshot_;
-static osal_critical_t                 control_snapshot_lock_ = OSAL_CRITICAL_INITIALIZER;
 /* 非随动外伸 TOF 避障：三帧距离历史、触发锁存和外伸方向最小位移判定。 */
 static const float tof_outward_min_delta_mm_ = 0.5F;
 static bool        tof_obstacle_triggered_;
@@ -145,6 +143,7 @@ typedef struct control_step {
     uint32_t             now_ms;
 } control_step_t;
 
+static void publish_view(void);
 static bool execute_command(const od2_command_t *command, bool publish);
 static void after_dispatch(control_step_t step, bool publish, od2_status_t error);
 static void finish_effects(control_step_t step, od2_status_t error, uint32_t os_error);
@@ -366,57 +365,67 @@ static void publish_state_changed(uint32_t changed_mask)
         .changed_mask = changed_mask,
         .sequence     = ++state_change_sequence_,
     };
+    publish_view();
     (void)od2_exchange_state(&event);
 }
 
 /* 将控制任务内的档位和速度配置复制为 BLE 可安全读取的快照。 */
-static void refresh_control_snapshot(void)
+static void fill_control_snapshot(od2_control_snapshot_t *next)
 {
-    od2_control_snapshot_t next;
-
-    osal_critical_enter(&control_snapshot_lock_);
-    next = control_snapshot_;
-    osal_critical_exit(&control_snapshot_lock_);
-    next.keyboard_speed_rpm     = app_stored_.keyboard_speed_rpm;
-    next.desk_speed_limit       = app_stored_.desk_speed_limit;
-    next.desk_run_speed         = app_stored_.desk_run_speed;
-    next.desk_speed_limit_valid = app_stored_.desk_speed_limit_valid;
-    next.desk_run_speed_valid   = app_stored_.desk_run_speed_valid;
-    next.gear_sequence_active   = gear_phase_ != GEAR_IDLE && gear_phase_ != GEAR_COMPLETE && gear_phase_ != GEAR_FAULT;
-    next.gear_phase             = (uint8_t)gear_phase_;
-    next.gear_action.status     = gear_operation_.active ? OD2_GEAR_ACTION_RUNNING : gear_operation_.result;
-    next.gear_action.gear       = gear_target_;
-    next.gear_action.os_error   = gear_operation_.os_error;
-    next.gear_action.target_height_mm =
+    next->keyboard_speed_rpm     = app_stored_.keyboard_speed_rpm;
+    next->desk_speed_limit       = app_stored_.desk_speed_limit;
+    next->desk_run_speed         = app_stored_.desk_run_speed;
+    next->desk_speed_limit_valid = app_stored_.desk_speed_limit_valid;
+    next->desk_run_speed_valid   = app_stored_.desk_run_speed_valid;
+    next->gear_sequence_active = gear_phase_ != GEAR_IDLE && gear_phase_ != GEAR_COMPLETE && gear_phase_ != GEAR_FAULT;
+    next->gear_phase           = (uint8_t)gear_phase_;
+    next->gear_action.status   = gear_operation_.active ? OD2_GEAR_ACTION_RUNNING : gear_operation_.result;
+    next->gear_action.gear     = gear_target_;
+    next->gear_action.os_error = gear_operation_.os_error;
+    next->gear_action.target_height_mm =
         gear_target_ >= 1U && gear_target_ <= OD2_GEAR_COUNT ? gear_height_mm_[gear_target_ - 1U] : 0;
-    next.gear_action.target_keyboard_mm = gear_motion_.keyboard_target_mm;
-    (void)snprintf(next.gear_action.request_id, sizeof(next.gear_action.request_id), "%s", gear_operation_.action_id);
-    memcpy(next.gear_heights_mm, gear_height_mm_, sizeof(next.gear_heights_mm));
-    memcpy(next.gear_keyboard_mm, gear_keyboard_mm_, sizeof(next.gear_keyboard_mm));
+    next->gear_action.target_keyboard_mm = gear_motion_.keyboard_target_mm;
+    (void)snprintf(next->gear_action.request_id, sizeof(next->gear_action.request_id), "%s", gear_operation_.action_id);
+    memcpy(next->gear_heights_mm, gear_height_mm_, sizeof(next->gear_heights_mm));
+    memcpy(next->gear_keyboard_mm, gear_keyboard_mm_, sizeof(next->gear_keyboard_mm));
     const control_operation_t *active = gear_operation_.active       ? &gear_operation_
                                         : desk_operation_.active     ? &desk_operation_
                                         : keyboard_operation_.active ? &keyboard_operation_
                                                                      : NULL;
-    next.command_active               = active != NULL;
-    next.active_command_type          = active != NULL ? active->command_type : OD2_CMD_NONE;
+    next->command_active              = active != NULL;
+    next->active_command_type         = active != NULL ? active->command_type : OD2_CMD_NONE;
     (void)snprintf(
-        next.active_command_id, sizeof(next.active_command_id), "%s", active != NULL ? active->action_id : "");
-    next.last_command_outcome  = last_command_outcome_;
-    next.last_command_os_error = last_command_os_error_;
-    osal_critical_enter(&control_snapshot_lock_);
-    control_snapshot_ = next;
+        next->active_command_id, sizeof(next->active_command_id), "%s", active != NULL ? active->action_id : "");
+    next->last_command_outcome  = last_command_outcome_;
+    next->last_command_os_error = last_command_os_error_;
     /* 童锁由 Control 消费最近一次手控样本，快照没有第二个写者。 */
-    control_snapshot_.hand_child_lock = hand_child_lock_;
-    osal_critical_exit(&control_snapshot_lock_);
+    next->hand_child_lock = hand_child_lock_;
+}
+
+/** @brief 仅控制所有者汇总本拍观察，保留独立设备时间与有效性。 */
+static void publish_view(void)
+{
+    od2_observation_t view = { 0 };
+    view.desk_valid        = od2_desk_service_snapshot(&view.desk);
+    view.keyboard_valid    = od2_keyboard_snapshot(&view.keyboard);
+    view.follow_valid      = od2_follow_service_get_status(&view.follow);
+    (void)od2_tof_service_get_status(&view.tof);
+    od2_pressure_guard_snapshot(&view.pressure);
+    fill_control_snapshot(&view.control);
+    view.hand_saved_gear    = last_hand_saved_gear_;
+    view.hand_save_sequence = hand_gear_save_sequence_;
+    view.keyboard_max_mm    = od2_keyboard_command_max_mm();
+    (void)snprintf(view.keyboard_model, sizeof(view.keyboard_model), "%s", od2_keyboard_driver_identifier());
+    view.published_ms = (uint32_t)(osal_now_us() / 1000);
+    od2_exchange_publish_view(&view);
 }
 
 /* 记录手控器档位保存成功，供本机数码管显示反馈。 */
 static void note_hand_gear_save(uint8_t gear)
 {
-    osal_critical_enter(&control_snapshot_lock_);
     last_hand_saved_gear_ = gear;
     ++hand_gear_save_sequence_;
-    osal_critical_exit(&control_snapshot_lock_);
+    publish_view();
     APP_LOGD(TAG, "Hand gear save notified gear=%u", (unsigned)gear);
 }
 
@@ -441,6 +450,7 @@ static void publish_result(const od2_command_t *command, od2_status_t error, uin
     } else {
         last_command_outcome_ = OD2_COMMAND_OUTCOME_NONE;
     }
+    publish_view();
     (void)od2_exchange_result(&result);
 }
 
@@ -459,7 +469,7 @@ static od2_command_outcome_t prv_command_outcome(od2_status_t error, uint32_t os
 /* 发布已受理动作的最终执行结果，供 adapter 关联原请求。 */
 static void publish_operation_outcome(const control_operation_t *operation, od2_status_t error, uint32_t os_error)
 {
-    if (operation == NULL || !operation->active) {
+    if (operation == NULL) {
         return;
     }
     const od2_command_outcome_t command_outcome = prv_command_outcome(error, os_error);
@@ -475,6 +485,7 @@ static void publish_operation_outcome(const control_operation_t *operation, od2_
                     .outcome  = command_outcome,
     };
     (void)snprintf(outcome.action_id, sizeof(outcome.action_id), "%s", operation->action_id);
+    publish_view();
     (void)od2_exchange_outcome(&outcome);
 }
 
@@ -486,7 +497,6 @@ static void finish_operation(control_operation_t *operation, od2_status_t error,
     }
     const od2_command_outcome_t outcome = prv_command_outcome(error, os_error);
 
-    publish_operation_outcome(operation, error, os_error);
     last_command_outcome_  = outcome;
     last_command_os_error_ = os_error;
     operation->active      = false;
@@ -495,8 +505,9 @@ static void finish_operation(control_operation_t *operation, od2_status_t error,
                              : outcome == OD2_COMMAND_OUTCOME_CANCELED_BY_STOP || outcome == OD2_COMMAND_OUTCOME_SUPERSEDED
                                  ? OD2_GEAR_ACTION_CANCELED
                                  : OD2_GEAR_ACTION_FAILED;
+    publish_operation_outcome(operation, error, os_error);
     if (operation == &gear_operation_) {
-        refresh_control_snapshot();
+        publish_view();
         APP_LOGI(
             TAG, "Gear operation finished status=%u os_error=0x%08lx", (unsigned)operation->result,
             (unsigned long)os_error);
@@ -521,7 +532,7 @@ static void begin_operation(control_operation_t *operation, const od2_command_t 
     };
     (void)snprintf(operation->action_id, sizeof(operation->action_id), "%s", command->request_text);
     if (operation == &gear_operation_) {
-        refresh_control_snapshot();
+        publish_view();
         APP_LOGI(TAG, "Gear action started action_id=%s", operation->action_id);
     }
 }
@@ -745,7 +756,7 @@ static void enter_gear_phase(gear_phase_t phase)
     gear_phase_            = phase;
     gear_phase_started_ms_ = (uint32_t)(osal_now_us() / 1000);
     gear_stall_since_ms_   = 0U;
-    refresh_control_snapshot();
+    publish_view();
     APP_LOGI(TAG, "Gear phase changed phase=%u", (unsigned)phase);
 }
 
@@ -1524,7 +1535,7 @@ static void finish_effects(control_step_t step, od2_status_t error, uint32_t os_
     const od2_command_t *command           = step.command;
     const uint32_t       now_ms            = step.now_ms;
     const uint32_t       state_change_mask = prv_state_change_mask(command->type);
-    refresh_control_snapshot();
+    publish_view();
     if (state_change_mask != 0U) {
         publish_state_changed(state_change_mask);
     }
@@ -1697,7 +1708,7 @@ void od2_control_run(void *context)
         bool locked;
         if (od2_exchange_take_hand_lock(&locked)) {
             hand_child_lock_ = locked;
-            refresh_control_snapshot();
+            publish_view();
         }
         service_persistence();
         if (started_) {
@@ -1772,6 +1783,7 @@ void od2_control_run(void *context)
                 (unsigned long)osal_heap_minimum_bytes(OSAL_HEAP_INTERNAL),
                 (unsigned)osal_task_stack_high_water_mark(NULL));
         }
+        publish_view();
         osal_worker_heartbeat(worker);
     }
     thread_exited_ = true;
@@ -1801,7 +1813,7 @@ od2_status_t od2_control_start(const osal_worker_t *worker, od2_pressure_read_t 
         gear_keyboard_mm_[index] = (float)app_stored_.gear_keyboard_tenth_mm[index] / 10.0F;
     }
     hand_child_lock_ = false;
-    refresh_control_snapshot();
+    publish_view();
     const od2_command_t speed_command = {
         .type      = OD2_CMD_KEYBOARD_SPEED,
         .source    = OD2_SOURCE_UNKNOWN,
@@ -1843,6 +1855,7 @@ od2_status_t od2_control_start(const osal_worker_t *worker, od2_pressure_read_t 
     if (od2_follow_service_get_status(&follow_status)) {
         follow_completion_sequence_ = follow_status.completion_sequence;
     }
+    publish_view();
     APP_LOGI(TAG, "Follow outcome tracking started sequence=%lu", (unsigned long)follow_completion_sequence_);
     if (!osal_worker_start(task_, od2_control_run)) {
         started_ = false;
@@ -1879,27 +1892,4 @@ void od2_control_stop(void)
     cancel_follow_cycle();
     od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
     APP_LOGI(TAG, "Follow outcome tracking stopped");
-}
-
-bool od2_control_snapshot(od2_control_snapshot_t *snapshot)
-{
-    if (snapshot == NULL || !started_) {
-        return false;
-    }
-    osal_critical_enter(&control_snapshot_lock_);
-    *snapshot = control_snapshot_;
-    osal_critical_exit(&control_snapshot_lock_);
-    return true;
-}
-
-bool od2_control_get_hand_gear_save(uint8_t *gear, uint32_t *sequence)
-{
-    if (gear == NULL || sequence == NULL || !started_) {
-        return false;
-    }
-    osal_critical_enter(&control_snapshot_lock_);
-    *gear     = last_hand_saved_gear_;
-    *sequence = hand_gear_save_sequence_;
-    osal_critical_exit(&control_snapshot_lock_);
-    return true;
 }

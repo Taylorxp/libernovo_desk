@@ -6,10 +6,17 @@
 
 #include "app_ipc_mailbox.h"
 #include "osal_api.h"
+#include <string.h>
 
 APP_IPC_MAILBOX_DEFINE(hand_lock_mailbox, bool)
 
 static hand_lock_mailbox_t hand_lock_ = { .lock = APP_IPC_LOCK_INITIALIZER };
+static struct {
+    app_ipc_lock_t    lock;
+    bool              open;
+    bool              valid;
+    od2_observation_t value;
+} observation_ = { .lock = APP_IPC_LOCK_INITIALIZER };
 
 enum {
     COMMAND_ORDINARY = 8,
@@ -79,6 +86,13 @@ void od2_exchange_open(od2_endpoint_t id, bool open)
         }
     }
     r->open = open;
+    if (id == OD2_ENDPOINT_CONTROL) {
+        app_ipc_lock_enter(&observation_.lock);
+        observation_.open = open;
+        if (!open)
+            observation_.valid = false;
+        app_ipc_lock_exit(&observation_.lock);
+    }
     app_ipc_lock_exit(&bus_.lock);
 }
 
@@ -380,4 +394,82 @@ void od2_exchange_hand_lock(bool locked)
 bool od2_exchange_take_hand_lock(bool *locked)
 {
     return hand_lock_mailbox_take(&hand_lock_, locked);
+}
+
+/** @copydoc od2_exchange_publish_view */
+void od2_exchange_publish_view(const od2_observation_t *view)
+{
+    if (!view)
+        return;
+    app_ipc_lock_enter(&observation_.lock);
+    if (observation_.open) {
+        observation_.value = *view;
+        observation_.valid = true;
+    }
+    app_ipc_lock_exit(&observation_.lock);
+}
+
+/** @copydoc od2_exchange_read_view */
+bool od2_exchange_read_view(od2_observation_t *view)
+{
+    if (!view)
+        return false;
+    app_ipc_lock_enter(&observation_.lock);
+    const bool valid = observation_.valid;
+    if (valid)
+        *view = observation_.value;
+    app_ipc_lock_exit(&observation_.lock);
+    if (!valid)
+        memset(view, 0, sizeof(*view));
+    return valid;
+}
+
+/** @copydoc od2_exchange_read_desk */
+bool od2_exchange_read_desk(od2_desk_snapshot_t *desk)
+{
+    if (!desk)
+        return false;
+    app_ipc_lock_enter(&observation_.lock);
+    const bool valid = observation_.valid && observation_.value.desk_valid;
+    if (valid)
+        *desk = observation_.value.desk;
+    app_ipc_lock_exit(&observation_.lock);
+    return valid;
+}
+
+/** @copydoc od2_exchange_read_follow */
+bool od2_exchange_read_follow(od2_follow_status_t *follow)
+{
+    if (!follow)
+        return false;
+    app_ipc_lock_enter(&observation_.lock);
+    const bool valid = observation_.valid && observation_.value.follow_valid;
+    if (valid)
+        *follow = observation_.value.follow;
+    app_ipc_lock_exit(&observation_.lock);
+    return valid;
+}
+
+/** @copydoc od2_exchange_read_hand_save */
+bool od2_exchange_read_hand_save(uint8_t *gear, uint32_t *sequence)
+{
+    if (!gear || !sequence)
+        return false;
+    app_ipc_lock_enter(&observation_.lock);
+    const bool valid = observation_.valid;
+    if (valid) {
+        *gear     = observation_.value.hand_saved_gear;
+        *sequence = observation_.value.hand_save_sequence;
+    }
+    app_ipc_lock_exit(&observation_.lock);
+    return valid;
+}
+
+/** @copydoc od2_exchange_keyboard_max_mm */
+float od2_exchange_keyboard_max_mm(void)
+{
+    app_ipc_lock_enter(&observation_.lock);
+    const float value = observation_.valid ? observation_.value.keyboard_max_mm : 0.0F;
+    app_ipc_lock_exit(&observation_.lock);
+    return value;
 }

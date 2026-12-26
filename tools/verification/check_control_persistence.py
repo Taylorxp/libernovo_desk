@@ -72,7 +72,7 @@ static bool od2_keyboard_is_homing(void){return homing;}
 static bool od2_pressure_guard_blocks_command(const od2_command_t*c){(void)c;return false;}
 static void abandon_follow_after_replacement(od2_command_type_t t){(void)t;}
 static void abandon_gear_after_replacement(od2_command_type_t t){(void)t;}
-static void refresh_control_snapshot(void){}
+static void publish_view(void){}
 static void publish_state_changed(uint32_t n){(void)n;}
 static void note_hand_gear_save(uint8_t gear){(void)gear;++notes;}
 static void od2_pressure_guard_note_motion(const od2_command_t*c,const od2_desk_snapshot_t*d){(void)c;(void)d;}

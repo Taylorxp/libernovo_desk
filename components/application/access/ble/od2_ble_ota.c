@@ -9,8 +9,7 @@
 
 #include "ble_ota_port.h"
 #include "desk_ble_frame.h"
-#include "od2_desk_service.h"
-#include "od2_keyboard.h"
+#include "od2_exchange.h"
 #include "storage_backend.h"
 
 typedef struct ota_state {
@@ -27,9 +26,9 @@ static ota_state_t ota_;
 /* 检查桌面与小桌板均静止后才允许 OTA。 */
 static bool motion_allows_ota(void)
 {
-    od2_desk_snapshot_t     desk     = { 0 };
-    od2_keyboard_snapshot_t keyboard = { 0 };
-    return od2_desk_service_snapshot(&desk) && !desk.moving && od2_keyboard_snapshot(&keyboard) && !keyboard.moving;
+    od2_observation_t observation = { 0 };
+    return od2_exchange_read_view(&observation) && observation.desk_valid && observation.keyboard_valid &&
+           !observation.desk.moving && !observation.keyboard.moving;
 }
 
 /* 保存 OTA 事务元数据，供重启后诊断和镜像确认。 */
