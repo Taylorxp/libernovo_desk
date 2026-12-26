@@ -4,4 +4,4 @@ idf_component_register(
         "od2_persist_jobs.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts storage
-    PRIV_REQUIRES osal tasks)
+    PRIV_REQUIRES osal)

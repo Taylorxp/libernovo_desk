@@ -11,7 +11,6 @@
 
 #include "app_log.h"
 #include "od2_mechanics.h"
-#include "od2_persist_jobs.h"
 
 /** 压力膜保护参数；delta 沿用参考工程默认值，最终值需实机标定。 */
 enum {
@@ -1095,10 +1094,8 @@ static void prv_publish_telemetry(void)
 }
 
 /* 从 NVS 加载触发偏差；无记录或越界值回退到默认档位并记录原因。 */
-static uint16_t prv_load_delta_from_nvs(void)
+static uint16_t prv_restore_delta(uint16_t stored_raw, od2_status_t error)
 {
-    uint16_t           stored_raw = 0;
-    const od2_status_t error      = od2_pressure_pref_read(&stored_raw);
     if (error != OD2_OK || stored_raw < OD2_PRESSURE_DELTA_MIN_RAW || stored_raw > OD2_PRESSURE_DELTA_MAX_RAW) {
         APP_LOGW(
             TAG, "Pressure delta in NVS invalid error=%d stored=%u, fallback to default", (int)error,
@@ -1255,7 +1252,7 @@ void od2_pressure_guard_tick(const od2_pressure_guard_view_t *view, od2_pressure
 }
 
 /* 启动保护组件；从 NVS 恢复触发偏差，仅初始化静态状态，不创建任何资源。 */
-od2_status_t od2_pressure_guard_start(od2_pressure_read_t read)
+od2_status_t od2_pressure_guard_start(od2_pressure_read_t read, uint16_t stored_raw, od2_status_t restore_error)
 {
     if (is_started_) {
         return OD2_OK;
@@ -1271,7 +1268,7 @@ od2_status_t od2_pressure_guard_start(od2_pressure_read_t read)
                 .median_b_history   = { -1, -1, -1, -1 },
                 .raw_a              = -1,
                 .raw_b              = -1,
-                .delta_raw          = prv_load_delta_from_nvs(),
+                .delta_raw          = prv_restore_delta(stored_raw, restore_error),
                 .phase              = PRESSURE_FILM_PHASE_IDLE,
                 .protection_enabled = true,
     };

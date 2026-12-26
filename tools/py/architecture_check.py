@@ -5,11 +5,11 @@ import re
 # key -> dependency layers which cannot call up into the product/control plane
 FORBIDDEN = {
     "access": {"core", "domain", "device"},
-    "core": {"access", "driver", "network", "runtime"},
+    "core": {"access", "driver", "network", "runtime", "device", "exchange", "preferences", "bsp"},
     "device": {"access", "core", "network", "runtime"},
-    "domain": {"access", "core", "network", "runtime", "driver", "bsp"},
+    "domain": {"access", "core", "network", "runtime", "driver", "bsp", "device", "exchange", "preferences"},
     "network": {"access", "core", "device", "domain", "driver", "preferences", "runtime"},
-    "runtime": {"access", "core", "device", "domain", "driver", "network", "preferences"},
+    "runtime": {"access", "driver", "network"},
     "bsp": {"driver", "device", "core", "domain", "access", "network", "runtime", "preferences", "exchange"},
     "driver": {"device", "core", "domain", "access", "network", "runtime", "preferences", "exchange"},
     "middleware": {"core", "domain", "device", "driver", "access", "network", "runtime", "preferences", "exchange"},
@@ -96,8 +96,7 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
             required.add((src.name, target.name, path.is_relative_to(src / "include")))
             if not dest.is_relative_to(target / "include") and target.name != "cjson":
                 errors.append(f"{path.relative_to(root)}: private header {name} from {target.name}")
-            pool_port = src.name == "preferences" and target.name == "tasks" and name == "od2_work_pool.h"
-            if not pool_port and layers[target.name] in FORBIDDEN.get(layers[src.name], set()):
+            if (src.name == "core" and target.name not in {"contracts", "domain_services", "logging"}) or layers[target.name] in FORBIDDEN.get(layers[src.name], set()):
                 errors.append(f"{path.relative_to(root)}: reverse-layer include of {name}")
     edges = {name: set() for name in owners}
     published = {name: set() for name in owners}
@@ -119,8 +118,7 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
                 edges[name].add(dep)
                 if key == "REQUIRES":
                     published[name].add(dep)
-                pool_port = layers[name] == "preferences" and dep == "tasks"
-                if not pool_port and layers[dep] in FORBIDDEN.get(layers[name], set()):
+                if (name == "core" and dep not in {"contracts", "domain_services", "logging"}) or layers[dep] in FORBIDDEN.get(layers[name], set()):
                     errors.append(f"{name} -> {dep}: forbidden layer dependency")
     for source, dest, public in sorted(required):
         allowed = published if public else edges

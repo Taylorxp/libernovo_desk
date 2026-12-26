@@ -175,7 +175,7 @@ int main(int argc,char **argv) {
     }
     (void)request_probe;(void)checks;
 #ifndef REFERENCE
-    assert(!od2_persist_jobs_submit(&request_probe)); assert(od2_persist_jobs_start());
+    assert(!od2_persist_jobs_submit(&request_probe)); assert(od2_persist_jobs_start());dispatch=od2_persist_jobs_step;
     assert(!od2_persist_jobs_submit(NULL)); assert(!od2_persist_jobs_take(NULL,NULL));
 #endif
     const od2_command_type_t types[]={OD2_CMD_KEYBOARD_SPEED,OD2_CMD_FOLLOW_SAFE_DISTANCE,OD2_CMD_FOLLOW_HEIGHT_DELTA,
@@ -220,6 +220,7 @@ with tempfile.TemporaryDirectory(prefix="od2-prefs-") as td:
     for component, unit in pairs:
         for loc, ext in [("include", "h"), ("src", "c")]:
             (t / "old" / f"{unit}.{ext}").write_bytes(original(f"applications/{component}/{loc}/{unit}.{ext}"))
+    (t / "old/od2_persistence_contract.h").write_bytes(find("od2_persistence_contract.h").read_bytes())
     (t / "old/od2_contracts.h").write_bytes(original("applications/od2_contracts/include/od2_contracts.h"))
     pressure = original("applications/od2_pressure_guard/src/od2_pressure_guard.c").decode("utf-8")
     region = re.search(r'nvs_handle_t handle = 0;\s*esp_err_t error = nvs_open\(PRESSURE_FILM_NVS_NAMESPACE, NVS_READWRITE, &handle\);.*?nvs_close\(handle\);\s*}', pressure, re.S)

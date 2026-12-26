@@ -3,8 +3,8 @@
 
 #include "app_log.h"
 #include "od2_console.h"
-#include "od2_control.h"
 #include "od2_control_console.h"
+#include "od2_control_task.h"
 #include "od2_device_adapters.h"
 #include "od2_keyboard.h"
 #include "od2_m0603_driver_adapter.h"

@@ -4,7 +4,6 @@
  */
 #include "od2_persist_jobs.h"
 #include "od2_app_stored.h"
-#include "od2_work_pool.h"
 #include "osal_api.h"
 #include "storage_backend.h"
 #include <assert.h>
@@ -76,7 +75,7 @@ static od2_status_t write_request(const od2_persist_request_t *r)
 }
 
 /** @brief 此槽唯一的 NVS 写执行者；未消费结果前生产者不能改写 request。 */
-static void work_step(uint32_t now_ms)
+void od2_persist_jobs_step(uint32_t now_ms)
 {
     (void)now_ms;
     osal_critical_enter(&runtime_lock_);
@@ -96,13 +95,12 @@ static void work_step(uint32_t now_ms)
 
 bool od2_persist_jobs_start(void)
 {
-    if (!od2_work_pool_bind(OD2_WORK_PREFS, work_step)) {
-        return false;
-    }
     osal_critical_enter(&runtime_lock_);
-    runtime_.open = true;
+    const bool ok = !runtime_.open && runtime_.phase == PERSIST_IDLE;
+    if (ok)
+        runtime_.open = true;
     osal_critical_exit(&runtime_lock_);
-    return true;
+    return ok;
 }
 
 void od2_persist_jobs_stop(void)
@@ -110,9 +108,6 @@ void od2_persist_jobs_stop(void)
     /* 生命周期调用者先停生产并收完已受理事务的完成结果。 */
     osal_critical_enter(&runtime_lock_);
     runtime_.open = false;
-    osal_critical_exit(&runtime_lock_);
-    od2_work_pool_unbind(OD2_WORK_PREFS);
-    osal_critical_enter(&runtime_lock_);
     assert(runtime_.phase == PERSIST_IDLE);
     osal_critical_exit(&runtime_lock_);
 }
@@ -129,9 +124,6 @@ bool od2_persist_jobs_submit(const od2_persist_request_t *request)
         runtime_.phase   = PERSIST_QUEUED;
     }
     osal_critical_exit(&runtime_lock_);
-    if (ok) {
-        od2_work_pool_kick();
-    }
     return ok;
 }
 

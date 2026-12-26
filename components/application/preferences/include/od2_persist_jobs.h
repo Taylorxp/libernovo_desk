@@ -3,20 +3,15 @@
  * @brief 一个不可覆盖的持久化请求，内联持有齿位对或标量，后台只返回存储结果。
  */
 #pragma once
-#include "od2_contracts.h"
+#include "od2_persistence_contract.h"
 #include "od2_status.h"
 
-typedef struct od2_persist_request {
-    od2_command_type_t type;
-    uint16_t           value;
-    uint16_t           heights[OD2_GEAR_COUNT];
-    float              positions[OD2_GEAR_COUNT];
-} od2_persist_request_t;
-
-/** @brief 将唯一写入步骤绑定到慢池；尚未启动执行器或绑定失败返回 false。 */
+/** @brief 开启空事务槽；执行成员由 Tasks 装配。 */
 bool od2_persist_jobs_start(void);
-/** @brief 生命周期所有者先停止提交并取回所有结果，再解绑；此接口不丢弃已受理写入。 */
+/** @brief 生命周期所有者先停止提交并取回所有结果，再关闭空槽。 */
 void od2_persist_jobs_stop(void);
+/** @brief 慢池每轮最多执行一笔已领取作业；只由任务执行器调用。 */
+void od2_persist_jobs_step(uint32_t now_ms);
 /** @brief 按值复制标量或成对档位表；关闭或上笔结果未取回时返回 false，绝不覆盖旧值。 */
 bool od2_persist_jobs_submit(const od2_persist_request_t *request);
 /**

@@ -2,7 +2,7 @@
 #include "od2_task_table.h"
 
 #include "od2_console.h"
-#include "od2_control.h"
+#include "od2_control_task.h"
 #include "od2_m0603_link.h"
 #include "od2_task_owners.h"
 #include "od2_tof_service.h"

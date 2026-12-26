@@ -16,14 +16,15 @@ def locate(filename):
 
 
 control = locate("od2_control.c").read_text(encoding="utf-8")
+task = locate("od2_control_task.c").read_text(encoding="utf-8")
 functions = ["prv_command_fingerprint", "prv_find_command_history", "prv_record_command_history",
              "desk_motion_ready","is_reserved_gear_command","prv_state_change_mask",
              "is_tracked_desk_command","is_tracked_keyboard_command","is_desk_motion","is_manual_motion",
              "is_follow_command","prepare_gear","finish_effects","after_dispatch","execute_command",
-             "service_persistence","service_input"]
+             "od2_control_complete_persistence","od2_control_pending","od2_control_process","service_persistence","service_input"]
 parts = []
 for name in functions:
-    found = re.search(r"^static\s+[\w \t*]+?\s*\b" + name + r"\s*\([^;{}]*\)\s*\{.*?^}",control,re.M|re.S)
+    found = re.search(r"^(?:static[ \t]+)?[A-Za-z_]\w*[ \t]+\*?[ \t]*\b" + name + r"\s*\([^;{}]*\)\s*\{.*?^}",task if name in ("service_persistence","service_input") else control,re.M|re.S)
     if not found:
         raise RuntimeError(f"Cannot locate real production function {name}")
     parts.append(found.group())
@@ -37,6 +38,7 @@ HOST = r"""
 #include <stdio.h>
 #include <string.h>
 #include "od2_persist_jobs.h"
+#include "od2_control.h"
 #include "od2_app_stored.h"
 #include "od2_exchange.h"
 #include "od2_status.h"
@@ -52,7 +54,7 @@ static struct {bool pending,prewrite,publish,online;od2_command_t command;} pers
 static bool motion_ready_logged_,homing;
 static uint32_t follow_resume_after_ms_;
 static control_operation_t desk_operation_,keyboard_operation_,gear_operation_,follow_operation_;
-static od2_app_stored_t app_stored_;
+static od2_control_config_t app_stored_;
 static uint16_t gear_height_mm_[OD2_GEAR_COUNT]={640,650,660,670};
 static float gear_keyboard_mm_[OD2_GEAR_COUNT]={1,2,3,4};
 static unsigned applied_pressure,ac,fc,dc,notes,last_os,lastid;
@@ -83,6 +85,9 @@ static od2_status_t dispatch_command(const od2_command_t*c){
     assert((unsigned)c->type<128);++kinds_dispatched[c->type];++dc;return OD2_OK;}
 bool od2_persist_jobs_submit(const od2_persist_request_t*r){if(queued)return false;queued=true;job=*r;return true;}
 bool od2_persist_jobs_take(od2_persist_request_t*r,od2_status_t*e){if(!queued||!done)return false;*r=job;*e=store_result;queued=false;done=false;return true;}
+static uint32_t now_ms(void){return (uint32_t)(osal_now_us()/1000);}
+static const od2_control_io_t fake_io={.now_ms=now_ms,.persist=od2_persist_jobs_submit,.gear=od2_exchange_gear};
+static const od2_control_io_t *io_=&fake_io;
 #include "control.inc"
 static void complete(int result){assert(queued);done=true;store_result=result;service_persistence();assert(!persistence_.pending);}
 static od2_command_t make(od2_command_type_t t,unsigned id,int v){
@@ -140,7 +145,7 @@ with tempfile.TemporaryDirectory(prefix="od2-control-prefs-") as td:
     (t/"types.inc").write_text("\n".join(types),encoding="utf-8")
     (t/"control.inc").write_text("\n".join(parts),encoding="utf-8")
     (t/"test.c").write_text(HOST,encoding="utf-8")
-    incs=[locate(n).parent for n in ("od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
+    incs=[locate(n).parent for n in ("od2_control.h","od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
     exe=t/"control.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(t)]+
         [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(t/"test.c"),"-lm","-o",str(exe)],

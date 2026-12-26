@@ -3,4 +3,4 @@ idf_component_register(
         "od2_control.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts
-    PRIV_REQUIRES osal device domain_services exchange logging preferences)
+    PRIV_REQUIRES domain_services logging)
