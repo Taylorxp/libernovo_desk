@@ -4,6 +4,8 @@ idf_component_register(
         "mesh_oob_port_psa.c"
         "ble_ota_port_esp_idf.c"
         "od2_ble_host.c"
+        "od2_ble_gatt.c"
+        "od2_ble_advertising.c"
         "od2_ble_mesh_address.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts

@@ -171,12 +171,12 @@
       }
     },
     "components/services/network/od2_ble_host.c": {
-      "sha256": "a57411aedaedb49378f43b46e89b7ecba8ed2b862ecbf2eca2582e902c5e7081",
+      "sha256": "fe91162f81c67cd292d9c7db181ccc2f10a3444082fd5fa2293f62edd3c4adb4",
       "findings": {
-        "function:gap_event": "NimBLE 平台回调按事件类型更新链路/订阅、MTU/重连和退网门控；平台执行上下文不是业务单写者。",
-        "function:od2_ble_host_start": "SDK 生命周期统一串行，静态事件初始化后才开放 Direct；回滚等 SDK 停机确认才释放，失败保留并禁止复用。",
-        "state": "NimBLE 持有 BLE 句柄、维护阶段和一帧固定信箱。原子槽在 Host 真正完成后再归还，关闭等 Host 退出，不在快组等待 NPL 内锁。 MTU 重新同步显式独立于日志级别，仍在原回调上下文；缓存与重试锁未改变。",
-        "file": "保留 A NimBLE Direct 与 Mesh 共 Host 的接入回调及生命周期；按协议拆分后仍须验证连接顺序与解绑。"
+        "function:gap_event": "NimBLE 平台回调按事件类型更新链路/订阅、MTU/重连和退网门控；平台执行上下文不是业务单写者。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。",
+        "function:od2_ble_host_start": "SDK 生命周期统一串行，静态事件初始化后才开放 Direct；回滚等 SDK 停机确认才释放，失败保留并禁止复用。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。",
+        "state": "NimBLE 持有 BLE 句柄、维护阶段和一帧固定信箱。原子槽在 Host 真正完成后再归还，关闭等 Host 退出，不在快组等待 NPL 内锁。 MTU 重新同步显式独立于日志级别，仍在原回调上下文；缓存与重试锁未改变。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。",
+        "file": "保留 A NimBLE Direct 与 Mesh 共 Host 的接入回调及生命周期；按协议拆分后仍须验证连接顺序与解绑。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。"
       }
     },
     "components/application/preferences/od2_app_stored.c": {
@@ -221,6 +221,12 @@
       "sha256": "1fc883934d09c2e4c38d6220bd6d5e8b2594bd5cc242e6ef3ea68352c1cfb77a",
       "findings": {
         "function:od2_ble_state_build_json": "统一只读观察到兼容字段的纯投影，保留字段名、顺序、三槽 TOF 和档位嵌套；250 个全量/增量投影及实际编码字节差分通过。"
+      }
+    },
+    "components/services/network/od2_ble_gatt.c": {
+      "sha256": "658d588dee13340cfd049d4d2515c925bb88b8c492ac3af450e1c79541e93517",
+      "findings": {
+        "state": "固定三个 GATT value handle、两个静态缓冲和唯一只读端口，全部跟随同一个 NimBLE Host 生命周期；SDK 串行回调读写，无新的线程或业务队列。"
       }
     }
   }

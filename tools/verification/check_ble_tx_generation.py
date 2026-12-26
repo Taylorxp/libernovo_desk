@@ -52,7 +52,8 @@ int64_t esp_timer_get_time(void){return (int64_t)clock_ms*1000;}
 static int session_lock_;
 static bool host_turn;
 static unsigned allocs,frees,sdk_calls,attempts,success,generation;
-static uint16_t connection_,response_handle_=3,mtu;
+static uint16_t connection_,mtu;
+static uint16_t od2_ble_gatt_response_handle(void){return 3;}
 static bool response_subscribed_,notify_exhaustion_logged_;
 static struct os_mbuf pkt;
 static uint8_t expected[8192], body_bytes[500];
@@ -127,8 +128,9 @@ od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *g){
 static const od2_ble_host_hooks_t *hooks_;
 static unsigned host_inits,port_stops,event_creates,event_frees,port_frees,direct_creates,direct_frees;
 static bool fail_stop,sync_fails,advertise_fails,started_,stop_pending_,online,live_event;
-static bool advertising_configured_,mtu_exchange_requested_,mtu_retry_pending_,unpair_success_pending_;
-static int unpair_lock_,sync_storage_,*sync_signal_,services_;
+static bool mtu_exchange_requested_,mtu_retry_pending_,unpair_success_pending_;
+static void od2_ble_adv_reset(void){}
+static int unpair_lock_,sync_storage_,*sync_signal_,gatt_port_;
 static uint16_t mtu_;
 static char device_name_[32];
 #define BLE_ATT_MTU_DFLT 23
@@ -151,8 +153,7 @@ static void ble_svc_gap_init(void){}
 static void ble_svc_gatt_init(void){}
 static int ble_svc_gap_device_name_set(const char *s){return !*s;}
 static int ble_att_set_preferred_mtu(unsigned n){assert(n==512);return 0;}
-static int ble_gatts_count_cfg(int service){(void)service;return 0;}
-static int ble_gatts_add_svcs(int service){(void)service;return 0;}
+static bool od2_ble_gatt_register(const int *port){assert(port==&gatt_port_);return true;}
 static void ble_store_config_init(void){}
 static void host_task(void *p){(void)p;}
 static void ble_npl_event_init(struct ble_npl_event *e,void (*cb)(struct ble_npl_event *),void *arg){
