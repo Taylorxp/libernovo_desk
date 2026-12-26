@@ -8,8 +8,9 @@ H=r"""
 #include "od2_desk_service.h"
 #include "od2_keyboard.h"
 #include "od2_follow_service.h"
+#include "od2_motion_rules.h"
 static od2_desk_snapshot_t desk={.online=true,.height_valid=true,.height_mm=650,.sampled_ms=1};
-static od2_keyboard_snapshot_t keyboard={.online=true,.origin_valid=true,.current_loop_active=true,.position_mm=50,.position_sampled_ms=1};
+static od2_keyboard_snapshot_t keyboard={.online=true,.origin_valid=true,.current_loop_active=false,.idle_mode_verified=true,.position_mm=50,.position_sampled_ms=1};
 static od2_follow_status_t follow={.follow_height_delta_mm=20};
 static unsigned now=1,desk_outputs,key_outputs,terminal,changed;static bool active;
 static od2_status_t result;static uint32_t reason;static float last_target;
@@ -27,6 +28,8 @@ od2_status_t od2_keyboard_handle(const od2_command_t *c){++key_outputs;if(c->typ
 od2_status_t od2_keyboard_stop_motion(void){++key_outputs;keyboard.moving=false;return OD2_OK;}
 static od2_control_snapshot_t state(void){od2_control_snapshot_t s={0};od2_gear_fill(&s);return s;}
 int main(void){
+    od2_keyboard_snapshot_t zero={.origin_valid=true,.position_mm=0,.current_loop_active=true};
+    assert(!keyboard_reached_target(&zero,0));zero.current_loop_active=false;zero.idle_mode_verified=true;assert(keyboard_reached_target(&zero,0));
     const od2_gear_io_t io={stamp,action,finish,change};uint16_t h[]={650,1030,770,800},v[]={0,800,1600,2250};
     od2_gear_configure(h,v,&io);
     assert(od2_gear_start(0)==OD2_ERR_INVALID_ARG);

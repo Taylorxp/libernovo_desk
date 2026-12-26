@@ -87,7 +87,7 @@ static void refresh_snapshot(uint32_t now_ms)
         if (next.homing_failed && !next.origin_valid) {
             /* 失能等待和限位恢复由驱动独占处理，应用不再自动清故障或重发 HOME。 */
             if (state_ != KEYBOARD_APP_MANUAL_LIMIT_RECOVERY) {
-                APP_LOGW(TAG, "Homing failed; driver disabled until GPIO41 recovery completes");
+                APP_LOGW(TAG, "Homing failed; driver disabled until mechanical origin recovery completes");
             }
             state_                          = KEYBOARD_APP_MANUAL_LIMIT_RECOVERY;
             manual_limit_recovery_required_ = true;
@@ -100,13 +100,13 @@ static void refresh_snapshot(uint32_t now_ms)
         osal_critical_exit(&snapshot_lock_);
         return;
     }
-    if (next.origin_valid && next.current_loop_active && manual_limit_recovery_required_) {
-        /* 只有驱动完成机械原点及电流环确认，才解除人工限位恢复门禁。 */
+    if (next.origin_valid && next.idle_mode_verified && manual_limit_recovery_required_) {
+        /* 只有设备完成机械原点及静止工作模式确认，才解除人工限位恢复门禁。 */
         manual_limit_recovery_required_ = false;
-        APP_LOGI(TAG, "Keyboard GPIO41 recovery completed; bidirectional assist ready");
+        APP_LOGI(TAG, "Keyboard mechanical origin recovery completed; idle mode verified");
     }
     if (state_ == KEYBOARD_APP_MANUAL_LIMIT_RECOVERY) {
-        if (next.origin_valid && next.current_loop_active && !next.moving) {
+        if (next.origin_valid && next.idle_mode_verified && !next.moving) {
             state_ = KEYBOARD_APP_READY;
         }
         prv_fill_public_state(&next);
@@ -123,7 +123,7 @@ static void refresh_snapshot(uint32_t now_ms)
         osal_critical_exit(&snapshot_lock_);
         return;
     }
-    if (homing_canceled_ && next.origin_valid && next.current_loop_active && !next.moving) {
+    if (homing_canceled_ && next.origin_valid && next.idle_mode_verified && !next.moving) {
         homing_canceled_ = false;
         state_           = KEYBOARD_APP_READY;
     }

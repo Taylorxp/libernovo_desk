@@ -82,6 +82,9 @@ static const od2_desk_port_t port_ = {
     .stop  = drv_jcb35n_desk_deinit,
     .send  = prv_send,
     .poll  = prv_poll,
+    /* 保留 JCB35N 上电保护及 500 ms 自动停车窗口内的原方向续发周期。 */
+    .startup_guard_ms  = 2000U,
+    .manual_refresh_ms = 200U,
 };
 
 /** @copydoc od2_desk_device */

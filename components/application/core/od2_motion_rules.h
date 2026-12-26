@@ -14,8 +14,8 @@ static inline bool keyboard_reached_target(const od2_keyboard_snapshot_t *keyboa
         return false;
     }
     if (target_mm <= 0.5F) {
-        /* 普通 0 mm 按位置容差完成，显式 HOME 由 GPIO41 确认；两者均等待电流环恢复。 */
-        return keyboard->current_loop_active && keyboard->position_mm >= 0.0F && keyboard->position_mm <= 2.0F;
+        /* 普通 0 mm 按位置容差完成，显式 HOME 由设备确认机械原点；两者均等待设备确认静止工作模式。 */
+        return keyboard->idle_mode_verified && keyboard->position_mm >= 0.0F && keyboard->position_mm <= 2.0F;
     }
     return fabsf(keyboard->position_mm - target_mm) <= 2.0F;
 }

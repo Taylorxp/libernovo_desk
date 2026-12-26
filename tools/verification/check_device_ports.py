@@ -75,3 +75,60 @@ with tempfile.TemporaryDirectory(prefix="od2-device-ports-") as folder:
     subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable',*[f'-I{x}' for x in inc],str(t/'h.c'),*[str(x) for x in src],'-o',str(exe)],check=True,timeout=40)
     subprocess.run([str(exe)],check=True,timeout=10)
 print('PASS: device-owned desk feedback/outputs, exact start/refresh/failure/time/target path, pressure invalid/saturation.')
+
+# The concrete M0603 adapter maps real mode facts; raw status is kept for diagnostics.
+# Only the lower link and console registration are simulated, not the mapping itself.
+TRAY=r"""
+#include <assert.h>
+#include "od2_tray_device.h"
+#include "od2_m0603_link.h"
+static od2_m0603_snapshot_t raw;
+static bool valid=true;
+od2_status_t od2_m0603_link_prepare(void (*wake)(void)){(void)wake;return OD2_OK;}
+void od2_m0603_link_request_stop(void){}
+void od2_m0603_link_release(void){}
+bool od2_m0603_link_step(void){return true;}
+bool od2_m0603_link_store_start(void (*wake)(void)){(void)wake;return true;}
+void od2_m0603_link_store_stop(void){}
+void od2_m0603_link_store_step(uint32_t now_ms){(void)now_ms;}
+#define CMD0(name) od2_status_t od2_m0603_link_##name(void){return OD2_OK;}
+#define CMD1(name,type) od2_status_t od2_m0603_link_##name(type value){(void)value;return OD2_OK;}
+CMD0(home) CMD0(stop_motion) CMD0(emergency_stop) CMD0(clear_fault)
+CMD1(set_target_mm,float) CMD1(set_motion,const od2_m0603_motion_request_t *)
+CMD1(set_speed_rpm,uint16_t) CMD1(set_acceleration_ms_per_rpm,uint8_t)
+CMD1(set_speed_loop_stall_bus_current_raw,uint16_t)
+bool od2_m0603_link_get_snapshot(od2_m0603_snapshot_t *s){if(!valid)return false;*s=raw;return true;}
+/* Optional read-only diagnostics of the concrete link; this fixture tests snapshot mapping only. */
+struct od2_m0603_rx_stats;
+void od2_m0603_link_rx_statistics(struct od2_m0603_rx_stats *out){(void)out;}
+od2_status_t od2_m0603_driver_adapter_register_console(od2_console_register_fn r){(void)r;return OD2_OK;}
+static void wake(void){}
+int main(void){
+    const od2_keyboard_driver_t *driver=od2_tray_device_driver(wake);assert(driver);
+    for(unsigned bits=0;bits<16;++bits){
+        raw=(od2_m0603_snapshot_t){.online=true,.origin_valid=true,.current_loop_active=!!(bits&1),
+            .speed_loop_active=!!(bits&2),.moving=!!(bits&4),.fault=!!(bits&8),.iq_current_raw=77,
+            .position_sampled_ms=11,.velocity_sampled_ms=23};
+        od2_keyboard_snapshot_t out;
+        assert(driver->ops->get_snapshot(driver->context,&out));
+        assert(out.current_loop_active==raw.current_loop_active&&out.idle_mode_verified==raw.current_loop_active);
+        assert(out.moving==raw.moving&&out.fault==raw.fault&&out.speed_loop_active==raw.speed_loop_active);
+        assert(out.iq_current_raw==77&&out.position_sampled_ms==11&&out.velocity_sampled_ms==23);
+    }
+    valid=false;od2_keyboard_snapshot_t out={0};
+    assert(!driver->ops->get_snapshot(driver->context,&out));
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory(prefix="od2-tray-fact-") as folder:
+    t=Path(folder)
+    (t/'h.c').write_text(TRAY,encoding='utf8')
+    (t/'app_log.h').write_text('#pragma once\n'+''.join(f'#define APP_LOG{k}(tag,...) ((void)(tag))\n' for k in 'EWID'),encoding='utf8')
+    cc=shutil.which('gcc') or shutil.which('clang');assert cc
+    inc=[t,*C.rglob('include')]
+    exe=t/'tray.exe'
+    subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable',*[f'-I{x}' for x in inc],str(t/'h.c'),
+        str(C/'hardware/device/od2_m0603_driver_adapter.c'),str(C/'common/contracts/od2_contracts.c'),
+        '-lm','-o',str(exe)],check=True,timeout=40)
+    subprocess.run([str(exe)],check=True,timeout=10)
+print('PASS: concrete M0603 idle-mode mapping exactly preserves existing mode confirmation across moving/fault states; raw diagnostics unchanged.')

@@ -791,7 +791,7 @@ bool od2_control_maintenance_safe(uint32_t now_ms)
            desk.height_valid && !desk.moving && (!desk.error_valid || desk.error_code == 0U) &&
            now_ms - desk.sampled_ms <= 1500U && od2_keyboard_snapshot(&keyboard) && keyboard.online &&
            keyboard.origin_valid && keyboard.position_valid && !keyboard.fault && !keyboard.moving &&
-           keyboard.current_loop_active && keyboard.velocity_sampled_ms != 0U &&
+           keyboard.idle_mode_verified && keyboard.velocity_sampled_ms != 0U &&
            now_ms - keyboard.velocity_sampled_ms <= 500U && keyboard.position_sampled_ms != 0U &&
            now_ms - keyboard.position_sampled_ms <= 500U && fabsf(keyboard.velocity_rpm) <= 0.01F &&
            od2_follow_service_get_status(&follow) && !follow.cycle_active;

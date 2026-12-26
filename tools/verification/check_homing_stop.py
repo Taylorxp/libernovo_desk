@@ -31,8 +31,15 @@ static void keyboard_test(void){
  for(unsigned t=2000;t<10000;t+=1000)od2_keyboard_tick(t);
  assert(homes==1&&stops==2&&!od2_keyboard_is_homing());
  assert(od2_keyboard_set_target_mm(10)==OD2_ERR_INVALID_STATE&&!targets);
+ /* A raw controller mode bit is diagnostic only; it cannot unlock a canceled home. */
+ sample.origin_valid=true;sample.position_mm=0;sample.current_loop_active=true;sample.idle_mode_verified=false;
+ od2_keyboard_tick(10000);assert(od2_keyboard_set_target_mm(10)==OD2_ERR_INVALID_STATE&&!targets);
+ /* An alternate device may confirm the idle mode without implementing a current loop. */
+ sample.current_loop_active=false;sample.idle_mode_verified=true;
+ od2_keyboard_tick(11000);assert(od2_keyboard_set_target_mm(10)==OD2_OK&&targets==1);
  assert(od2_keyboard_handle(&(od2_command_t){.type=OD2_CMD_KEYBOARD_HOME})==OD2_OK&&homes==2);
- od2_keyboard_tick(10000);assert(od2_keyboard_is_homing());
+ sample.origin_valid=false;sample.idle_mode_verified=false;
+ od2_keyboard_tick(12000);assert(od2_keyboard_is_homing());
  od2_keyboard_stop();
 }
 static void mailbox_test(void){

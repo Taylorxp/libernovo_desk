@@ -120,17 +120,18 @@ typedef enum od2_keyboard_motion_failure {
 } od2_keyboard_motion_failure_t;
 /** 与具体驱动无关的小桌板状态快照。 */
 typedef struct od2_keyboard_snapshot {
-    bool                 online;
-    bool                 origin_valid;
-    bool                 limit_active;
-    bool                 moving;
-    bool                 fault;
-    bool                 fault_latched; /**< 硬件已恢复后仍由软件保持的故障锁存。 */
-    bool                 mode_failed;   /**< 当前目标模式握手失败，可由新的控制请求恢复。 */
-    bool                 homing_failed;
-    bool                 outer_limit_reached;
-    bool                 speed_loop_active;   /**< 小桌板是否处于速度环模式。 */
-    bool                 current_loop_active; /**< 速度运动结束后是否已确认进入电流环。 */
+    bool online;
+    bool origin_valid;
+    bool limit_active;
+    bool moving;
+    bool fault;
+    bool fault_latched; /**< 硬件已恢复后仍由软件保持的故障锁存。 */
+    bool mode_failed;   /**< 当前目标模式握手失败，可由新的控制请求恢复。 */
+    bool homing_failed;
+    bool outer_limit_reached;
+    bool speed_loop_active;   /**< 小桌板是否处于速度环模式。 */
+    bool current_loop_active; /**< 速度运动结束后是否已确认进入电流环。 */
+    bool idle_mode_verified;  /**< 设备已确认运动结束后的静止工作模式；不代表位置、速度或物理停车已确认。 */
     od2_keyboard_state_t state;
     float                position_mm;
     float                target_mm;

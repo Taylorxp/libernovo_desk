@@ -39,6 +39,8 @@ typedef struct od2_desk_port {
     void (*stop)(void);
     bool (*send)(od2_desk_output_kind_t kind, uint16_t value);
     bool (*poll)(od2_desk_feedback_t *feedback);
+    uint16_t startup_guard_ms;  /**< 设备启动后首次查询所需的最短等待，可为零。 */
+    uint16_t manual_refresh_ms; /**< 手动方向续发间隔（非零），由设备通信约束决定。 */
 } od2_desk_port_t;
 
 enum {

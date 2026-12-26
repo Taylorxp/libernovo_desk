@@ -24,7 +24,7 @@ enum {
     FOLLOW_DESK_STABLE_TOLERANCE_MM      = 5,
     FOLLOW_DESK_SAMPLE_MAX_AGE_MS        = 1200U,
     FOLLOW_ARRIVAL_STABLE_MS             = 50U,
-    FOLLOW_LOOP_RESTORE_TIMEOUT_MS       = 300U,
+    FOLLOW_STOP_VERIFY_TIMEOUT_MS        = 300U,
     FOLLOW_SAMPLE_MAX_AGE_MS             = 200U,
     FOLLOW_POSITION_MAX_AGE_MS           = 300U,
     FOLLOW_CYCLE_TIMEOUT_MS              = 140000U,
@@ -60,8 +60,8 @@ static int32_t             desk_stable_reference_mm_;
 static bool                desk_sample_stale_logged_;
 static int32_t             last_logged_height_delta_mm_;
 static uint32_t            arrival_since_ms_;
-static uint32_t            loop_restore_started_ms_;
-static bool                loop_restore_requested_;
+static uint32_t            stop_verify_started_ms_;
+static bool                stop_verify_requested_;
 static bool                stop_for_distance_;
 static uint32_t            completion_sequence_;
 static od2_status_t        completion_error_;
@@ -96,8 +96,8 @@ static void prv_publish_status(void)
 static void prv_set_state(od2_follow_state_t state)
 {
     if (state == OD2_FOLLOW_EXTENDING && state_ != OD2_FOLLOW_EXTENDING) {
-        arrival_since_ms_       = 0U;
-        loop_restore_requested_ = false;
+        arrival_since_ms_      = 0U;
+        stop_verify_requested_ = false;
     }
     if (state_ != state) {
         state_ = state;
@@ -122,7 +122,7 @@ static void prv_clear_cycle_target(void)
     reverse_distance_last_sequence_  = 0U;
     no_target_timing_                = false;
     arrival_since_ms_                = 0U;
-    loop_restore_requested_          = false;
+    stop_verify_requested_           = false;
     stop_for_distance_               = false;
     last_follow_target_ms_           = 0U;
 }
@@ -200,14 +200,14 @@ static bool desk_is_stable(const od2_desk_snapshot_t *desk, uint32_t now_ms)
     return desk_stable_since_ms_ != 0U && now_ms - desk_stable_since_ms_ >= FOLLOW_DESK_STABLE_MS;
 }
 
-/* 先发停车，再等待电流环确认；成功到位还需短时间内保持距离条件。 */
+/* 先发停车，再等待设备确认静止工作模式；成功到位还需短时间内保持距离条件。 */
 static void begin_follow_stop(uint32_t now_ms)
 {
-    if (!loop_restore_requested_) {
+    if (!stop_verify_requested_) {
         (void)od2_keyboard_stop_motion();
-        loop_restore_requested_  = true;
-        loop_restore_started_ms_ = now_ms;
-        arrival_since_ms_        = 0U;
+        stop_verify_requested_  = true;
+        stop_verify_started_ms_ = now_ms;
+        arrival_since_ms_       = 0U;
         APP_LOGI(
             TAG, "Follow stopping cycle=%lu error=%s os_error=0x%08lx", (unsigned long)motion_cycle_id_,
             od2_status_name(completion_error_), (unsigned long)completion_os_error_);
@@ -256,7 +256,7 @@ static void complete_cycle(const od2_desk_snapshot_t *desk)
         (double)last_position_mm_);
 }
 
-/* 等待真实停车；距离在确认期间改变时，电流环恢复后再按新距离调整。 */
+/* 等待真实停车；距离在确认期间改变时，静止工作模式确认后再按新距离调整。 */
 static void
 update_follow_stop(const od2_desk_snapshot_t *desk, const od2_keyboard_snapshot_t *keyboard, uint32_t now_ms)
 {
@@ -270,11 +270,11 @@ update_follow_stop(const od2_desk_snapshot_t *desk, const od2_keyboard_snapshot_
                                     : OD2_ERROR_KEYBOARD_FAULT;
         wait_stable_baseline_ = true;
     }
-    const bool stopped = keyboard->online && keyboard->current_loop_active && !keyboard->moving &&
+    const bool stopped = keyboard->online && keyboard->idle_mode_verified && !keyboard->moving &&
                          fabsf(keyboard->velocity_rpm) < 0.05F &&
                          now_ms - keyboard->velocity_sampled_ms < FOLLOW_POSITION_MAX_AGE_MS &&
                          now_ms - keyboard->position_sampled_ms < FOLLOW_POSITION_MAX_AGE_MS &&
-                         (int32_t)(keyboard->velocity_sampled_ms - loop_restore_started_ms_) >= 0;
+                         (int32_t)(keyboard->velocity_sampled_ms - stop_verify_started_ms_) >= 0;
     if (stopped) {
         od2_distance_sample_t sample     = { 0 };
         const bool            has_target = filtered_tof_distance(&sample, now_ms);
@@ -299,7 +299,7 @@ update_follow_stop(const od2_desk_snapshot_t *desk, const od2_keyboard_snapshot_
         return;
     }
     arrival_since_ms_ = 0U;
-    if (now_ms - loop_restore_started_ms_ >= FOLLOW_LOOP_RESTORE_TIMEOUT_MS) {
+    if (now_ms - stop_verify_started_ms_ >= FOLLOW_STOP_VERIFY_TIMEOUT_MS) {
         if (completion_error_ == OD2_OK) {
             completion_error_    = OD2_ERR_TIMEOUT;
             completion_os_error_ = OD2_ERROR_TIMEOUT;
@@ -565,8 +565,8 @@ od2_status_t od2_follow_service_start(void)
     desk_sample_stale_logged_    = false;
     last_logged_height_delta_mm_ = INT32_MIN;
     arrival_since_ms_            = 0U;
-    loop_restore_started_ms_     = 0U;
-    loop_restore_requested_      = false;
+    stop_verify_started_ms_      = 0U;
+    stop_verify_requested_       = false;
     /* 序号与周期标识跨重复启动保留，避免旧反馈与新一轮碰撞。 */
     completion_error_           = OD2_OK;
     completion_os_error_        = OD2_ERROR_NONE;
@@ -621,7 +621,7 @@ od2_status_t od2_follow_service_set_enabled(bool follow_enabled)
     last_logged_height_delta_mm_ = INT32_MIN;
     no_target_timing_            = false;
     arrival_since_ms_            = 0U;
-    loop_restore_requested_      = false;
+    stop_verify_requested_       = false;
     state_                       = follow_enabled ? OD2_FOLLOW_WAIT_DESK_ACTIVITY : OD2_FOLLOW_DISABLED;
     immediate_update_requested_  = follow_enabled;
     prv_publish_status();

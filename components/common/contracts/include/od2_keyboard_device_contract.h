@@ -23,7 +23,7 @@ typedef struct od2_keyboard_motion_request {
     uint32_t deceleration_um;    /**< 按距离比例减速的窗口，单位 um；0 保留普通定位曲线。 */
     uint32_t cycle_id;           /**< 非零随动周期标识，同一轮覆盖目标必须保持一致。 */
     uint16_t settle_ms;          /**< 到位后连续零速确认时间，单位 ms。 */
-    bool     seek_retract_limit; /**< 0 mm 内收是否必须触发 GPIO41；TOF 调整不主动寻找开关。 */
+    bool     seek_retract_limit; /**< 0 mm 内收是否必须确认机械原点限位；TOF 调整不主动寻找开关。 */
 } od2_keyboard_motion_request_t;
 /** 小桌板驱动回调表，所有函数在应用控制任务上下文串行调用。 */
 typedef struct od2_keyboard_driver_ops {
@@ -39,6 +39,7 @@ typedef struct od2_keyboard_driver_ops {
     od2_status_t (*stop_motion)(void *context);
     od2_status_t (*emergency_stop)(void *context);
     od2_status_t (*clear_fault)(void *context);
+    /** @brief 提供同一次设备事实快照；idle_mode_verified 必须来自实际模式确认，未知时为 false。 */
     bool (*get_snapshot)(void *context, od2_keyboard_snapshot_t *snapshot);
 } od2_keyboard_driver_ops_t;
 

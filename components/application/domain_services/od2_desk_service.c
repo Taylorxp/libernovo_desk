@@ -19,10 +19,8 @@ typedef enum desk_app_state {
 } desk_app_state_t;
 
 enum {
-    DESK_MANUAL_REFRESH_MS          = 200U,
     DESK_POST_MOTION_FAST_QUERY_MS  = 25U,
     DESK_POST_MOTION_FAST_WINDOW_MS = 500U,
-    DESK_STARTUP_JCB35N_GUARD_MS    = 2000U,
     DESK_IDLE_QUERY_PERIOD_MS       = 1000U,
 };
 
@@ -64,7 +62,7 @@ static void begin_fast_feedback_window(uint32_t now_ms)
     fast_feedback_until_ms_ = now_ms + DESK_POST_MOTION_FAST_WINDOW_MS;
 }
 
-/* 在控制器上电保护期结束后发送首次查询，避免 JCB35N 初始化期间丢帧。 */
+/* 在控制器上电保护期结束后发送首次查询，避免设备初始化期间丢帧。 */
 static void send_startup_query_if_due(uint32_t now_ms)
 {
     if (startup_query_sent_ || (int32_t)(now_ms - startup_query_after_ms_) < 0) {
@@ -77,22 +75,22 @@ static void send_startup_query_if_due(uint32_t now_ms)
     const bool accepted = port_->send(OD2_DESK_OUTPUT_QUERY, 0U);
     if (accepted) {
         startup_query_sent_ = true;
-        APP_LOGI(TAG, "Initial JCB35N status query sent after startup guard");
+        APP_LOGI(TAG, "Initial desk status query sent after startup guard");
         return;
     }
     if (!startup_query_failure_logged_) {
         startup_query_failure_logged_ = true;
-        APP_LOGW(TAG, "Initial JCB35N status query rejected");
+        APP_LOGW(TAG, "Initial desk status query rejected");
     }
 }
 
-/* 每 200 ms 续发手动方向命令，避免 JCB35N 在 500 ms 内未收到命令时自动停车。 */
+/* 按设备端口规定的间隔续发手动方向命令，以满足设备通信时限。 */
 static bool refresh_manual_motion(uint32_t now_ms)
 {
     if (state_ != DESK_APP_MANUAL_UP && state_ != DESK_APP_MANUAL_DOWN) {
         return true;
     }
-    if (now_ms - manual_refresh_ms_ < DESK_MANUAL_REFRESH_MS) {
+    if (now_ms - manual_refresh_ms_ < port_->manual_refresh_ms) {
         return true;
     }
     const bool is_refreshed =
@@ -179,7 +177,7 @@ od2_status_t od2_desk_service_start(const od2_desk_port_t *port)
     if (started_) {
         return OD2_OK;
     }
-    if (!port || !port->start || !port->stop || !port->send || !port->poll) {
+    if (!port || !port->start || !port->stop || !port->send || !port->poll || port->manual_refresh_ms == 0U) {
         return OD2_ERR_INVALID_ARG;
     }
     if (!port->start()) {
@@ -192,7 +190,7 @@ od2_status_t od2_desk_service_start(const od2_desk_port_t *port)
     last_query_ms_                = 0U;
     manual_refresh_ms_            = 0U;
     fast_feedback_until_ms_       = 0U;
-    startup_query_after_ms_       = (uint32_t)(osal_ticks_to_ms(osal_tick_count())) + DESK_STARTUP_JCB35N_GUARD_MS;
+    startup_query_after_ms_       = (uint32_t)(osal_ticks_to_ms(osal_tick_count())) + port_->startup_guard_ms;
     startup_query_sent_           = false;
     startup_query_failure_logged_ = false;
     started_                      = true;

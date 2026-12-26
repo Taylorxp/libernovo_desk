@@ -1,4 +1,4 @@
-"""Architecture extension and negative gate checks, with production desk domain and Exchange."""
+"""Negative layer gates and positive replacement/ingress probes through real Core."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -68,7 +68,7 @@ static bool poll(od2_desk_feedback_t *feedback){
     if(!height)return false;
     *feedback=(od2_desk_feedback_t){.height_valid=true,.height_mm=(int32_t)height};return true;
 }
-static const od2_desk_port_t alternate={start,stop,send,poll};
+static const od2_desk_port_t alternate={.start=start,.stop=stop,.send=send,.poll=poll,.startup_guard_ms=2000,.manual_refresh_ms=200};
 /* Synthetic new access uses value contract, not Core or Device headers. */
 extern bool extension_probe(int32_t height);
 int main(void){
@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory(prefix="od2-extend-") as folder:
     t=Path(folder)
     (t/"h.c").write_text(H,encoding="utf-8")
     (t/"ingress.c").write_text(INGRESS,encoding="utf-8")
-    (t/"app_log.h").write_text("#pragma once\n"+"".join(f"#define APP_LOG{k}(tag,...) ((void)(tag))\n" for k in "EWID"),encoding="utf-8")
+    (t/"app_log.h").write_text("#pragma once\n#include <stdio.h>\n"+"".join(f"#define APP_LOG{k}(tag,...) do {{ (void)(tag); if(0) printf(__VA_ARGS__); }} while(0)\n" for k in "EWID"),encoding="utf-8")
     cc=shutil.which("gcc") or shutil.which("clang");assert cc
     inc=[t,C/"application/domain_services/include",C/"application/exchange/include",C/"common/contracts/include",C/"middleware/osal/include",C/"middleware/ipc/include"]
     # No BSP, drivers, hardware, core, preferences or SDK paths on this link.
@@ -105,4 +105,139 @@ with tempfile.TemporaryDirectory(prefix="od2-extend-") as folder:
     exe=t/"extend.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-variable",*[f"-I{x}" for x in inc],str(t/"h.c"),str(t/"ingress.c"),*[str(x) for x in sources],"-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=10)
-print("PASS: eight forbidden dependency mutations plus worker/GPIO boundary violations rejected; alternate desk port and new ingress linked without concrete drivers or Core.")
+# The minimal link above proves the isolated desk port. This second executable includes all
+# production Core/Domain modules, not a Core stub. Simulated capabilities are supplied by the
+# fixture; no concrete device, Access transport, RTOS scheduler, SDK or physical motor is linked.
+FULL=r"""
+#include <assert.h>
+#include <string.h>
+#include "od2_control.h"
+#include "od2_desk_service.h"
+#include "od2_exchange.h"
+#include "od2_follow_service.h"
+#include "od2_keyboard.h"
+#include "osal_api.h"
+
+static unsigned height=750, height_outputs, query_outputs, direction_outputs;
+static bool started;
+static uint32_t sample_ms=0;
+static bool desk_start(void){started=true;return true;}
+static void desk_stop(void){started=false;}
+static bool desk_send(od2_desk_output_kind_t kind,uint16_t value){
+    assert(started);
+    if(kind==OD2_DESK_OUTPUT_HEIGHT){height=value;++height_outputs;}
+    if(kind==OD2_DESK_OUTPUT_QUERY)++query_outputs;
+    if(kind==OD2_DESK_OUTPUT_UP)++direction_outputs;
+    return true;
+}
+static bool desk_poll(od2_desk_feedback_t *out){
+    *out=(od2_desk_feedback_t){.height_valid=true,.height_mm=(int32_t)height};
+    return true;
+}
+/* Alternate controller with a distinct explicit timing contract. */
+static const od2_desk_port_t alternate={.start=desk_start,.stop=desk_stop,.send=desk_send,
+    .poll=desk_poll,.startup_guard_ms=80,.manual_refresh_ms=35};
+static od2_keyboard_snapshot_t tray={.online=true,.origin_valid=true,.position_mm=20,.position_valid=true,.idle_mode_verified=true};
+static od2_status_t tray_start(void *ctx){(void)ctx;return OD2_OK;}
+static void tray_shutdown(void *ctx){(void)ctx;}
+static od2_status_t tray_target(void *ctx,int32_t um){(void)ctx;(void)um;return OD2_OK;}
+static od2_status_t tray_stop(void *ctx){(void)ctx;return OD2_OK;}
+static bool tray_snapshot(void *ctx,od2_keyboard_snapshot_t *out){
+    (void)ctx;*out=tray;out->velocity_sampled_ms=sample_ms;out->position_sampled_ms=sample_ms;return true;
+}
+static const od2_keyboard_driver_ops_t tray_ops={.start=tray_start,.stop=tray_shutdown,
+    .set_target_um=tray_target,.stop_motion=tray_stop,.get_snapshot=tray_snapshot};
+static const od2_keyboard_driver_t tray_port={.identifier="alternate",.command_max_mm=225,
+    .structural_max_mm=230,.capabilities=OD2_KEYBOARD_CAP_POSITION,.ops=&tray_ops};
+static uint32_t now(void){return sample_ms;}
+static bool read_pressure(od2_pressure_sample_t *s){
+    *s=(od2_pressure_sample_t){.raw_a=100,.raw_b=100,.valid_mask=3};return true;
+}
+static bool read_tof(od2_tof_status_t *s){memset(s,0,sizeof *s);return false;}
+static bool persist(const od2_persist_request_t *r){(void)r;return false;}
+static unsigned accepted_results, rejected_results, completions;
+static bool note_result(const od2_command_result_t *r){
+    if(r->error==OD2_OK)++accepted_results;else ++rejected_results;
+    return od2_exchange_result(r);
+}
+static bool note_outcome(const od2_operation_outcome_t *r){
+    if(r->outcome==OD2_COMMAND_OUTCOME_COMPLETED)++completions;
+    return od2_exchange_outcome(r);
+}
+static const od2_control_io_t io={.now_ms=now,.read_tof=read_tof,.publish_view=od2_exchange_publish_view,
+    .result=note_result,.outcome=note_outcome,.state=od2_exchange_state,.gear=od2_exchange_gear,.persist=persist};
+extern bool extension_probe(int32_t height);
+extern bool extension_rule(void);
+static bool consume(void){
+    od2_delivery_t d;bool urgent;
+    assert(od2_exchange_take_priority(&d,0,&urgent)&&!urgent&&!d.canceled);
+    return od2_control_process(&d.command,d.canceled);
+}
+static void tick(uint32_t t){
+    osal_delay_ticks(t-sample_ms);sample_ms=t;od2_desk_service_tick(t);od2_keyboard_tick(t);od2_control_tick(t);
+}
+int main(void){
+    od2_desk_port_t invalid=alternate;invalid.manual_refresh_ms=0;
+    assert(od2_desk_service_start(&invalid)==OD2_ERR_INVALID_ARG);
+    assert(od2_desk_service_start(&alternate)==OD2_OK);
+    assert(od2_keyboard_start(&tray_port)==OD2_OK);
+    assert(od2_follow_service_start()==OD2_OK);
+    assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);
+    const od2_control_config_t cfg={.keyboard_follow_height_delta_mm=20,.keyboard_follow_safe_distance_mm=30,
+        .keyboard_speed_rpm=40,.pressure_read=read_pressure,.pressure_delta_raw=400,.pressure_restore_error=OD2_OK};
+    assert(od2_control_prepare(&cfg,&io));od2_control_activate(false);
+    tick(79);assert(!query_outputs);
+    tick(80);assert(query_outputs==1);
+    /* A real Core gate rejects a newly introduced one-way ingress while maintenance is closed. */
+    od2_control_maintenance_set(true);
+    assert(extension_probe(801)&&!consume()&&!height_outputs);
+    od2_control_maintenance_set(false);
+    assert(extension_probe(801)&&consume()&&height_outputs==1&&height==801);
+    tick(300);assert(completions==1);
+    od2_observation_t view;assert(od2_exchange_read_view(&view)&&view.desk.height_mm==801&&!view.desk.moving);
+    /* A synthetic business rule reads the published observation and reuses the existing command contract.
+       It does not modify Core or Driver; a new native capability/real arbitration rule could legitimately do so. */
+    assert(extension_rule()&&consume()&&height==850&&height_outputs==2);
+    tick(530);assert(completions==2&&od2_exchange_read_view(&view)&&view.desk.height_mm==850&&!view.desk.moving);
+    assert(rejected_results==1&&accepted_results==2);
+    assert(od2_control_maintenance_safe(530));
+    tray.idle_mode_verified=false;tray.current_loop_active=true;
+    od2_keyboard_tick(530);assert(!od2_control_maintenance_safe(530));
+    tray.idle_mode_verified=true;tray.current_loop_active=false;od2_keyboard_tick(530);
+    assert(od2_control_maintenance_safe(530));
+    /* Actual desk service honors the alternate device timing; no 200 ms hard-coded refresh remains. */
+    assert(od2_desk_service_handle(&(od2_command_t){.type=OD2_CMD_DESK_UP,.bool_value=true})==OD2_OK);
+    assert(direction_outputs==1);
+    tick(564);assert(direction_outputs==1);
+    tick(565);assert(direction_outputs==2);
+    od2_control_deactivate();od2_follow_service_stop();od2_keyboard_stop();od2_desk_service_stop();
+    assert(!started);
+    return 0;
+}
+"""
+RULE=r"""
+#include "od2_exchange.h"
+bool extension_rule(void){
+    od2_desk_snapshot_t desk;
+    if(!od2_exchange_read_desk(&desk)||!desk.height_valid||desk.height_mm!=801||desk.moving)return false;
+    return od2_exchange_command(&(od2_command_t){.type=OD2_CMD_DESK_HEIGHT,.source=OD2_SOURCE_UNKNOWN,.int_value=850});
+}
+"""
+with tempfile.TemporaryDirectory(prefix="od2-core-extension-") as folder:
+    t=Path(folder)
+    (t/"full.c").write_text(FULL,encoding="utf-8")
+    (t/"ingress.c").write_text(INGRESS,encoding="utf-8")
+    (t/"rule.c").write_text(RULE,encoding="utf-8")
+    (t/"app_log.h").write_text("#pragma once\n#include <stdio.h>\n"+"".join(f"#define APP_LOG{k}(tag,...) do {{ (void)(tag); if(0) printf(__VA_ARGS__); }} while(0)\n" for k in "EWID"),encoding="utf-8")
+    cc=shutil.which("gcc") or shutil.which("clang");assert cc
+    inc=[t,C/"application/core/include",C/"application/domain_services/include",C/"application/exchange/include",
+         C/"common/contracts/include",C/"middleware/osal/include",C/"middleware/ipc/include"]
+    src=[*sorted((C/"application/core").glob("*.c")),*sorted((C/"application/domain_services").glob("*.c")),
+         C/"common/contracts/od2_contracts.c",C/"application/exchange/od2_exchange.c",C/"application/exchange/od2_receipts.c",
+         C/"middleware/osal/src/osal_freertos.c",C/"middleware/osal/src/osal_od2.c"]
+    exe=t/"core.exe"
+    # GCC host reports the legacy pressure diagnostic ternary signedness (ESP compiler uses different flags).
+    subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-variable","-Wno-sign-compare",*[f"-I{x}" for x in inc],str(t/"full.c"),
+                    str(t/"ingress.c"),str(t/"rule.c"),*[str(x) for x in src],"-lm","-o",str(exe)],check=True,timeout=45)
+    subprocess.run([str(exe)],check=True,timeout=10)
+print("PASS: negative layer/worker/GPIO gates; alternate desk and ingress isolated link, real Core admission, maintenance rejection, simulated feedback/observation, reused business command and device-owned timing.")
