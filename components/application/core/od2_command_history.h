@@ -36,10 +36,11 @@ typedef struct od2_command_history {
 
 uint32_t                         od2_command_history_fingerprint(const od2_command_t *command);
 control_command_history_entry_t *od2_command_history_find(od2_command_history_t *history, const od2_command_t *command);
-void                             od2_command_history_record(
-                                od2_command_history_t *history, const od2_command_t *command, od2_status_t error, uint32_t os_error);
+/** @brief 记录首次实际受理结果，不允许重复记录或终态改写。 */
+void od2_command_history_record(
+    od2_command_history_t *history, const od2_command_t *command, od2_status_t error, uint32_t os_error);
 
 /** @brief 保留活动事务，不允许近期开销覆盖未完成的原始动作。 */
 void od2_command_history_expect(od2_command_history_t *history, const od2_command_t *command, bool expect);
-/** @brief 按原始本地编号记录真实终态供同 action_id 幂等查询。 */
+/** @brief 仅为期待终态的原始编号记录一次真实终态供同 action_id 幂等查询。 */
 void od2_command_history_finish(od2_command_history_t *history, const od2_operation_outcome_t *outcome);

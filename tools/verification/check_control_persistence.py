@@ -19,7 +19,9 @@ control = locate("od2_control.c").read_text(encoding="utf-8")
 task = locate("od2_control_task.c").read_text(encoding="utf-8")
 gear = locate("od2_gear.c").read_text(encoding="utf-8")
 functions = ["prv_command_fingerprint", "prv_find_command_history", "prv_record_command_history",
-             "desk_motion_ready","is_reserved_gear_command","od2_gear_prepare_save","od2_gear_apply_saved","finish_effects","after_dispatch","execute_command",
+             "desk_motion_ready","is_reserved_gear_command","publish_result_value","publish_result","publish_result_only",
+             "replay_command_result","publish_operation_outcome","finish_operation","begin_operation",
+             "od2_gear_prepare_save","od2_gear_apply_saved","finish_effects","after_dispatch","execute_command",
              "dispatch_command","od2_control_complete_persistence","od2_control_pending","od2_control_process","service_persistence","service_input"]
 parts = []
 for name in functions:
@@ -28,8 +30,8 @@ for name in functions:
         raise RuntimeError(f"Cannot locate real production function {name}")
     parts.append(found.group())
 types = []
-for tag in ("control_operation", "control_step"):
-    types.append(re.search(r"^typedef struct " + tag + r"\s*\{.*?^}\s*" + tag + r"_t;",locate("od2_operation.h").read_text(encoding="utf8") if tag=="control_operation" else control,re.M|re.S).group())
+for tag in ("control_step",):
+    types.append(re.search(r"^typedef struct " + tag + r"\s*\{.*?^}\s*" + tag + r"_t;",control,re.M|re.S).group())
 
 HOST = r"""
 #include <assert.h>
@@ -44,6 +46,7 @@ HOST = r"""
 #include "osal_api.h"
 #include "types.inc"
 #include "od2_command_history.h"
+#include "od2_operation.h"
 #include "od2_control_settings.h"
 #include "od2_product_limits.h"
 #include "od2_command_traits.h"
@@ -54,26 +57,31 @@ HOST = r"""
 enum {CONTROL_FOLLOW_RESUME_DELAY_MS=2000, CONTROL_TICK_MS=10};
 static od2_command_history_t command_history_;
 static od2_control_settings_t settings_;
-static bool motion_ready_logged_,homing,maintenance_active_;
+static bool motion_ready_logged_,homing,maintenance_active_,desk_ready=true;
+static od2_command_outcome_t last_command_outcome_;
+static uint32_t last_command_os_error_;
 static uint32_t follow_resume_after_ms_;
 static control_operation_t desk_operation_,keyboard_operation_,gear_operation_,follow_operation_;
 static uint16_t gear_height_mm_[OD2_GEAR_COUNT]={640,650,660,670};
 static float gear_keyboard_mm_[OD2_GEAR_COUNT]={1,2,3,4};
 static unsigned applied_pressure,ac,fc,dc,notes,last_os,lastid,last_ack_id;
 static int ackerr,terminal;
+static bool terminal_expected;
+static od2_command_outcome_t terminal_outcome;
+static uint32_t terminal_os;
 static unsigned kinds_dispatched[128];
 static bool queued,done,deny_submit;
 static od2_status_t dispatch_error;
 static od2_status_t store_result;
 static od2_persist_request_t job;
-static void prv_record_command_history(const od2_command_t*,od2_status_t,uint32_t);
-static void publish_result(const od2_command_t*c,od2_status_t e,uint32_t os){
-    ++ac;ackerr=e;last_os=os;lastid=c->request_id;last_ack_id=c->request_id;prv_record_command_history(c,e,os);}
-static void publish_result_only(const od2_command_t*c,od2_status_t e,uint32_t os){publish_result(c,e,os);}
-static void replay_command_result(const od2_command_t*c,const control_command_history_entry_t*h){publish_result(c,h->error,h->os_error);}
-static void begin_operation(control_operation_t*o,const od2_command_t*c,uint32_t ms){o->active=true;o->request_id=c->request_id;(void)ms;}
-static void finish_operation(control_operation_t*o,od2_status_t e,uint32_t os){(void)os;if(o->active){++fc;terminal=e;lastid=o->request_id;o->active=false;}}
-static bool od2_desk_service_snapshot(od2_desk_snapshot_t*out){out->online=true;out->height_valid=true;out->height_mm=799;return true;}
+static bool receive_result(const od2_command_result_t *r){
+    ++ac;ackerr=r->error;last_os=r->os_error;lastid=r->request_id;last_ack_id=r->request_id;terminal_expected=r->terminal_expected;
+    return true;
+}
+static bool receive_outcome(const od2_operation_outcome_t*o){
+    ++fc;terminal=o->error;terminal_os=o->os_error;terminal_outcome=o->outcome;lastid=o->request_id;return true;
+}
+static bool od2_desk_service_snapshot(od2_desk_snapshot_t*out){out->online=desk_ready;out->height_valid=true;out->height_mm=799;return true;}
 static bool od2_keyboard_snapshot(od2_keyboard_snapshot_t*out){out->online=true;out->origin_valid=true;out->position_mm=82.5f;return true;}
 static bool od2_keyboard_is_homing(void){return homing;}
 static bool od2_pressure_guard_blocks_command(const od2_command_t*c){(void)c;return false;}
@@ -100,7 +108,7 @@ static od2_status_t dispatch_command(const od2_command_t*c);
 bool od2_persist_jobs_submit(const od2_persist_request_t*r){if(queued||deny_submit)return false;queued=true;job=*r;return true;}
 bool od2_persist_jobs_take(od2_persist_request_t*r,od2_status_t*e){if(!queued||!done)return false;*r=job;*e=store_result;queued=false;done=false;return true;}
 static uint32_t now_ms(void){return (uint32_t)(osal_now_us()/1000);}
-static const od2_control_io_t fake_io={.now_ms=now_ms,.persist=od2_persist_jobs_submit,.gear=od2_exchange_gear};
+static const od2_control_io_t fake_io={.now_ms=now_ms,.persist=od2_persist_jobs_submit,.gear=od2_exchange_gear,.result=receive_result,.outcome=receive_outcome};
 static const od2_control_io_t *io_=&fake_io;
 #include "control.inc"
 static od2_setting_diag_t read_diag(od2_command_type_t type){
@@ -120,12 +128,22 @@ static void test_history(void){
     od2_command_history_t h={0};
     od2_command_t c=make(OD2_CMD_KEYBOARD_POSITION,999,10);
     od2_command_history_record(&h,&c,OD2_OK,0);od2_command_history_expect(&h,&c,true);
+    od2_command_history_record(&h,&c,OD2_ERR_INVALID_STATE,OD2_ERROR_BUSY);
     for(unsigned i=0;i<30;i++){od2_command_t n=make(OD2_CMD_DESK_SPEED_LIMIT,1000+i,i);
         od2_command_history_record(&h,&n,OD2_OK,0);}
     control_command_history_entry_t *e=od2_command_history_find(&h,&c);assert(e&&e->awaiting_terminal);
     od2_operation_outcome_t outcome={.request_id=999,.source=c.source,.command_type=c.type,.outcome=OD2_COMMAND_OUTCOME_CANCELED_BY_STOP};
     strcpy(outcome.action_id,c.request_text);od2_command_history_finish(&h,&outcome);
     assert(!e->awaiting_terminal&&e->terminal_valid&&e->terminal.outcome==OD2_COMMAND_OUTCOME_CANCELED_BY_STOP);
+    assert(e->error==OD2_OK&&e->os_error==0);
+    outcome.outcome=OD2_COMMAND_OUTCOME_FAULTED;outcome.error=OD2_FAIL;
+    od2_command_history_expect(&h,&c,true);od2_command_history_finish(&h,&outcome);
+    assert(!e->awaiting_terminal&&e->terminal.outcome==OD2_COMMAND_OUTCOME_CANCELED_BY_STOP);
+    od2_command_t rejected=make(OD2_CMD_KEYBOARD_POSITION,998,10);
+    od2_command_history_record(&h,&rejected,OD2_ERR_INVALID_STATE,OD2_ERROR_BUSY);
+    outcome.request_id=rejected.request_id;strcpy(outcome.action_id,rejected.request_text);
+    od2_command_history_finish(&h,&outcome);
+    e=od2_command_history_find(&h,&rejected);assert(e&&!e->terminal_valid&&e->error==OD2_ERR_INVALID_STATE);
 }
 static bool sample_tof(od2_tof_filter_t *f, const od2_tof_status_t *s, float *mm, bool *close, uint32_t now){
     od2_distance_sample_t out={0};
@@ -181,6 +199,14 @@ int main(void){
     urgent_home=make(OD2_CMD_KEYBOARD_EMERGENCY_STOP,104,0);
     assert(execute_command(&urgent_home,true)&&kinds_dispatched[OD2_CMD_KEYBOARD_EMERGENCY_STOP]==2);
     maintenance_active_=false;
+    /* Readiness gate is for new movement, not a directional release. This is a semantic
+       gate test with a mock device accepting release, not proof of physical stop. */
+    desk_ready=false;
+    od2_command_t press=make(OD2_CMD_DESK_UP,105,0);press.bool_value=true;
+    assert(!execute_command(&press,true)&&last_os==OD2_ERROR_BUSY&&!kinds_dispatched[OD2_CMD_DESK_UP]);
+    od2_command_t release=make(OD2_CMD_DESK_UP,106,0);release.bool_value=false;
+    assert(execute_command(&release,true)&&kinds_dispatched[OD2_CMD_DESK_UP]==1&&ackerr==OD2_OK);
+    finish_operation(&desk_operation_,OD2_OK,OD2_ERROR_NONE);desk_ready=true;
     osal_delay_ticks(osal_ticks_from_ms(10));
     assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);od2_control_settings_online(&settings_,true);
     const od2_command_type_t scalars[]={OD2_CMD_KEYBOARD_SPEED,OD2_CMD_FOLLOW_SAFE_DISTANCE,
@@ -188,7 +214,7 @@ int main(void){
     for(unsigned i=0;i<5;i++){
         od2_command_t c=make(scalars[i],20+i,30+i);
         const unsigned a=ac,f=fc,d=dc;assert(execute_command(&c,true));
-        assert(ac==a+1 && dc==d+1 && ackerr==OD2_OK && fc==f && queued && od2_control_pending());
+        assert(ac==a+1 && dc==d+1 && ackerr==OD2_OK && terminal_expected && last_command_outcome_==OD2_COMMAND_OUTCOME_NONE && fc==f && queued && od2_control_pending());
         const od2_scalar_value_t *v=&settings_.scalars[od2_command_traits(c.type)->scalar-1U];
         assert(v->requested==c.int_value && v->applied_valid && v->applied==c.int_value);
         od2_setting_diag_t diag=read_diag(c.type);
@@ -198,9 +224,17 @@ int main(void){
         od2_control_complete_persistence(&mismatch,OD2_OK);
         assert(queued && od2_control_pending() && fc==f);
         assert(job.type==c.type && job.value==c.int_value);service_persistence();assert(fc==f);
-        int result=i&1 ? -18 : OD2_OK;complete(result);assert(fc==f+1 && terminal==result && dc==d+1 && ac==a+1);
-        /* Repeat an associated ID; after durable failure the stored first outcome is not false success. */
-        (void)execute_command(&c,true);assert(ac==a+2 && ackerr==result && dc==d+1 && !queued);
+        /* A different transport token on an active action gets the original acceptance, not
+           a second terminal reservation. The original token receives its eventual outcome. */
+        od2_command_t same=c;same.request_id=180+i;
+        assert(!execute_command(&same,true)&&ac==a+2&&ackerr==OD2_OK&&!terminal_expected&&fc==f&&queued);
+        int result=i&1 ? -18 : OD2_OK;complete(result);
+        assert(fc==f+1 && terminal==result && lastid==c.request_id && dc==d+1 && ac==a+2);
+        assert(terminal_outcome==(result==OD2_OK?OD2_COMMAND_OUTCOME_COMPLETED:OD2_COMMAND_OUTCOME_FAULTED));
+        /* A completed action always replays the original successful acceptance and the exact terminal. */
+        same.request_id=190+i;
+        assert(!execute_command(&same,true)&&ac==a+3&&ackerr==OD2_OK&&terminal_expected&&dc==d+1&&!queued);
+        assert(fc==f+2&&terminal==result&&lastid==same.request_id&&last_ack_id==same.request_id&&terminal_os==OD2_ERROR_NONE);
         assert(v->durable_valid==(result==OD2_OK));
         diag=read_diag(c.type);
         assert(diag.save_attempted&&diag.save_error==result&&!diag.pending&&diag.dirty==(result!=OD2_OK));
@@ -208,10 +242,10 @@ int main(void){
         /* A genuinely new action ID must retry a failed durable write of the same applied value,
            without repeating the device operation. A successful prior write remains idempotent. */
         od2_command_t newer=make(c.type,70+i,c.int_value);
-        assert(!execute_command(&newer,true) && ac==a+3 && ackerr==OD2_OK && dc==d+1);
-        if(result!=OD2_OK){assert(queued && od2_control_pending() && job.value==newer.int_value);
-            complete(OD2_OK); assert(fc==f+2 && terminal==OD2_OK);}
-        else assert(!queued && fc==f+1);
+        assert(!execute_command(&newer,true) && ac==a+4 && ackerr==OD2_OK && dc==d+1);
+        if(result!=OD2_OK){assert(queued && terminal_expected && od2_control_pending() && job.value==newer.int_value);
+            complete(OD2_OK); assert(fc==f+3 && terminal==OD2_OK);}
+        else assert(!queued && !terminal_expected && fc==f+2);
         assert(v->durable_valid && v->durable==v->applied);
         diag=read_diag(c.type);
         assert(diag.save_attempted&&diag.save_error==OD2_OK&&!diag.pending&&!diag.dirty&&diag.saved_this_boot&&diag.restart_value==c.int_value);
@@ -219,7 +253,9 @@ int main(void){
     /* Failed submit is not a durable success; a new action can retry without reapplying. */
     od2_command_t refused=make(OD2_CMD_KEYBOARD_SPEED,80,127),retry=make(refused.type,81,127);
     unsigned calls=dc;
-    deny_submit=true;assert(execute_command(&refused,true)&&!queued&&terminal==OD2_ERR_INVALID_STATE);
+    deny_submit=true;assert(execute_command(&refused,true)&&!queued&&terminal==OD2_ERR_INVALID_STATE&&ackerr==OD2_OK);
+    od2_command_t repeat=refused;repeat.request_id=200;
+    unsigned outcomes=fc;assert(!execute_command(&repeat,true)&&!queued&&ackerr==OD2_OK&&terminal_expected&&fc==outcomes+1&&terminal==OD2_ERR_INVALID_STATE&&lastid==repeat.request_id);
     od2_setting_diag_t diag=read_diag(refused.type);
     assert(diag.dirty && !diag.pending && diag.save_attempted && diag.save_error==OD2_ERR_INVALID_STATE);
     assert(diag.restart_baseline_known && diag.saved_this_boot && diag.restart_value!=diag.applied); /* previous save still known */
@@ -235,19 +271,23 @@ int main(void){
     assert(execute_command(&again,true)&&queued);complete(OD2_OK);
     for(unsigned i=0;i<2;i++){
         od2_command_t gear=make(OD2_CMD_DESK_GEAR_SAVE,40+i,2);
-        unsigned a=ac,n=notes;const uint16_t h=gear_height_mm_[1];float pos=gear_keyboard_mm_[1];
+        unsigned a=ac,n=notes,f=fc;const uint16_t h=gear_height_mm_[1];float pos=gear_keyboard_mm_[1];
         (void)execute_command(&gear,true);assert(queued && job.heights[1]==799 && job.positions[1]==82.5f);
         service_persistence();assert(gear_height_mm_[1]==h && gear_keyboard_mm_[1]==pos && ac==a && notes==n);
         int result=i?OD2_OK:-26;complete(result);
         assert(ac==a+1 && ackerr==result && gear_height_mm_[1]==(i?799:h) && gear_keyboard_mm_[1]==(i?82.5f:pos));
-        assert(notes==n+i);
-        (void)execute_command(&gear,true);assert(!queued && ackerr==result && notes==n+i);
+        assert(notes==n+i && fc==f+i && terminal_expected==(i!=0U));
+        od2_command_t same=gear;same.request_id=210+i;
+        (void)execute_command(&same,true);assert(!queued && ackerr==result && notes==n+i);
+        assert(fc==f+2*i && terminal_expected==(i!=0U));
     }
     for(unsigned i=0;i<2;i++){
         od2_command_t pressure=make(OD2_CMD_PRESSURE_LEVEL,50+i,2);
-        unsigned a=ac; (void)execute_command(&pressure,true);assert(queued && job.value==419 && ac==a);
+        unsigned a=ac,f=fc; (void)execute_command(&pressure,true);assert(queued && job.value==419 && ac==a);
         service_persistence();assert(applied_pressure==0 && ac==a);
         int result=i?OD2_OK:-33;complete(result);assert(ac==a+1 && ackerr==result && applied_pressure==(i?419:0));
+        assert(fc==f+i && terminal_expected==(i!=0U));od2_command_t same=pressure;same.request_id=220+i;
+        assert(!execute_command(&same,true)&&!queued&&ackerr==result&&terminal_expected==(i!=0U)&&fc==f+2*i);
     }
     /* Physical I/O mocked: prove stop can overtake old queued motion while flash is outstanding;
        old motion is reported canceled but motion admitted later is not suppressed/replayed. */
@@ -270,10 +310,10 @@ with tempfile.TemporaryDirectory(prefix="od2-control-prefs-") as td:
     (t/"types.inc").write_text("\n".join(types),encoding="utf-8")
     (t/"control.inc").write_text("\n".join(parts),encoding="utf-8")
     (t/"test.c").write_text(HOST,encoding="utf-8")
-    incs=[locate(n).parent for n in ("od2_control.h","od2_command_history.h","od2_tof_filter.h","od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
+    incs=[locate(n).parent for n in ("od2_control.h","od2_command_history.h","od2_tof_filter.h","od2_follow_service.h","od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
     exe=t/"control.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(t)]+
-        [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(locate("od2_receipts.c")),str(locate("od2_command_history.c")),str(locate("od2_command_traits.c")),str(locate("od2_control_settings.c")),str(locate("od2_tof_filter.c")),str(t/"test.c"),"-lm","-o",str(exe)],
+        [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(locate("od2_receipts.c")),str(locate("od2_command_history.c")),str(locate("od2_operation.c")),str(locate("od2_command_traits.c")),str(locate("od2_control_settings.c")),str(locate("od2_tof_filter.c")),str(t/"test.c"),"-lm","-o",str(exe)],
         check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 # Every public enumerator must have an explicit Core ownership row (even unsupported commands).
@@ -281,4 +321,4 @@ enum_text=locate("od2_command_contract.h").read_text(encoding="utf-8").split("ty
 types=set(re.findall(r"^\s*(OD2_CMD_[A-Z0-9_]+)\b", enum_text,re.M))
 mapped=set(re.findall(r"^\s*\[(OD2_CMD_[A-Z0-9_]+)\]\s*=",locate("od2_command_traits.c").read_text(encoding="utf-8"),re.M))
 assert types==mapped,(types-mapped,mapped-types)
-print("PASS: exhaustive explicit Core command ownership; five early ACKs vs durable outcomes; new-ID save retry, duplicate replay, rejected apply, mismatch and stop/old/new motion order.")
+print("PASS: exhaustive explicit Core command ownership; five early ACKs vs durable outcomes; new-ID save retry, actual immutable acceptance + terminal replay, active-duplicate no extra terminal, prewrite rejection, directional release and stop/old/new motion order.")

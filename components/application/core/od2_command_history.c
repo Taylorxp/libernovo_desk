@@ -48,30 +48,29 @@ void od2_command_history_record(
     if (command->request_text[0] == '\0') {
         return;
     }
-    if (entry != NULL && entry->fingerprint != od2_command_history_fingerprint(command)) {
+    /* 只保存第一份实际受理回执，包括失败；重放或终态永远不能替换它。 */
+    if (entry != NULL)
         return;
-    }
-    if (entry == NULL) {
-        /* 只有已结束的历史槽可回收，不能让密集的查询/配置请求淘汰活动动作。 */
-        for (size_t i = 0U; i < CONTROL_COMMAND_HISTORY_SIZE; ++i) {
-            const size_t index = (history->next + i) % CONTROL_COMMAND_HISTORY_SIZE;
-            if (!history->entries[index].awaiting_terminal) {
-                entry         = &history->entries[index];
-                history->next = (index + 1U) % CONTROL_COMMAND_HISTORY_SIZE;
-                break;
-            }
+
+    /* 只有已结束的历史槽可回收，不能让密集的查询/配置请求淘汰活动动作。 */
+    for (size_t i = 0U; i < CONTROL_COMMAND_HISTORY_SIZE; ++i) {
+        const size_t index = (history->next + i) % CONTROL_COMMAND_HISTORY_SIZE;
+        if (!history->entries[index].awaiting_terminal) {
+            entry         = &history->entries[index];
+            history->next = (index + 1U) % CONTROL_COMMAND_HISTORY_SIZE;
+            break;
         }
-        if (!entry)
-            return;
-        *entry = (control_command_history_entry_t){
-            .used        = true,
-            .source      = command->source,
-            .request_id  = command->request_id,
-            .fingerprint = od2_command_history_fingerprint(command),
-            .action_id   = { 0 },
-        };
-        (void)snprintf(entry->action_id, sizeof(entry->action_id), "%s", command->request_text);
     }
+    if (!entry)
+        return;
+    *entry = (control_command_history_entry_t){
+        .used        = true,
+        .source      = command->source,
+        .request_id  = command->request_id,
+        .fingerprint = od2_command_history_fingerprint(command),
+        .action_id   = { 0 },
+    };
+    (void)snprintf(entry->action_id, sizeof(entry->action_id), "%s", command->request_text);
     entry->error    = error;
     entry->os_error = os_error;
 }
@@ -80,7 +79,7 @@ void od2_command_history_expect(od2_command_history_t *history, const od2_comman
 {
     control_command_history_entry_t *entry = od2_command_history_find(history, command);
     if (entry && entry->request_id == command->request_id &&
-        entry->fingerprint == od2_command_history_fingerprint(command))
+        entry->fingerprint == od2_command_history_fingerprint(command) && !entry->terminal_valid)
         entry->awaiting_terminal = expect;
 }
 
@@ -90,6 +89,9 @@ void od2_command_history_finish(od2_command_history_t *history, const od2_operat
         control_command_history_entry_t *entry = &history->entries[i];
         if (entry->used && entry->request_id == outcome->request_id && entry->source == outcome->source &&
             !strcmp(entry->action_id, outcome->action_id)) {
+            /* 不为只受理/已拒绝的请求制造终态；已完成的真实终态不可覆盖。 */
+            if (!entry->awaiting_terminal || entry->terminal_valid)
+                return;
             entry->awaiting_terminal = false;
             entry->terminal_valid    = true;
             entry->terminal          = (od2_command_terminal_t){ .command_type = outcome->command_type,

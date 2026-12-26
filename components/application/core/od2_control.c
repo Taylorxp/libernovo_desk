@@ -246,7 +246,9 @@ static void publish_result_only(const od2_command_t *command, od2_status_t error
     publish_result_value(command, (od2_command_result_t){ .error = error, .os_error = os_error });
 }
 
-/** @brief 同 action_id 重发只回放，不重复驱动；已保存的终态以新传输编号关联。 */
+/** @brief 同 action_id 重发仅回放；活动动作保留原请求的终态所有权。
+ * 新传输编号若暂未有终态，仅回放受理并释放此次回执槽；完成后再次查询可回放真实终态。
+ */
 static void replay_command_result(const od2_command_t *command, const control_command_history_entry_t *history)
 {
     const od2_command_result_t result = { .source            = command->source,
@@ -563,9 +565,6 @@ static bool execute_command(const od2_command_t *command, bool publish)
         APP_LOGI(TAG, "Duplicate command returned from history type=%u", (unsigned)command->type);
         return false;
     }
-    if (command->request_text[0] != '\0') {
-        prv_record_command_history(command, OD2_OK, OD2_ERROR_NONE);
-    }
     const uint32_t now_ms = io_->now_ms();
     if (maintenance_active_ && command->type != OD2_CMD_STATE_QUERY && !od2_command_is_stop(command)) {
         if (publish)
@@ -605,8 +604,8 @@ static bool execute_command(const od2_command_t *command, bool publish)
         APP_LOGW(TAG, "Command blocked by pressure protection type=%u", (unsigned)command->type);
         return false;
     }
-    const od2_command_traits_t *traits            = od2_command_traits(command->type);
-    const bool                  is_guarded_motion = (traits->flags & OD2_TRAIT_DESK_READY) != 0U;
+    const od2_command_traits_t *traits = od2_command_traits(command->type);
+    const bool is_guarded_motion       = (traits->flags & OD2_TRAIT_DESK_READY) != 0U && !od2_command_is_stop(command);
     if (is_guarded_motion && !desk_motion_ready()) {
         if (publish) {
             publish_result(command, OD2_ERR_INVALID_STATE, OD2_ERROR_BUSY);
@@ -614,7 +613,7 @@ static bool execute_command(const od2_command_t *command, bool publish)
         return false;
     }
     /* 桌面服务首次可受理时记录一次就绪日志，便于核对显示与按键同步。 */
-    if ((traits->flags & OD2_TRAIT_DESK_MOTION) && !motion_ready_logged_) {
+    if (is_guarded_motion && (traits->flags & OD2_TRAIT_DESK_MOTION) && !motion_ready_logged_) {
         motion_ready_logged_ = true;
         APP_LOGI(TAG, "Desk motion input ready");
     }
@@ -737,7 +736,7 @@ static void finish_effects(control_step_t step, od2_status_t error, uint32_t os_
     }
     if (error != OD2_OK) {
         APP_LOGW(TAG, "Command rejected type=%u error=%s", (unsigned)command->type, od2_status_name(error));
-        prv_record_command_history(command, error, os_error);
+        /* 原受理回执已发布；终态失败只写入终态，不得改写受理结果。 */
         control_operation_t failed = { 0 };
         begin_operation(&failed, command, now_ms);
         finish_operation(&failed, error, os_error);
