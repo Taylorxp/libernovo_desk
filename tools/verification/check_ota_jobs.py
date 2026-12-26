@@ -51,7 +51,7 @@ static void (*worker)(uint32_t);
 static pthread_mutex_t sync_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sync_cv = PTHREAD_COND_INITIALIZER;
 static bool block_sdk, entered, permit, running;
-static bool sdk_active, change_in_call, fail_sdk, reject_tx, rx_leased_, started_, stopping;
+static bool sdk_active, change_in_call, fail_sdk, reject_tx, rx_leased_, started_, stopping, lease_wait;
 static unsigned begins, chunks, finishes, resets, confirms, acks, restarts, released, kicks;
 static unsigned generation, ack_result;
 static char ack_id[128], ack_error[64];
@@ -119,6 +119,7 @@ void od2_ble_ota_reset(void) {
     if(stopping) { pthread_mutex_lock(&sync_m); assert(!running); pthread_mutex_unlock(&sync_m); }
     sdk_active=false; ++resets;
 }
+void od2_ble_ota_poll(void) { observe_unlocked(); }
 void od2_ble_ota_confirm_running(void) { observe_unlocked(); ++confirms; }
 static od2_status_t backend(const desk_ble_message_t *m,uint32_t *result) {
     observe_unlocked(); assert(m && result);
@@ -134,7 +135,7 @@ static od2_status_t backend(const desk_ble_message_t *m,uint32_t *result) {
     if(m->kind==DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH) sdk_active=false;
     *result=1; return OD2_OK;
 }
-od2_status_t od2_ble_ota_begin(const desk_ble_message_t *m,uint32_t *r){ ++begins; return backend(m,r); }
+od2_status_t od2_ble_ota_begin(const desk_ble_message_t *m,uint32_t *r){ if(lease_wait)return OD2_ERR_NOT_FINISHED; ++begins; return backend(m,r); }
 od2_status_t od2_ble_ota_chunk(const desk_ble_message_t *m,uint32_t *r){ ++chunks; return backend(m,r); }
 od2_status_t od2_ble_ota_finish(const desk_ble_message_t *m,uint32_t *r){ ++finishes; return backend(m,r); }
 
@@ -187,6 +188,9 @@ int main(void) {
     assert(!od2_ble_jobs_submit(&m,generation-1));
     m.request_id.data=NULL; assert(!od2_ble_jobs_submit(&m,generation));
     assert(od2_ble_jobs_confirm()); assert(od2_ble_jobs_confirm()); assert(confirms==0); run(); assert(confirms==1);
+    lease_wait=true;
+    submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN);run();take_ota_reply();assert(rx_leased_&&!begins);
+    od2_ble_jobs_abort();run();consume();assert(!begins);lease_wait=false;
     for(int k=6;k<=8;k++) {
         unsigned before=acks, before_rel=released;
         submit((desk_ble_message_kind_t)k); take_ota_reply(); assert(rx_leased_ && acks==before);
@@ -257,7 +261,7 @@ extern _Thread_local unsigned mux_depth;
 #define pdMS_TO_TICKS(x) (x)
 """, encoding="utf-8")
     (t / "od2_status.h").write_text("#pragma once\ntypedef int od2_status_t;\n#define OD2_OK 0\n"
-                                 "#define OD2_ERR_INVALID_STATE 17\n#define OD2_ERR_NOT_SUPPORTED 18\n", encoding="utf-8")
+                                 "#define OD2_ERR_INVALID_STATE 17\n#define OD2_ERR_NOT_SUPPORTED 18\n#define OD2_ERR_NOT_FINISHED 19\n#define OD2_ERR_TIMEOUT 20\n", encoding="utf-8")
     (t / "reply.inc").write_text(reply_code + "\n", encoding="utf-8")
     (t / "test.c").write_text(HOST, encoding="utf-8")
     exe = t / "ota_jobs.exe"

@@ -15,12 +15,21 @@ with tempfile.TemporaryDirectory(prefix="od2-routes-") as td:
 #include <assert.h>
 #include <string.h>
 #include "od2_exchange.h"
+#include "od2_maintenance.h"
 #include "osal_api.h"
 static bool normal_take(od2_command_t *c, uint32_t timeout) {
     od2_delivery_t d; if (!od2_exchange_take_command(&d,timeout)) return false;
     assert(!d.canceled);*c=d.command; return true;
 }
 int main(void) {
+    uint32_t permit=od2_maintenance_request();
+    assert(permit&&!od2_maintenance_request()&&!od2_maintenance_granted(permit));
+    assert(!od2_maintenance_decide(permit+1,true)&&od2_maintenance_decide(permit,true));
+    assert(od2_maintenance_granted(permit));od2_maintenance_revoke(permit);
+    assert(!od2_maintenance_granted(permit)&&!od2_maintenance_request());
+    od2_maintenance_release(permit+1);assert(!od2_maintenance_request());od2_maintenance_release(permit);
+    uint32_t next=od2_maintenance_request();assert(next&&next!=permit&&!od2_maintenance_decide(permit,true));
+    assert(od2_maintenance_decide(next,false)&&!od2_maintenance_granted(next));od2_maintenance_release(next);
     od2_command_t x={.type=OD2_CMD_STATE_QUERY},y={0};
     od2_route_stats_t stats;
     assert(od2_exchange_start()); assert(!od2_exchange_command(&x));
@@ -128,6 +137,6 @@ int main(void) {
                     "-I", str(tmp), "-I", str(ex / "common/contracts/include"), "-I", str(ex / "application/exchange/include"),
                     "-I", str(ex / "middleware/ipc/include"), "-I", str(ex / "middleware/osal/include"),
                     str(ex / "middleware/osal/src/osal_freertos.c"), str(ex / "middleware/osal/src/osal_od2.c"),
-                    str(ex / "application/exchange/od2_exchange.c"), str(src), "-o", str(exe)], check=True)
+                    str(ex / "application/exchange/od2_exchange.c"),str(ex / "application/exchange/od2_maintenance.c"), str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 print("OD2 production exchange host contract PASS: capacity, FIFO, isolation, ownership, stats and replay.")

@@ -17,6 +17,8 @@ typedef enum job_phase {
 typedef struct ota_job {
     job_phase_t         phase;
     bool                open, abort, confirm;
+    bool                waiting_lease;
+    uint32_t            lease_wait_ms;
     desk_ble_message_t  message;
     od2_ble_ota_reply_t reply;
 } ota_job_t;
@@ -27,7 +29,6 @@ static osal_critical_t lock_ = OSAL_CRITICAL_INITIALIZER;
 /** @brief 先处置中止/确认，再于锁外执行一笔已认领作业；轮转时间不用于 Flash 超时。 */
 void od2_ble_jobs_step(uint32_t now_ms)
 {
-    (void)now_ms;
     osal_critical_enter(&lock_);
     const bool abort   = job_.abort;
     const bool confirm = job_.confirm;
@@ -41,6 +42,7 @@ void od2_ble_jobs_step(uint32_t now_ms)
     if (abort && od2_ble_ota_active()) {
         od2_ble_ota_reset();
     }
+    od2_ble_ota_poll();
     if (confirm) {
         od2_ble_ota_confirm_running();
     }
@@ -65,6 +67,23 @@ void od2_ble_jobs_step(uint32_t now_ms)
         break;
     }
     osal_critical_enter(&lock_);
+    if (message->kind == DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN && error == OD2_ERR_NOT_FINISHED) {
+        if (!job_.waiting_lease) {
+            job_.waiting_lease = true;
+            job_.lease_wait_ms = now_ms;
+        }
+        if (job_.open && !job_.abort && job_.reply.session == session_ && now_ms - job_.lease_wait_ms < 2000U) {
+            job_.phase = JOB_QUEUED; /* 慢池下一轮继续，无同步等待 Control。 */
+            osal_critical_exit(&lock_);
+            return;
+        }
+        osal_critical_exit(&lock_);
+        od2_ble_ota_reset();
+        error  = OD2_ERR_TIMEOUT;
+        result = 3U;
+        osal_critical_enter(&lock_);
+    }
+    job_.waiting_lease = false;
     job_.reply.error   = error;
     job_.reply.result  = result;
     job_.reply.restart = message->kind == DESK_BLE_MESSAGE_FIRMWARE_UPDATE_FINISH && error == OD2_OK && result == 1U;
@@ -107,6 +126,7 @@ bool od2_ble_jobs_submit(const desk_ble_message_t *message, uint32_t session)
     osal_critical_enter(&lock_);
     bool ok = job_.open && session == session_ && job_.phase == JOB_IDLE;
     if (ok) {
+        job_.waiting_lease = false;
         job_.message       = *message;
         job_.reply.session = session;
         const size_t n     = message->request_id.size < sizeof(job_.reply.request_id) - 1

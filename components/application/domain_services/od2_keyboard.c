@@ -32,6 +32,7 @@ static uint32_t                     last_home_request_ms_;
 static uint32_t                     startup_guard_until_ms_;
 static bool                         manual_limit_recovery_required_;
 static bool                         started_;
+static bool                         auto_home_suspended_;
 static bool                         homing_canceled_; /**< 停止后禁止自动重启回零。 */
 static osal_critical_t              snapshot_lock_ = OSAL_CRITICAL_INITIALIZER;
 
@@ -179,6 +180,7 @@ od2_status_t od2_keyboard_start(const od2_keyboard_driver_t *driver)
     state_                          = KEYBOARD_APP_WAIT_READY;
     manual_limit_recovery_required_ = false;
     startup_guard_until_ms_         = (uint32_t)(osal_ticks_to_ms(osal_tick_count())) + KEYBOARD_STARTUP_GUARD_MS;
+    auto_home_suspended_            = false;
     homing_canceled_                = false;
     started_                        = true;
     return OD2_OK;
@@ -343,7 +345,8 @@ void od2_keyboard_tick(uint32_t now_ms)
     }
     refresh_snapshot(now_ms);
     /* 原点未建立前持续请求回零，单次驱动拒绝不会锁死启动流程。 */
-    if (!homing_canceled_ && (state_ == KEYBOARD_APP_WAIT_READY || state_ == KEYBOARD_APP_HOMING) &&
+    if (!auto_home_suspended_ && !homing_canceled_ &&
+        (state_ == KEYBOARD_APP_WAIT_READY || state_ == KEYBOARD_APP_HOMING) &&
         (int32_t)(now_ms - startup_guard_until_ms_) >= 0 && now_ms - last_home_request_ms_ >= 1000U) {
         od2_keyboard_snapshot_t current = { 0 };
         osal_critical_enter(&snapshot_lock_);
@@ -361,6 +364,12 @@ void od2_keyboard_tick(uint32_t now_ms)
             }
         }
     }
+}
+
+/** @brief 控制所有者在维护期间保留反馈，但禁止自动发起回零。 */
+void od2_keyboard_suspend_auto_home(bool suspend)
+{
+    auto_home_suspended_ = suspend;
 }
 
 bool od2_keyboard_snapshot(od2_keyboard_snapshot_t *snapshot)

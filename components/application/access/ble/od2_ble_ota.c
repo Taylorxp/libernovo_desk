@@ -9,11 +9,13 @@
 
 #include "ble_ota_port.h"
 #include "desk_ble_frame.h"
-#include "od2_exchange.h"
+#include "od2_maintenance.h"
 #include "storage_backend.h"
 
 typedef struct ota_state {
     bool     active;
+    bool     committed; /**< 已切换 boot，许可保留到重启或明确清理。 */
+    uint32_t lease;
     uint32_t image_size;
     uint32_t received;
     uint8_t  expected_sha256[32];
@@ -23,12 +25,24 @@ typedef struct ota_state {
 
 static ota_state_t ota_;
 
-/* 检查桌面与小桌板均静止后才允许 OTA。 */
-static bool motion_allows_ota(void)
+/** @brief 非阻塞等待 Control 发放许可，不能使用旧快照自行批准。 */
+static od2_status_t take_maintenance(void)
 {
-    od2_observation_t observation = { 0 };
-    return od2_exchange_read_view(&observation) && observation.desk_valid && observation.keyboard_valid &&
-           !observation.desk.moving && !observation.keyboard.moving;
+    if (ota_.lease == 0U)
+        ota_.lease = od2_maintenance_request();
+    const od2_maintenance_view_t view = od2_maintenance_read();
+    if (ota_.lease == 0U || ota_.lease != view.token)
+        return OD2_ERR_INVALID_STATE;
+    if (view.phase == OD2_MAINTENANCE_REQUESTED)
+        return OD2_ERR_NOT_FINISHED;
+    return view.phase == OD2_MAINTENANCE_GRANTED ? OD2_OK : OD2_ERR_INVALID_STATE;
+}
+
+/** @brief 每个 SDK 操作返回后及后台空闲时检查撤销；不强制中止正在执行的 SDK。 */
+void od2_ble_ota_poll(void)
+{
+    if (ota_.active && !od2_maintenance_granted(ota_.lease))
+        od2_ble_ota_reset();
 }
 
 /* 保存 OTA 事务元数据，供重启后诊断和镜像确认。 */
@@ -46,18 +60,28 @@ static void save_metadata(bool confirmed)
 
 od2_status_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
 {
-    if (message == NULL || result == NULL || ota_.active) {
+    if (message == NULL || result == NULL || ota_.active || ota_.committed) {
         return OD2_ERR_INVALID_STATE;
     }
     if (message->component.size != 5U || memcmp(message->component.data, "esp32", 5U) != 0 ||
-        message->image_sha256.size != sizeof(ota_.expected_sha256) || !motion_allows_ota()) {
+        message->image_sha256.size != sizeof(ota_.expected_sha256)) {
         *result = 3U;
         return OD2_ERR_INVALID_STATE;
     }
+    const od2_status_t permit = take_maintenance();
+    if (permit != OD2_OK) {
+        if (permit != OD2_ERR_NOT_FINISHED)
+            od2_ble_ota_reset();
+        *result = 3U;
+        return permit;
+    }
     if (ble_ota_port_prepare(message->image_size_bytes) != 0) {
+        od2_ble_ota_reset();
         return OD2_ERR_INVALID_SIZE;
     }
+    const uint32_t lease = ota_.lease;
     memset(&ota_, 0, sizeof(ota_));
+    ota_.lease      = lease;
     ota_.image_size = message->image_size_bytes;
     memcpy(ota_.expected_sha256, message->image_sha256.data, sizeof(ota_.expected_sha256));
     const size_t update_size =
@@ -67,7 +91,8 @@ od2_status_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *resu
                                     ? message->image_version.size
                                     : sizeof(ota_.image_version) - 1U;
     memcpy(ota_.image_version, message->image_version.data, version_size);
-    if (ble_ota_port_begin(ota_.image_size) != 0) {
+    if (!od2_maintenance_granted(ota_.lease) || ble_ota_port_begin(ota_.image_size) != 0 ||
+        !od2_maintenance_granted(ota_.lease)) {
         od2_ble_ota_reset();
         return OD2_FAIL;
     }
@@ -82,8 +107,12 @@ od2_status_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *resu
         message->chunk_data.size == 0U || message->chunk_data.size > ota_.image_size - ota_.received) {
         return OD2_ERR_INVALID_ARG;
     }
+    if (!od2_maintenance_granted(ota_.lease)) {
+        od2_ble_ota_reset();
+        return OD2_ERR_INVALID_STATE;
+    }
     const size_t size = message->chunk_data.size;
-    if (ble_ota_port_write(message->chunk_data.data, size) != 0) {
+    if (ble_ota_port_write(message->chunk_data.data, size) != 0 || !od2_maintenance_granted(ota_.lease)) {
         od2_ble_ota_reset();
         return OD2_FAIL;
     }
@@ -95,36 +124,44 @@ od2_status_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *resu
 od2_status_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result)
 {
     (void)message;
+    if (ota_.committed)
+        return OD2_ERR_INVALID_STATE;
     uint8_t actual_sha256[32];
+    if (!od2_maintenance_granted(ota_.lease)) {
+        od2_ble_ota_reset();
+        return OD2_ERR_INVALID_STATE;
+    }
     if (result == NULL || !ota_.active || ota_.received != ota_.image_size ||
         ble_ota_port_hash_finish(actual_sha256) != 0 ||
         memcmp(actual_sha256, ota_.expected_sha256, sizeof(actual_sha256)) != 0) {
         od2_ble_ota_reset();
         return OD2_ERR_INVALID_CRC;
     }
-    if (ble_ota_port_end() != 0) {
+    if (!od2_maintenance_granted(ota_.lease) || ble_ota_port_end() != 0 || !od2_maintenance_granted(ota_.lease)) {
         od2_ble_ota_reset();
         return OD2_FAIL;
     }
     save_metadata(false);
-    if (ble_ota_port_set_boot() != 0) {
+    if (!od2_maintenance_granted(ota_.lease) || ble_ota_port_set_boot() != 0) {
         od2_ble_ota_reset();
         return OD2_FAIL;
     }
-    ota_.active = false;
-    *result     = 1U;
+    ota_.active    = false;
+    ota_.committed = true;
+    *result        = 1U;
     return OD2_OK;
 }
 
 void od2_ble_ota_reset(void)
 {
     ble_ota_port_abort();
+    od2_maintenance_release(ota_.lease);
     memset(&ota_, 0, sizeof(ota_));
 }
 
 bool od2_ble_ota_active(void)
 {
-    return ota_.active;
+    return ota_.lease != 0U && !ota_.committed;
 }
 
 void od2_ble_ota_confirm_running(void)

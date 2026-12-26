@@ -51,5 +51,9 @@ void od2_control_tick(uint32_t now_ms);
 void od2_control_complete_persistence(const od2_persist_request_t *request, od2_status_t error);
 /** @brief 是否有尚待结算的持久化事务。仅控制上下文。 */
 bool od2_control_pending(void);
+/** @brief 仅 Control 查询实际业务/反馈是否允许维护；检查不获取锁或授权。 */
+bool od2_control_maintenance_safe(uint32_t now_ms);
+/** @brief 仅 Control 在发布维护许可之前关闭软件普通命令和自动业务执行。 */
+void od2_control_maintenance_set(bool active);
 /** @brief 控制单写者更新手控童锁观察值。 */
 void od2_control_hand_lock(bool locked);

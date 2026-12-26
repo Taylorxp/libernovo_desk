@@ -54,6 +54,7 @@ static struct {
 } persistence_;
 static bool motion_ready_logged_;
 static bool pressure_protection_suppressed_;
+static bool maintenance_active_; /**< Control 独占软件运动准入，撤销后仍等后台释放。 */
 
 static od2_control_config_t app_stored_;
 static control_operation_t  desk_operation_;
@@ -725,6 +726,11 @@ static bool execute_command(const od2_command_t *command, bool publish)
         prv_record_command_history(command, OD2_OK, OD2_ERROR_NONE);
     }
     const uint32_t now_ms = io_->now_ms();
+    if (maintenance_active_ && command->type != OD2_CMD_STATE_QUERY && !od2_command_is_stop(command)) {
+        if (publish)
+            publish_result(command, OD2_ERR_INVALID_STATE, OD2_ERROR_BUSY);
+        return false;
+    }
     if (command->type != OD2_CMD_STATE_QUERY && !od2_command_is_stop(command) && od2_keyboard_is_homing()) {
         if (publish) {
             publish_result(command, OD2_ERR_INVALID_STATE, OD2_ERROR_HOMING_IN_PROGRESS);
@@ -966,6 +972,30 @@ static bool pressure_controls_are_idle(void)
     return !gear_active && !gear_operation_.active && !desk_operation_.active && !keyboard_operation_.active;
 }
 
+/** @brief 当前控制拍可进入或继续维护的条件；软件门禁不能证明外力不会推动机械。 */
+bool od2_control_maintenance_safe(uint32_t now_ms)
+{
+    od2_desk_snapshot_t     desk     = { 0 };
+    od2_keyboard_snapshot_t keyboard = { 0 };
+    od2_follow_status_t     follow   = { 0 };
+    /* 桌面静止查询 1 s；小桌板位置/速度按短周期反馈。超过窗口拒绝维护。 */
+    return !persistence_.pending && pressure_controls_are_idle() && !od2_keyboard_is_homing() &&
+           od2_pressure_guard_maintenance_safe() && od2_desk_service_snapshot(&desk) && desk.online &&
+           desk.height_valid && !desk.moving && (!desk.error_valid || desk.error_code == 0U) &&
+           now_ms - desk.sampled_ms <= 1500U && od2_keyboard_snapshot(&keyboard) && keyboard.online &&
+           keyboard.origin_valid && keyboard.position_valid && !keyboard.fault && !keyboard.moving &&
+           keyboard.current_loop_active && keyboard.velocity_sampled_ms != 0U &&
+           now_ms - keyboard.velocity_sampled_ms <= 500U && keyboard.position_sampled_ms != 0U &&
+           now_ms - keyboard.position_sampled_ms <= 500U && fabsf(keyboard.velocity_rpm) <= 0.01F &&
+           od2_follow_service_get_status(&follow) && !follow.cycle_active;
+}
+
+void od2_control_maintenance_set(bool active)
+{
+    maintenance_active_ = active;
+    od2_keyboard_suspend_auto_home(active);
+}
+
 /* 压力膜保护接管时取消旧运动、档位和当前随动周期，但不关闭随动模式开关。 */
 static void takeover_by_pressure_protection(const od2_pressure_guard_action_t *action, uint32_t now_ms)
 {
@@ -1120,7 +1150,8 @@ void od2_control_tick(uint32_t now_ms)
         (last_follow_service_ms_ == 0U || now_ms - last_follow_service_ms_ >= OD2_FOLLOW_ACTIVE_TICK_MS);
     /* 压力膜保护接管期间暂停随动调度，避免与急停和回升竞争。 */
     const bool service_follow =
-        follow_schedule != OD2_FOLLOW_SCHEDULE_OFF && !keyboard_manual_active && !pressure_active && follow_resumed &&
+        !maintenance_active_ && follow_schedule != OD2_FOLLOW_SCHEDULE_OFF && !keyboard_manual_active &&
+        !pressure_active && follow_resumed &&
         (immediate_follow_update || (follow_schedule == OD2_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE && desk_sample_changed) ||
          follow_heartbeat_due || active_follow_due);
     if (service_follow) {
@@ -1135,7 +1166,7 @@ void od2_control_tick(uint32_t now_ms)
     /* 取消路径与正常调度均经过同一终态消费入口。 */
     prv_service_follow_outcome();
     /* 保护事务进行中不推进档位，避免与急停竞争。 */
-    if (!pressure_active) {
+    if (!maintenance_active_ && !pressure_active) {
         od2_gear_tick();
     }
     publish_view();
@@ -1214,6 +1245,7 @@ bool od2_control_prepare(const od2_control_config_t *config, const od2_control_i
 /** @copydoc od2_control_activate */
 void od2_control_activate(bool persistence_online)
 {
+    maintenance_active_             = false;
     persistence_.online             = persistence_online;
     persistence_.pending            = false;
     motion_ready_logged_            = false;
@@ -1237,6 +1269,7 @@ void od2_control_activate(bool persistence_online)
 /** @copydoc od2_control_deactivate */
 void od2_control_deactivate(void)
 {
+    maintenance_active_ = false;
     persistence_.online = false;
     od2_pressure_guard_stop();
     pressure_protection_suppressed_ = false;

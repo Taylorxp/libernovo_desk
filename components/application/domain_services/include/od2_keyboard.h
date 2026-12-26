@@ -46,3 +46,6 @@ od2_status_t od2_keyboard_emergency_stop(void);
 
 /** 清除当前驱动可恢复的软件故障锁存。 */
 od2_status_t od2_keyboard_clear_fault(void);
+
+/** @brief 仅 Control 使用；维护期间不自动提交 HOME，反馈、紧急停止照常。 */
+void od2_keyboard_suspend_auto_home(bool suspend);

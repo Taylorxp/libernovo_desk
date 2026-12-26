@@ -153,7 +153,13 @@ int psa_hash_update(psa_hash_operation_t *op,const uint8_t *d,size_t n){assert(*
 int psa_hash_finish(psa_hash_operation_t *op,uint8_t *out,size_t n,size_t *len){
     assert(*op==1 && n==32);memset(out,7,n);*len=n;return -(fail==F_HASH);}
 int psa_hash_abort(psa_hash_operation_t *op){assert(op);++hashabort;return 0;}
-bool od2_exchange_read_view(od2_observation_t *s){*s=(od2_observation_t){.desk={.moving=moving},.desk_valid=true,.keyboard_valid=true};return true;}
+#include "od2_maintenance.h"
+static uint32_t lease_token;
+static od2_maintenance_phase_t lease_phase;
+uint32_t od2_maintenance_request(void){assert(lease_phase==OD2_MAINTENANCE_IDLE);++lease_token;lease_phase=moving?OD2_MAINTENANCE_DENIED:OD2_MAINTENANCE_GRANTED;return lease_token;}
+od2_maintenance_view_t od2_maintenance_read(void){return (od2_maintenance_view_t){lease_token,lease_phase};}
+bool od2_maintenance_granted(uint32_t t){return t&&t==lease_token&&lease_phase==OD2_MAINTENANCE_GRANTED;}
+void od2_maintenance_release(uint32_t t){if(t&&t==lease_token)lease_phase=OD2_MAINTENANCE_IDLE;}
 static bool ota;static unsigned nvs_step;static int missing;static size_t blob_len=6;
 static uint8_t data[6]={1,2,3,4,5,0xc1};
 od2_status_t storage_backend_open(storage_backend_session_t *s,const char *ns,storage_backend_access_t a){
@@ -203,7 +209,10 @@ static void image(void){
     assert(hashabort>=2 && aborts>=3 && boots==1 && metadata==1 && conf==0);
     fail=0;hash[0]=6;assert(!od2_ble_ota_begin(&m,&result) && !od2_ble_ota_chunk(&m,&result));
     assert(od2_ble_ota_finish(&m,&result)==OD2_ERR_INVALID_CRC && boots==1);hash[0]=7;
+    assert(!od2_ble_ota_begin(&m,&result));lease_phase=OD2_MAINTENANCE_REVOKED;
+    od2_ble_ota_poll();assert(!od2_ble_ota_active()&&lease_phase==OD2_MAINTENANCE_IDLE);
     assert(!od2_ble_ota_begin(&m,&result) && !od2_ble_ota_chunk(&m,&result) && !od2_ble_ota_finish(&m,&result));
+    assert(lease_phase==OD2_MAINTENANCE_GRANTED); /* boot selected: hold until reboot/stop */
     assert(boots==2 && metadata==2 && !od2_ble_ota_active());
     od2_ble_ota_confirm_running();assert(!marks && metadata==2);pending=true;
     fail=F_QUERY;od2_ble_ota_confirm_running();assert(!marks && metadata==2);

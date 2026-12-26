@@ -14,6 +14,7 @@
 #include "od2_desk_service.h"
 #include "od2_exchange.h"
 #include "od2_keyboard.h"
+#include "od2_maintenance.h"
 #include "od2_persist_jobs.h"
 #include "od2_tof_service.h"
 #include "od2_work_pool.h"
@@ -102,6 +103,23 @@ static void service_input(uint32_t period_ms)
     }
 }
 
+/** @brief 先关闭普通运动入口，再发放维护许可；撤销后等待持有者实际结束 SDK 操作。 */
+static void service_maintenance(uint32_t now)
+{
+    const od2_maintenance_view_t view = od2_maintenance_read();
+    if (view.phase == OD2_MAINTENANCE_REQUESTED) {
+        const bool allow = od2_control_maintenance_safe(now);
+        od2_control_maintenance_set(allow);
+        (void)od2_maintenance_decide(view.token, allow);
+    } else if (view.phase == OD2_MAINTENANCE_GRANTED || view.phase == OD2_MAINTENANCE_REVOKED) {
+        od2_control_maintenance_set(true);
+        if (view.phase == OD2_MAINTENANCE_GRANTED && !od2_control_maintenance_safe(now))
+            od2_maintenance_revoke(view.token);
+    } else {
+        od2_control_maintenance_set(false);
+    }
+}
+
 /** @copydoc od2_control_run */
 void od2_control_run(void *context)
 {
@@ -121,6 +139,8 @@ void od2_control_run(void *context)
         od2_desk_service_tick(now);
         od2_keyboard_tick(now);
         od2_control_tick(now);
+        if (started_)
+            service_maintenance(now);
         if (last_resource_ms == 0U || now - last_resource_ms >= 30000U) {
             last_resource_ms = now;
             APP_LOGD(
@@ -177,7 +197,10 @@ void od2_control_request_stop(void)
 {
     if (!started_)
         return;
-    started_ = false;
+    started_                          = false;
+    const od2_maintenance_view_t view = od2_maintenance_read();
+    od2_maintenance_revoke(view.token);
+    (void)od2_maintenance_decide(view.token, false);
     od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
 }
 

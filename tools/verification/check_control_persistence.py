@@ -54,7 +54,7 @@ HOST = r"""
 enum {CONTROL_FOLLOW_RESUME_DELAY_MS=2000, CONTROL_TICK_MS=10};
 static od2_command_history_t command_history_;
 static struct {bool pending,prewrite,publish,online;od2_command_t command;} persistence_;
-static bool motion_ready_logged_,homing;
+static bool motion_ready_logged_,homing,maintenance_active_;
 static uint32_t follow_resume_after_ms_;
 static control_operation_t desk_operation_,keyboard_operation_,gear_operation_,follow_operation_;
 static od2_control_config_t app_stored_;
@@ -122,6 +122,12 @@ int main(void){
     od2_command_t urgent_home=make(OD2_CMD_KEYBOARD_EMERGENCY_STOP,102,0);
     assert(execute_command(&urgent_home,true)&&kinds_dispatched[OD2_CMD_KEYBOARD_EMERGENCY_STOP]==1);
     homing=false;
+    maintenance_active_=true;
+    blocked=make(OD2_CMD_DESK_HEIGHT,103,800);
+    assert(!execute_command(&blocked,true)&&last_os==OD2_ERROR_BUSY);
+    urgent_home=make(OD2_CMD_KEYBOARD_EMERGENCY_STOP,104,0);
+    assert(execute_command(&urgent_home,true)&&kinds_dispatched[OD2_CMD_KEYBOARD_EMERGENCY_STOP]==2);
+    maintenance_active_=false;
     osal_delay_ticks(osal_ticks_from_ms(10));
     assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);persistence_.online=true;
     const od2_command_type_t scalars[]={OD2_CMD_KEYBOARD_SPEED,OD2_CMD_FOLLOW_SAFE_DISTANCE,

@@ -15,4 +15,6 @@ od2_status_t od2_ble_ota_chunk(const desk_ble_message_t *message, uint32_t *resu
 od2_status_t od2_ble_ota_finish(const desk_ble_message_t *message, uint32_t *result);
 void         od2_ble_ota_reset(void);
 bool         od2_ble_ota_active(void);
-void         od2_ble_ota_confirm_running(void);
+/** @brief 后台空闲轮次处理被 Control 作废的活跃许可。 */
+void od2_ble_ota_poll(void);
+void od2_ble_ota_confirm_running(void);

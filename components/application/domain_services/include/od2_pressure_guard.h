@@ -106,6 +106,9 @@ void od2_pressure_guard_apply_saved_level(uint16_t delta);
  */
 od2_status_t od2_pressure_guard_calibrate(uint8_t channel_index);
 
+/** @brief 仅 Control 检查没有防护事务与手动校准在途。 */
+bool od2_pressure_guard_maintenance_safe(void);
+
 /**
  * @brief 读取压力膜遥测快照，供串口协议状态帧跨任务使用。
  *

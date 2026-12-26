@@ -514,6 +514,13 @@ static const char *prv_phase_name(pressure_film_phase_t phase)
     }
 }
 
+/** @brief 仅在 Control 上下文读取保护/手动校准事务状态。 */
+bool od2_pressure_guard_maintenance_safe(void)
+{
+    return is_started_ && guard_.phase == PRESSURE_FILM_PHASE_IDLE && !guard_.manual_a.active &&
+           !guard_.manual_b.active;
+}
+
 /* 周期输出原始值、滤波值、基准和阶段，便于实机标定与验收。 */
 static void prv_log_status(uint32_t now_ms)
 {
