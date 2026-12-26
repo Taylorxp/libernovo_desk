@@ -71,6 +71,6 @@ with tempfile.TemporaryDirectory(prefix="od2-pressure-modules-") as folder:
     cc=shutil.which("gcc") or shutil.which("clang");assert cc
     exe=t/"test.exe"
     inc=[t,D,D/"include",R/"components/common/contracts/include",R/"components/middleware/osal/include"]
-    subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-sign-compare",*[f"-I{x}" for x in inc],str(t/"h.c"),str(t/"reference.c"),*[str(D/x) for x in ("od2_pressure_guard.c","od2_pressure_signal.c","od2_pressure_calibration.c")],str(R/"components/common/contracts/od2_contracts.c"),"-lm","-o",str(exe)],check=True,timeout=45)
+    subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-sign-compare",*[f"-I{x}" for x in inc],str(t/"h.c"),str(t/"reference.c"),*[str(D/x) for x in ("od2_pressure_guard.c","od2_pressure_signal.c","od2_pressure_calibration.c","od2_pressure_transaction.c")],str(R/"components/common/contracts/od2_contracts.c"),"-lm","-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=10)
 print("PASS: 5500 complete pressure guard ticks; identical raw/filter/baselines and takeover/stop/retract outputs.")
