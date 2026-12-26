@@ -7,6 +7,8 @@ idf_component_register(
         "ble/od2_ble_mesh.c"
         "ble/od2_ble_ota.c"
         "ble/od2_ble_protocol.c"
+        "ble/od2_ble_state_codec.c"
+        "ble/od2_ble_legacy_command.c"
         "ble/od2_ble_tx.c"
         "diagnostics/od2_console.c"
         "diagnostics/od2_control_console.c"
