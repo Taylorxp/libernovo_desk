@@ -13,7 +13,7 @@ void         od2_ble_stop(void);
 /**
  * @brief 向 USB 文本终端注册只在当前节点执行的 Mesh 退网命令。
  * @return 注册成功返回 `OD2_OK`，命令表无容量返回对应错误。
- * @note 必须在 `od2_console_start()` 前调用。
+ * @note 必须在 `od2_console_prepare()` 前调用。
  */
 od2_status_t od2_ble_register_console_commands(void);
 /** 异步提交 Mesh 退网请求；清理完成后恢复未配网广播。 */

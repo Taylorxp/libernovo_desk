@@ -304,3 +304,22 @@ ESP-IDF 自带 `esp_idf_size --archives` 分析 A 的 MAP；BSS、DATA 是归属
 | 局部直接依赖边（含 main 和 cJSON） | 80 | 72 |
 
 本次 ELF 取 .dram0.data 24647 B、.dram0.bss 91392 B、.iram0.vectors 1028 B、.iram0.text 82811 B；此前产物信息为历史记录，不虚构重新构建。组件口径含 main 及 cJSON，和历史仅自有组件的统计口径不同。未测堆低水位、栈高水位及实机周期、空口时延，不做最坏时延承诺。
+
+## 三次重构资源复核（b7667f7 → 50a4fbd）
+
+在相同 ESP-IDF 6.0.3 / ESP32-S3 默认配置下，正常 build 路径 reconfigure 后版本 v1.0.1-71-g50a4fbd：
+
+| 指标 | b7667f7 | 50a4fbd |
+|---|---:|---:|
+| 应用镜像 B | 920176 | 920000 |
+| 静态 DRAM B | 116039 | 115975 |
+| IRAM B | 83839 | 83839 |
+| 应用 worker | 6 | 6 |
+| 静态应用任务栈预算 B | 34816 | 34816 |
+| 本地 CMake 组件（含 main/cJSON） | 22 | 22 |
+| 本地直接依赖边 | 72 | 73 |
+| 自有 C/H | 152 | 189 |
+| 真实源目录 | 46 | 49 |
+| 源目录最深（从仓库根计） | 6 | 6 |
+
+静态 DRAM 为 .dram0.data 24,647 + .dram0.bss 91,328 B，IRAM 为 .iram0.vectors 1,028 + .iram0.text 82,811 B；净减 64 B 是静态布局结果，不是现场堆低水位。1,842 个有效 SDK 配置键逐项与 A 基线相同，分区二进制 SHA-256 不变。组件边增 1 是实际 Tasks→Access/Driver 及 Exchange 状态职责重组后的拓扑差异，不是增加循环依赖；Access→Tasks 已被禁止。源文件增加是明确状态/资源和算法模块，并没有新增目录深度上限、组件或线程；仍需测量 BLE/OTA/Mesh 并发实际周期、栈高水位和最低空闲堆。

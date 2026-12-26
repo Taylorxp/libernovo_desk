@@ -123,11 +123,11 @@ TOF 服务和板级输入提供采样值与时间；Control 在业务节拍内�
 
 [osal_worker](../components/middleware/osal/include/osal_worker.h) 管理静态 worker 的创建、唤醒、状态、栈查询与等待退出；状态查询/通知对正在关闭的句柄使用借用保护。回收必须等该行的业务入口主动返回、借出句柄归零，并由后端确认线程已挂起且不再是任何核的当前线程，之后才删除并释放设备，不强删运行中的线程。这个生命周期等待没有硬期限，不能替代 Control 的运动 STOP 契约。USB 的 `status` 按单表查询六行运行状态、优先级、静态栈与历史剩余栈，未启动行也可见。
 
-**单表生命周期。** 阶段依次为 POOLS → MOTOR → CONTROL → TOF → USB；只有前序阶段已经尝试才能进入后序（不要求成功），重试只启动缺失行。任务 ID、启动阶段、执行组、回收序号、资源、周期、心跳以及启停回调都来自同一份产品描述行；tasks 层只管理执行资源，产品装配回调和设备逻辑保持在原所有者。行政回收按 USB → Control → TOF → M0603 顺序处理应用组，再按慢池 → 快池回收后台组；Control 退出并排空偏好续接前不得回收后台组及设备。池必须先解绑全部成员，回收时以同一调度锁关闭新成员入场，线程自然返回后才复用 TCB。任何受管任务不得调用分组回收。未满足外部接入关闭、在途作业排空及独立机电安全条件时，不得调用行政回收；当前产品没有新增远程/USB 停机或重启命令，也没有自动全机重启/重新装配流程。分组回收是可链接的框架接口，生产默认路径不主动调用（链接器可移除未引用的协调函数）；主机用真实管理器及产品所有者适配验证该接口，不表示已完成实机停机。
+**单表生命周期。** 阶段依次为 POOLS → MOTOR → CONTROL → TOF → USB；只有前序阶段已经尝试才能进入后序（不要求成功），重试只启动缺失行。任务 ID、启动阶段、执行组、回收序号、资源、周期、心跳以及启停回调都来自同一份产品描述行；Tasks 管理器独占实际创建与回收，描述行回调只准备资源、请求退出及确认退出后释放；设备逻辑保持在原所有者。行政回收按 USB → Control → TOF → M0603 顺序处理应用组，再按慢池 → 快池回收后台组；Control 退出并排空偏好续接前不得回收后台组及设备。池必须先解绑全部成员，回收时以同一调度锁关闭新成员入场，线程自然返回后才复用 TCB。任何受管任务不得调用分组回收。未满足外部接入关闭、在途作业排空及独立机电安全条件时，不得调用行政回收；当前产品没有新增远程/USB 停机或重启命令，也没有自动全机重启/重新装配流程。分组回收是可链接的框架接口，生产默认路径不主动调用（链接器可移除未引用的协调函数）；主机用真实管理器及产品所有者适配验证该接口，不表示已完成实机停机。
 
-任务表的等待基准分别为 M0603/Control/慢池 10 ms、TOF 20 ms、快池 5 ms、USB 100 ms（D2 的 10 ms 期限仍优先）；不修改 Hand 或其它业务内部期限。六行在推进循环中记录单调时钟心跳；现有 app_main 在完成启动后约每秒检查一次，M0603、Control、TOF、快池初始诊断期限 3000 ms，慢池和 USB 因可能等待较久的 SDK/I/O 只观测不判超时。未创建/创建中/回收中不报警，单一启动代首次超时锁存，异常返回同样诊断；重启该行后复位。监测不新增任务、不修改业务动作或安全策略，不等同独立硬件看门狗；实际时限和安全响应仍需台架验收。
+任务表的等待基准分别为 M0603/Control/慢池 10 ms、TOF 20 ms、快池 5 ms、USB 100 ms（D2 的 10 ms 期限仍优先）；不修改 Hand 或其它业务内部期限。六行在推进循环中记录单调时钟心跳；现有 app_main 在完成启动后交给 Tasks 的监督循环，约每秒检查一次，M0603、Control、TOF、快池初始诊断期限 3000 ms，慢池和 USB 因可能等待较久的 SDK/I/O 只观测不判超时。未创建/创建中/回收中不报警，单一启动代首次超时锁存，异常返回同样诊断；重启该行后复位。监测不新增任务、不修改业务动作或安全策略，不等同独立硬件看门狗；实际时限和安全响应仍需台架验收。
 
-[od2_work_pool](../components/application/tasks/src/service_pool/od2_work_pool.c) 是固定槽调度机制，唯一只读成员表指定各成员的执行组、顺序、最小间隔与期限唤醒策略；诊断同表读取，不以编号范围推断执行组。组合根在开放客户端前独立启动快组与慢组，失败会记录降级；两个池栈各 8,192 字节。快组名义 Hand 10 ms、Direct 5 ms，Direct 可由 RX 通知提前唤醒，避免同一毫秒反复运行。到期 Hand 优先，单轮每成员最多推进一步，Hand 按实际开始时间安排下一拍，不积压或补扫过期输入。慢组按 OTA → Mesh → Prefs 顺序每轮各推进一步，任务通知可提前唤醒，空闲时最多等待名义 10 ms 再轮询。各成员分别记录调用数、最长步耗时（微秒）和最长相邻开始间隔（毫秒，包含成员之间的调度与执行等待），`status` 可查看 `od2_fast.hand/direct`、`od2_bg.ota/mesh/prefs` 的调度统计与两池的 `stack_free_bytes`。解除绑定要在池外调用；先禁止新回调，再等待当前步结束，不在调度锁内运行成员。名义周期不是硬截止：CPU 执行、日志、锁争用及 Flash/SDK 调用可拉长同组间隔；无超时的解绑等待不构成确定的停机时限。
+[od2_work_pool](../components/application/tasks/src/service_pool/od2_work_pool.c) 是固定槽调度机制，唯一只读成员表指定各成员的实际回调、执行组、顺序、最小间隔与期限唤醒策略；诊断同表读取，不以编号范围推断执行组。组合根在开放客户端前独立启动快组与慢组，失败会记录降级；两个池栈各 8,192 字节。快组名义 Hand 10 ms、Direct 5 ms，Direct 可由 RX 通知提前唤醒，避免同一毫秒反复运行。到期 Hand 优先，单轮每成员最多推进一步，Hand 按实际开始时间安排下一拍，不积压或补扫过期输入。慢组按 OTA → Mesh → Prefs 顺序每轮各推进一步，任务通知可提前唤醒，空闲时最多等待名义 10 ms 再轮询。各成员分别记录调用数、最长步耗时（微秒）和最长相邻开始间隔（毫秒，包含成员之间的调度与执行等待），`status` 可查看 `od2_fast.hand/direct`、`od2_bg.ota/mesh/prefs` 的调度统计与两池的 `stack_free_bytes`。解除绑定要在池外调用；先禁止新回调，再等待当前步结束，不在调度锁内运行成员。名义周期不是硬截止：CPU 执行、日志、锁争用及 Flash/SDK 调用可拉长同组间隔；无超时的解绑等待不构成确定的停机时限。
 
 - **Hand 路径：**快组 Hand 是手控扫描、消抖、组合键、长按和显示的唯一周期 owner，保留 GN1650 及本地童锁语义。成员共用执行栈但不移交业务状态所有权。手控到期优先于本轮 Direct；推进有限步骤而非处理到空才交还执行权。失采及实际扫描/停止时延须实测。
 - **Direct 路径：**快组 Direct 是请求映射、RX 重组、发送游标、事务回执与状态基线的 owner。除维护/强制状态续接外，每轮最多从 RX（或 OTA 完成）、通知、状态三个相位分别处理一项，若产生 TX 则在后续轮次从上次相位续接；一次 TX 步骤最多尝试一片，编码到自有固定缓冲，跨轮不借用调用方栈上的字段。内存不足重试（名义 5 ms，自整条消息开始计 100 ms 的重试窗口，不按每片重置）、全量分片间隔 100 ms 都续接为时间状态，不在快组内 sleep 等待。SDK 已返回成功且代次匹配的最后一片才推进状态基线；未取得完整 SDK 回执时不宣布传输完成。忙 TX/RX 租借及有限通知队列仍会使后续业务等待，不承诺无线急停的固定响应上界。后台作业完成后，Direct 回收对应结果并决定回复，而不是让 Flash worker 操作 GATT 发送游标。
@@ -167,3 +167,24 @@ TOF 服务和板级输入提供采样值与时间；Control 在业务节拍内�
 - 新接入：编解码、输入映射与输出消费通过 Exchange；使用既有命令无需 Core 修改。新增协议中没有的业务命令才扩展公共契约与 Core。
 - 新业务：在 Core/领域服务定义与仲裁，不允许直接依赖 Driver、BSP 或 SDK；现有设备能力可复用，缺失能力才在独立设备扩展实现。
 - 实际负向检查覆盖 Access→Core/Driver、Domain→Driver、Core→OSAL/Device、Preferences→Tasks、Device→Access；新增接入与替代 Desk 端口主机链接不含具体驱动或 Core。证明接口依赖与现有能力替换，非另一机型整机或新功能实机认证。
+
+## 三次重构：实际资源和任务所有权验收（自 b7667f7）
+
+本轮不是增加抽象目录，而是收回实际创建、运行和释放权。当前 B 风格的职责路径如下：
+
+| 层级 | 实际源码定位 | 专属责任 |
+|---|---|---|
+| BSP | [公开接口与私有实现](../components/bsp/README.md) | src/board_cfg.h 仅板级可见；UART/GPIO/I²C 原语、Desk UART1、Tray UART2 和供电桥、限位、键盘线路、压力 ADC、TOF、USB 分别拥有资源初始化/清理接口 |
+| Tasks | [src/core](../components/application/tasks/src/core/)、[src/io_tasks](../components/application/tasks/src/io_tasks/)、[src/control_task](../components/application/tasks/src/control_task/)、[src/service_pool](../components/application/tasks/src/service_pool/) | 6 个任务描述行、实际创建/回收、I/O 与 Control 循环、快慢池固定回调和资源诊断。Main 不持有任务表或周期调度 |
+| Access | [执行请求端口](../components/application/access/include/od2_access_executor.h)、[Legacy 映射](../components/application/access/ble/od2_ble_legacy_command.c)、[状态编码](../components/application/access/ble/od2_ble_state_codec.c) | 接入提供有界步与值映射；只能请求启用/停用/唤醒预定义成员，不持有任务描述、栈、优先级或注册任意回调 |
+| Exchange | [组件状态监督值](../components/application/exchange/od2_supervisor.c)、固定三路和观察值 | 共享状态/路由与故障值发布，不创建任务、不仲裁运动 |
+| Core | [命令历史](../components/application/core/od2_command_history.c)、[TOF 滤波](../components/application/core/od2_tof_filter.c)、档位及 Control | 业务单写者；历史 FIFO/指纹、三帧 TOF 新鲜度、中值独立上下文。Core 保留是否受理、何时输出和保护优先级 |
+| Domain | [压力信号](../components/application/domain_services/od2_pressure_signal.c)、[压力校准](../components/application/domain_services/od2_pressure_calibration.c)、Guard | 信号历史和候选基准独立，不读取全局 Guard；静止/故障/越限门控与停止回退事务仍由 Guard 唯一处理 |
+| Device / Driver | [M0603 助力](../components/drivers/m0603/m0603_assist.c)、[传输 FIFO/组帧](../components/drivers/m0603/m0603_transport.c)、M0603 link / 电机、JCB35N、GN1650、TOF | 电机与器件线协议、本地反馈和保护；仅接收唤醒函数或提供单步，不掌握执行资源 |
+| Network | [GATT](../components/services/network/od2_ble_gatt.c)、[Direct 广播](../components/services/network/od2_ble_advertising.c)、Host | GATT UUID/权限/缓冲、广播实例/配置归各自所有；Host 保留会话代次、MTU、订阅、维护、TX 及广播资格判断 |
+
+**生命周期契约：** Tasks 行先 prepare，成功才实际静态 create；失败时关闭入口并释放已准备资源。停止时 request_stop → 等待执行函数真实返回和跨核挂起 → join → release。不可借业务 STOP 冒充行政退出，不能强杀在途 I/O。BSP UART 删除失败进入待清理态，下一次初始化先重试删除；ADC 同样保留删除失败句柄。桥安全设置报告实际 GPIO 返回结果，供电/FAULT 失败尝试断桥及回收 UART2，软件成功不是物理安全证明。
+
+**扩展验收：** 新增兼容现有端口的设备，只改变 Driver/Device（物理接线变化由 BSP 处理、确需额外执行域才修改 Tasks）；新增同一产品命令契约的接入不修改 Core。新增基于现有设备能力的业务不改硬件驱动；新增真实产品能力仍需要明确扩展值契约和安全仲裁，不宣称任意新硬件只需改一个文件。依赖图仍为 DAG；新增门禁禁止 Access→Tasks、非 Tasks/OSAL 的实际 worker API、非 BSP 的板级 GPIO/UART/ADC/I²C 原生操作。未使用组件数量或目录深度作为完成指标。
+
+**明确未解决：** M0603 主文件仍含模式切换、回零、反馈分发及同步配置保存（P7 Flash），后续宜继续以有状态的窄端口拆分而非暴露全局 motor_；Control 长分发和接管续接、Guard 静止门控及 Host GAP/解绑维护仍有具体结构审查项。不能以 0 结构违规推导为所有模块已达到 B 的颗粒度；不在未经台架数据支持的情况下继续合并线程或改变实时/机电策略。
