@@ -17,14 +17,16 @@ def locate(filename):
 
 control = locate("od2_control.c").read_text(encoding="utf-8")
 task = locate("od2_control_task.c").read_text(encoding="utf-8")
+gear = locate("od2_gear.c").read_text(encoding="utf-8")
+rules = locate("od2_motion_rules.h").read_text(encoding="utf-8")
 functions = ["prv_command_fingerprint", "prv_find_command_history", "prv_record_command_history",
              "desk_motion_ready","is_reserved_gear_command","prv_state_change_mask",
              "is_tracked_desk_command","is_tracked_keyboard_command","is_desk_motion","is_manual_motion",
-             "is_follow_command","prepare_gear","finish_effects","after_dispatch","execute_command",
+             "is_follow_command","od2_gear_prepare_save","od2_gear_apply_saved","finish_effects","after_dispatch","execute_command",
              "od2_control_complete_persistence","od2_control_pending","od2_control_process","service_persistence","service_input"]
 parts = []
 for name in functions:
-    found = re.search(r"^(?:static[ \t]+)?[A-Za-z_]\w*[ \t]+\*?[ \t]*\b" + name + r"\s*\([^;{}]*\)\s*\{.*?^}",task if name in ("service_persistence","service_input") else control,re.M|re.S)
+    found = re.search(r"^(?:static[ \t]+)?(?:inline[ \t]+)?[A-Za-z_]\w*[ \t]+\*?[ \t]*\b" + name + r"\s*\([^;{}]*\)\s*\{.*?^}",task if name in ("service_persistence","service_input") else gear if name.startswith("od2_gear_") else rules if name=="is_desk_motion" else control,re.M|re.S)
     if not found:
         raise RuntimeError(f"Cannot locate real production function {name}")
     parts.append(found.group())
@@ -73,7 +75,7 @@ static bool od2_keyboard_snapshot(od2_keyboard_snapshot_t*out){out->online=true;
 static bool od2_keyboard_is_homing(void){return homing;}
 static bool od2_pressure_guard_blocks_command(const od2_command_t*c){(void)c;return false;}
 static void abandon_follow_after_replacement(od2_command_type_t t){(void)t;}
-static void abandon_gear_after_replacement(od2_command_type_t t){(void)t;}
+static void od2_gear_abandon(od2_command_type_t t){(void)t;}
 static void publish_view(void){}
 static void publish_state_changed(uint32_t n){(void)n;}
 static void note_hand_gear_save(uint8_t gear){(void)gear;++notes;}

@@ -1,0 +1,62 @@
+"""Drive the actual isolated gear sequence with controlled device feedback; no motor or SDK."""
+from pathlib import Path
+import tempfile,shutil,subprocess
+R=Path(__file__).resolve().parents[2]; C=R/'components'
+H=r"""
+#include <assert.h>
+#include "od2_gear.h"
+#include "od2_desk_service.h"
+#include "od2_keyboard.h"
+#include "od2_follow_service.h"
+static od2_desk_snapshot_t desk={.online=true,.height_valid=true,.height_mm=650,.sampled_ms=1};
+static od2_keyboard_snapshot_t keyboard={.online=true,.origin_valid=true,.current_loop_active=true,.position_mm=50,.position_sampled_ms=1};
+static od2_follow_status_t follow={.follow_height_delta_mm=20};
+static unsigned now=1,desk_outputs,key_outputs,terminal,changed;static bool active;
+static od2_status_t result;static uint32_t reason;static float last_target;
+static uint32_t stamp(void){return now;}
+static bool action(uint32_t *started){if(started)*started=1;return active;}
+static void finish(od2_status_t e,uint32_t r){if(active){++terminal;result=e;reason=r;active=false;}}
+static void change(void){++changed;}
+bool od2_desk_service_snapshot(od2_desk_snapshot_t *out){*out=desk;return true;}
+bool od2_keyboard_snapshot(od2_keyboard_snapshot_t *out){*out=keyboard;return true;}
+bool od2_follow_service_get_status(od2_follow_status_t *out){*out=follow;return true;}
+bool od2_keyboard_is_ready(void){return keyboard.origin_valid;}
+float od2_keyboard_command_max_mm(void){return 225;}
+od2_status_t od2_desk_service_handle(const od2_command_t *c){++desk_outputs;if(c->type==OD2_CMD_DESK_HEIGHT)desk.moving=true;return OD2_OK;}
+od2_status_t od2_keyboard_handle(const od2_command_t *c){++key_outputs;if(c->type==OD2_CMD_KEYBOARD_POSITION){last_target=c->float_value;keyboard.moving=true;}return OD2_OK;}
+od2_status_t od2_keyboard_stop_motion(void){++key_outputs;keyboard.moving=false;return OD2_OK;}
+static od2_control_snapshot_t state(void){od2_control_snapshot_t s={0};od2_gear_fill(&s);return s;}
+int main(void){
+    const od2_gear_io_t io={stamp,action,finish,change};uint16_t h[]={650,1030,770,800},v[]={0,800,1600,2250};
+    od2_gear_configure(h,v,&io);
+    assert(od2_gear_start(0)==OD2_ERR_INVALID_ARG);
+    assert(od2_gear_start(2)==OD2_OK && key_outputs==1 && last_target==0 && desk_outputs==0);
+    active=true;assert(state().gear_phase==1 && od2_gear_keyboard_leg());
+    now=101;keyboard.position_mm=1;keyboard.moving=false;keyboard.position_sampled_ms=now;
+    od2_gear_tick();assert(desk_outputs==1 && state().gear_phase==2);
+    now=200;desk.height_mm=1030;desk.moving=false;desk.sampled_ms=now;
+    od2_gear_tick();assert(key_outputs==2 && last_target==80 && state().gear_phase==3);
+    now=300;keyboard.position_mm=80;keyboard.moving=false;keyboard.position_sampled_ms=now;
+    od2_gear_tick();assert(!od2_gear_active() && terminal==1&&result==OD2_OK&&!reason);
+    follow.follow_enabled=true;
+    assert(od2_gear_start(3)==OD2_OK&&desk_outputs==2&&key_outputs==2);active=true;
+    od2_gear_abandon(OD2_CMD_DESK_HEIGHT);assert(!od2_gear_active()&&terminal==2&&key_outputs==2);
+    follow.follow_enabled=false;desk.height_mm=650;desk.moving=false;
+    assert(od2_gear_start(2)==OD2_OK);active=true;keyboard.fault=true;
+    od2_gear_tick();assert(terminal==3&&result==OD2_FAIL&&!od2_gear_active());
+    od2_persist_request_t request={.type=OD2_CMD_DESK_GEAR_SAVE};
+    keyboard.fault=false;keyboard.position_mm=23.5f;desk.height_mm=799;
+    assert(od2_gear_prepare_save(2,&request)==OD2_OK&&request.heights[1]==799&&request.positions[1]==23.5f);
+    assert(state().gear_heights_mm[1]==1030);od2_gear_apply_saved(&request);
+    assert(state().gear_heights_mm[1]==799&&state().gear_keyboard_mm[1]==23.5f&&changed>0);
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory(prefix="od2-gear-") as d:
+    t=Path(d);(t/'h.c').write_text(H,encoding='utf-8')
+    (t/'app_log.h').write_text('#pragma once\n'.replace('\\n','\n')+''.join(f'#define APP_LOG{k}(tag,...) ((void)(tag))\n'.replace('\\n','\n') for k in 'EWID'),encoding='utf-8')
+    exe=t/'h.exe';cc=shutil.which('gcc') or shutil.which('clang');assert cc
+    inc=[t,C/'application/core',*C.rglob('include')]
+    subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable',*[f'-I{x}' for x in inc],str(t/'h.c'),str(C/'application/core/od2_gear.c'),'-lm','-o',str(exe)],check=True,timeout=45)
+    subprocess.run([str(exe)],check=True,timeout=10)
+print('PASS: production gear sequence owner, retract/desk/extend, follow ownership, cancellation/fault and durable table.')
