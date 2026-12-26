@@ -4,3 +4,8 @@ sdkconfig.old
 .vscode/
 # CI 发布产物仅保存在流水线制品中，避免提交到源码仓库。
 release/
+# AI / Agent 工具状态目录
+.comet/
+.codex/
+.claude/
+.agents/
