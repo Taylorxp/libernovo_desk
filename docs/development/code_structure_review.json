@@ -3,9 +3,9 @@
   "review_scope": "按当前自有文件的归一化指纹和逐项职责复核；相同口径 A 基线存在 75 个候选，实际数量由 dev static 输出。",
   "files": {
     "components/application/access/ble/od2_ble_mesh.c": {
-      "sha256": "6c3114d4e1e150d17e59ed3a3420ab35c0a861988d625a272aae127bde3c125c",
+      "sha256": "bd0546d81d184e9bb07b739a874a990daadfaa2a6b04dcaa6169a4a5fa1c813f",
       "findings": {
-        "state": "应用独占 TID 去重和重发窗口；退网和直连时序保留原临界区。SDK 模型与配网结构均已迁入网络端口。"
+        "state": "SDK BTC 回调只拥有入站 TID 历史和受限事件发布；实际队列接纳后才记 TID，冲突载荷无回复；慢组唯一推进共存、退网、配网重试与广播。代次在复位回调推进，已入 SDK 的调用无法撤销。"
       }
     },
     "components/application/access/ble/od2_ble_protocol.c": {

@@ -100,6 +100,7 @@ int mesh_port_broadcast(uint16_t k,uint8_t *p,size_t l){
 }
 bool od2_work_pool_bind(od2_work_slot_t id,od2_work_step_t cb){assert(id==OD2_WORK_MESH && !slow);slow=cb;return true;}
 void od2_work_pool_unbind(od2_work_slot_t id){assert(id==OD2_WORK_MESH && slow);slow=NULL;}
+void od2_work_pool_kick(void){assert(!depth);}
 void od2_exchange_open(od2_endpoint_t id,bool state){assert(id==OD2_ENDPOINT_MESH);opened=state;}
 bool od2_exchange_take_gear(od2_mesh_gear_event_t *out){if(!gear)return false;gear=false;out->gear=2;return true;}
 bool od2_exchange_command(const od2_command_t *c){
@@ -110,20 +111,21 @@ void od2_supervisor_record(od2_component_t c,od2_status_t e){assert(c==OD2_COMPO
 static void tick(uint32_t t){now=t;slow(now);}
 static void mesh(void){
     assert(od2_ble_mesh_start()==OD2_OK && starts==1 && enabled==1 && slow && opened);
-    od2_ble_mesh_set_direct_connection(true);assert(paused==1);
-    od2_ble_mesh_set_direct_connection(false);assert(enabled==2);
+    od2_ble_mesh_set_direct_connection(true);assert(paused==0);tick(0);assert(paused==1);
+    od2_ble_mesh_set_direct_connection(false);assert(enabled==1);tick(0);assert(enabled==2);
     prov=true;hooks->provisioning(MESH_PORT_PROVISIONED);
     uint8_t raw[7];assert(ble_mesh_gear_encode(BLE_MESH_GEAR_PACKET_SET,37,2,raw,7));
     mesh_port_packet_t p={.source=17,.data=raw,.length=7,.local=true};
     hooks->received(NULL);hooks->received(&p);p.local=false;p.length=6;hooks->received(&p);
     assert(!cmd && !replies);p.length=7;hooks->received(&p);hooks->received(&p);
     assert(cmd==1 && replies==2);admit=false;raw[1]=38;hooks->received(&p);assert(cmd==2 && replies==2);
-    hooks->received(&p);assert(cmd==2 && replies==3); /* Existing dedup recorded before routing. */
+    hooks->received(&p);assert(cmd==3 && replies==2); /* A full queue never records a false acceptance. */
+    admit=true;hooks->received(&p);assert(cmd==4&&replies==3);hooks->received(&p);assert(cmd==4&&replies==4);raw[6]=3;hooks->received(&p);assert(cmd==4&&replies==4);raw[6]=2;
     gear=true;bound=false;tick(0);assert(!tx);gear=bound=true;tick(5);assert(tx==1 && last[1]==1);
     for(unsigned i=1;i<=4;i++){tick(5+i*200-1);assert(tx==i);tick(5+i*200);assert(tx==i+1);}
     tick(4000);assert(tx==5);assert(od2_ble_mesh_request_reset()==0);tick(4001);assert(resets==1);
     assert(!od2_ble_mesh_take_reset_success());prov=false;hooks->provisioning(MESH_PORT_RESET);
-    assert(od2_ble_mesh_take_reset_success() && !od2_ble_mesh_take_reset_success());
+    assert(!od2_ble_mesh_take_reset_success());tick(4001);assert(od2_ble_mesh_take_reset_success() && !od2_ble_mesh_take_reset_success());
     tick(6000);assert(enabled==2);tick(6001);assert(enabled==3);
     od2_ble_mesh_stop();assert(stops==1 && !slow && !opened);
 }

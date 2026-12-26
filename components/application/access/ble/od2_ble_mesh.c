@@ -6,6 +6,7 @@
 #include "od2_work_pool.h"
 #include "osal_api.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -61,6 +62,7 @@ _Static_assert(BLE_MESH_GEAR_PAYLOAD_LEN == MESH_PORT_SET_MIN_LENGTH, "Mesh wire
 
 typedef struct mesh_recent_entry {
     uint16_t source;
+    uint8_t  gear;
     uint32_t tid;
 } mesh_recent_entry_t;
 
@@ -68,6 +70,7 @@ typedef struct mesh_broadcast_state {
     uint8_t  payload[BLE_MESH_GEAR_PAYLOAD_LEN];
     uint32_t tid;
     uint32_t due_ms;
+    uint32_t generation;
     uint16_t app_idx;
     uint8_t  remaining;
 } mesh_broadcast_state_t;
@@ -79,7 +82,7 @@ typedef enum mesh_reset_phase {
 } mesh_reset_phase_t;
 
 static const char *TAG = "od2_mesh";
-static bool        initialized_;
+static atomic_bool initialized_;
 static uint8_t     uuid_[OD2_MESH_UUID_LENGTH] = { 0x32U, 0x10U };
 /* Mesh 配网名称使用独立前缀，缓冲区容纳 "ODM_"、12 位 MAC 和终止符。 */
 static char                   mesh_device_name_[17];
@@ -91,22 +94,32 @@ static uint32_t               last_prov_retry_ms_;
 static uint32_t               provisioning_due_ms_;
 static bool                   provisioning_pending_;
 static bool                   direct_connection_active_;
+static bool                   direct_applied_;
+static bool                   reset_event_pending_;
+static bool                   provision_event_pending_;
+static bool                   latest_provisioned_;
+static uint32_t               reset_event_ms_;
+static uint32_t               mesh_generation_;
 static osal_critical_t        reset_lock_ = OSAL_CRITICAL_INITIALIZER;
 static mesh_reset_phase_t     reset_phase_;
 static bool                   reset_success_pending_;
 static mesh_broadcast_state_t broadcast_;
 
-/* 按源地址和 TID 去重，重复消息只回状态而不再次执行。 */
-static bool accept_tid(uint16_t source, uint32_t tid)
+/** @brief SDK 接收回调查询已进入本地队列的 TID；不会记录拒绝。 */
+static const mesh_recent_entry_t *seen_tid(uint16_t source, uint32_t tid)
 {
     for (size_t index = 0U; index < MESH_RECENT_COUNT; ++index) {
-        if (recent_[index].source == source && recent_[index].tid == tid) {
-            return false;
-        }
+        if (recent_[index].source == source && recent_[index].tid == tid)
+            return &recent_[index];
     }
-    recent_[recent_next_] = (mesh_recent_entry_t){ .source = source, .tid = tid };
+    return NULL;
+}
+
+/** @brief 只在实际 Exchange 接纳后记录去重标记；SDK 回调是唯一 owner。 */
+static void remember_tid(uint16_t source, uint32_t tid, uint8_t gear)
+{
+    recent_[recent_next_] = (mesh_recent_entry_t){ .source = source, .tid = tid, .gear = gear };
     recent_next_          = (uint8_t)((recent_next_ + 1U) % MESH_RECENT_COUNT);
-    return true;
 }
 
 /* 返回档位状态给发送方，表示命令已进入本地控制队列。 */
@@ -142,17 +155,20 @@ static void clear_broadcast_state(bool reset_tid)
 static void transmit_gear_broadcast(uint8_t attempt)
 {
     uint8_t  payload[BLE_MESH_GEAR_PAYLOAD_LEN];
-    uint32_t tid     = 0U;
-    uint16_t app_idx = 0U;
+    uint32_t tid        = 0U;
+    uint32_t generation = 0U;
+    uint16_t app_idx    = 0U;
 
     osal_critical_enter(&reset_lock_);
-    if (broadcast_.remaining == 0U) {
+    if (broadcast_.remaining == 0U || broadcast_.generation != mesh_generation_ || reset_event_pending_ ||
+        reset_phase_ != MESH_RESET_IDLE) {
         osal_critical_exit(&reset_lock_);
         return;
     }
     memcpy(payload, broadcast_.payload, sizeof(payload));
-    tid     = broadcast_.tid;
-    app_idx = broadcast_.app_idx;
+    tid        = broadcast_.tid;
+    generation = broadcast_.generation;
+    app_idx    = broadcast_.app_idx;
     osal_critical_exit(&reset_lock_);
 
     const od2_status_t error = mesh_port_broadcast(app_idx, payload, sizeof(payload));
@@ -163,7 +179,8 @@ static void transmit_gear_broadcast(uint8_t attempt)
     const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
     osal_critical_enter(&reset_lock_);
     /* 发送期间若被新档位或复位替换，不能修改新事务的剩余次数。 */
-    if (broadcast_.remaining != 0U && memcmp(broadcast_.payload, payload, sizeof(payload)) == 0) {
+    if (broadcast_.remaining != 0U && broadcast_.generation == generation && mesh_generation_ == generation &&
+        memcmp(broadcast_.payload, payload, sizeof(payload)) == 0) {
         --broadcast_.remaining;
         broadcast_.due_ms = broadcast_.remaining != 0U ? now_ms + MESH_BROADCAST_INTERVAL_MS : 0U;
     }
@@ -187,6 +204,10 @@ static void gear_event_callback(const od2_mesh_gear_event_t *gear_event)
     bool     encoded_ok = false;
 
     osal_critical_enter(&reset_lock_);
+    if (reset_event_pending_ || reset_phase_ != MESH_RESET_IDLE) {
+        osal_critical_exit(&reset_lock_);
+        return;
+    }
     if (++tx_tid_ == 0U) {
         ++tx_tid_;
     }
@@ -194,10 +215,11 @@ static void gear_event_callback(const od2_mesh_gear_event_t *gear_event)
     encoded_ok = ble_mesh_gear_encode(BLE_MESH_GEAR_PACKET_SET, tid, gear_event->gear, encoded, sizeof(encoded));
     if (encoded_ok) {
         broadcast_ = (mesh_broadcast_state_t){
-            .tid       = tid,
-            .due_ms    = 0U,
-            .app_idx   = bound_key,
-            .remaining = MESH_BROADCAST_ATTEMPTS,
+            .tid        = tid,
+            .due_ms     = 0U,
+            .generation = mesh_generation_,
+            .app_idx    = bound_key,
+            .remaining  = MESH_BROADCAST_ATTEMPTS,
         };
         memcpy(broadcast_.payload, encoded, sizeof(encoded));
     }
@@ -217,6 +239,13 @@ static void gear_event_callback(const od2_mesh_gear_event_t *gear_event)
 /* 处理 Vendor Model 下行档位命令。 */
 static void model_callback(const mesh_port_packet_t *packet_view)
 {
+    if (!initialized_)
+        return;
+    osal_critical_enter(&reset_lock_);
+    const bool closing = reset_event_pending_ || reset_phase_ != MESH_RESET_IDLE;
+    osal_critical_exit(&reset_lock_);
+    if (closing)
+        return;
     if (packet_view == NULL || packet_view->source == 0U) {
         APP_LOGW(TAG, "Mesh gear RX ignored reason=missing_context");
         return;
@@ -232,7 +261,12 @@ static void model_callback(const mesh_port_packet_t *packet_view)
             (unsigned)packet_view->length);
         return;
     }
-    if (!accept_tid(packet_view->source, packet.tid)) {
+    const mesh_recent_entry_t *prior = seen_tid(packet_view->source, packet.tid);
+    if (prior != NULL) {
+        if (prior->gear != packet.gear) {
+            APP_LOGW(TAG, "Mesh gear RX conflicting TID");
+            return;
+        }
         APP_LOGW(
             TAG, "Mesh gear RX duplicate source=0x%04x tid=%lu gear=%u", (unsigned)packet_view->source,
             (unsigned long)packet.tid, (unsigned)packet.gear);
@@ -255,39 +289,68 @@ static void model_callback(const mesh_port_packet_t *packet_view)
             (unsigned)packet_view->source, (unsigned)packet.gear, (unsigned long)packet.tid, (int)routed);
         return;
     }
+    remember_tid(packet_view->source, packet.tid, packet.gear);
     APP_LOGI(
         TAG, "Mesh gear command queued source=0x%04x gear=%u tid=%lu", (unsigned)packet_view->source,
         (unsigned)packet.gear, (unsigned long)packet.tid);
     send_status(packet_view, packet.tid, packet.gear);
 }
 
-/* 配网事件仅记录状态，不阻塞协议栈回调。 */
+/** @brief SDK 回调只提交事件和代次，新网络立即作废旧广播。 */
 static void prov_callback(mesh_port_event_t event)
 {
+    if (!initialized_)
+        return;
+    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
+    osal_critical_enter(&reset_lock_);
     if (event == MESH_PORT_PROVISIONED) {
-        provisioning_pending_ = false;
-        od2_supervisor_record(OD2_COMPONENT_MESH, OD2_OK);
-        APP_LOGI(TAG, "Mesh provisioning complete");
+        provision_event_pending_ = true;
+        latest_provisioned_      = true;
     } else if (event == MESH_PORT_RESET) {
-        clear_broadcast_state(true);
+        ++mesh_generation_;
+        reset_event_pending_ = true;
+        reset_event_ms_      = now_ms;
+        latest_provisioned_  = false;
+        /* 同一 SDK BTC 回调域拥有入站去重，复位不由慢池清理该历史。 */
         memset(recent_, 0, sizeof(recent_));
-        recent_next_          = 0U;
-        provisioning_pending_ = true;
-        const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
-        last_prov_retry_ms_   = now_ms;
-        provisioning_due_ms_  = now_ms + MESH_PROVISION_SETTLE_MS;
-        bool requested        = false;
-        osal_critical_enter(&reset_lock_);
+        recent_next_ = 0U;
+    }
+    osal_critical_exit(&reset_lock_);
+    od2_work_pool_kick();
+}
+
+/** @brief 慢执行成员消费事件并更新配网、复位与广播业务状态。 */
+static void service_provision_events(void)
+{
+    osal_critical_enter(&reset_lock_);
+    const bool     reset       = reset_event_pending_;
+    const bool     provisioned = provision_event_pending_ && latest_provisioned_;
+    const uint32_t reset_ms    = reset_event_ms_;
+    reset_event_pending_       = false;
+    provision_event_pending_   = false;
+    bool requested             = false;
+    if (reset) {
         requested    = reset_phase_ != MESH_RESET_IDLE;
         reset_phase_ = MESH_RESET_IDLE;
-        if (requested) {
+        if (requested)
             reset_success_pending_ = true;
-        }
-        osal_critical_exit(&reset_lock_);
+    }
+    osal_critical_exit(&reset_lock_);
+    if (reset) {
+        clear_broadcast_state(true);
+        provisioning_pending_ = true;
+        last_prov_retry_ms_   = reset_ms;
+        provisioning_due_ms_  = reset_ms + MESH_PROVISION_SETTLE_MS;
         od2_supervisor_record(OD2_COMPONENT_MESH, OD2_OK);
         APP_LOGI(
             TAG, "Mesh network reset complete requested=%u provisioning_delay_ms=%u", (unsigned)requested,
             (unsigned)MESH_PROVISION_SETTLE_MS);
+    }
+    if (provisioned) {
+        provisioning_pending_ = false;
+        provisioning_due_ms_  = 0U;
+        od2_supervisor_record(OD2_COMPONENT_MESH, OD2_OK);
+        APP_LOGI(TAG, "Mesh provisioning complete");
     }
 }
 
@@ -311,6 +374,8 @@ od2_status_t od2_ble_mesh_request_reset(void)
         accepted               = true;
     }
     osal_critical_exit(&reset_lock_);
+    if (accepted)
+        od2_work_pool_kick();
     APP_LOGI(TAG, "Mesh leave request queued accepted=%u", (unsigned)accepted);
     return OD2_OK;
 }
@@ -394,9 +459,15 @@ od2_status_t od2_ble_mesh_start(void)
     if (mesh_port_set_name(mesh_device_name_) != OD2_OK) {
         APP_LOGW(TAG, "Mesh device name setup failed");
     }
-    initialized_              = true;
+    osal_critical_enter(&reset_lock_);
     direct_connection_active_ = false;
-    od2_status_t prov_error   = OD2_OK;
+    direct_applied_           = false;
+    reset_event_pending_      = false;
+    provision_event_pending_  = false;
+    ++mesh_generation_;
+    osal_critical_exit(&reset_lock_);
+    initialized_            = true;
+    od2_status_t prov_error = OD2_OK;
     if (!mesh_port_provisioned()) {
         prov_error            = mesh_port_enable_provisioning();
         provisioning_pending_ = prov_error != OD2_OK;
@@ -414,14 +485,18 @@ void od2_ble_mesh_stop(void)
     if (!initialized_) {
         return;
     }
+    initialized_ = false;
     od2_work_pool_unbind(OD2_WORK_MESH);
     mesh_port_stop();
-    initialized_ = false;
     clear_broadcast_state(false);
-    provisioning_pending_     = false;
-    direct_connection_active_ = false;
-    provisioning_due_ms_      = 0U;
+    provisioning_pending_ = false;
+    provisioning_due_ms_  = 0U;
     osal_critical_enter(&reset_lock_);
+    direct_connection_active_ = false;
+    direct_applied_           = false;
+    reset_event_pending_      = false;
+    provision_event_pending_  = false;
+    ++mesh_generation_;
     reset_phase_           = MESH_RESET_IDLE;
     reset_success_pending_ = false;
     osal_critical_exit(&reset_lock_);
@@ -445,23 +520,38 @@ static void service_gear_broadcast(uint32_t now_ms)
     }
 }
 
+/** @brief Direct 回调只发布最新连接状态；不得直接调用 Mesh SDK。 */
 void od2_ble_mesh_set_direct_connection(bool connected)
 {
-    if (!initialized_) {
+    if (!initialized_)
         return;
-    }
     osal_critical_enter(&reset_lock_);
     const bool changed        = direct_connection_active_ != connected;
     direct_connection_active_ = connected;
     osal_critical_exit(&reset_lock_);
-    if (!changed || mesh_port_provisioned()) {
+    if (changed)
+        od2_work_pool_kick();
+}
+
+/** @brief 慢池推进 Direct/Mesh 共存。退网后的静默期不被断连绕过。 */
+static void service_direct_link(void)
+{
+    osal_critical_enter(&reset_lock_);
+    const bool connected = direct_connection_active_;
+    const bool resetting = reset_event_pending_ || reset_phase_ != MESH_RESET_IDLE;
+    osal_critical_exit(&reset_lock_);
+    if (resetting || connected == direct_applied_)
         return;
-    }
+    direct_applied_ = connected;
+    if (mesh_port_provisioned())
+        return;
     if (connected) {
         const od2_status_t error = mesh_port_pause_adv();
         APP_LOGI(TAG, "Mesh PB-ADV paused while direct BLE connected result=%s", od2_status_name(error));
         return;
     }
+    if (provisioning_due_ms_ != 0U)
+        return;
     const od2_status_t error = mesh_port_enable_provisioning();
     provisioning_pending_    = error != OD2_OK;
     APP_LOGI(TAG, "Mesh PB-ADV resumed after direct BLE disconnect result=%s", od2_status_name(error));
@@ -472,6 +562,8 @@ void od2_ble_mesh_tick(uint32_t now_ms)
     if (!initialized_) {
         return;
     }
+    service_provision_events();
+    service_direct_link();
     od2_mesh_gear_event_t event;
     if (od2_exchange_take_gear(&event)) {
         gear_event_callback(&event);
