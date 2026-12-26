@@ -4,9 +4,9 @@
  */
 #include "od2_ble_ota_internal.h"
 
-#include <stdio.h>
 #include <string.h>
 
+#include "app_log.h"
 #include "ble_ota_port.h"
 #include "desk_ble_frame.h"
 #include "od2_maintenance.h"
@@ -23,6 +23,7 @@ typedef struct ota_state {
     char     image_version[65];
 } ota_state_t;
 
+static const char *TAG = "od2_ble_ota";
 static ota_state_t ota_;
 
 /** @brief 非阻塞等待 Control 发放许可，不能使用旧快照自行批准。 */
@@ -45,17 +46,48 @@ void od2_ble_ota_poll(void)
         od2_ble_ota_reset();
 }
 
-/* 保存 OTA 事务元数据，供重启后诊断和镜像确认。 */
+/**
+ * @brief 记录元数据写入失败的阶段和原始错误，不改变 OTA SDK 执行结果。
+ * @param confirmed true 为启动确认阶段，false 为待启动阶段。
+ * @param stage 失败步骤。
+ * @param error 存储返回值。
+ */
+static void report_metadata_error(bool confirmed, const char *stage, od2_status_t error)
+{
+    if (error != OD2_OK) {
+        APP_LOGW(
+            TAG, "OTA metadata %s failed at %s: error=0x%x", confirmed ? "confirm" : "pending", stage, (unsigned)error);
+    }
+}
+
+/**
+ * @brief 待启动时记录完整身份；新镜像确认时只更新标志，不从本次 RAM 恢复前代身份。
+ * @param confirmed true 仅更新 confirmed；false 同时写当前请求的 update_id/version。
+ * @note 保持历史键、类型、待启动写入顺序及尽力提交策略；元数据不是 SDK 启动分区事务。
+ */
 static void save_metadata(bool confirmed)
 {
     storage_backend_session_t session = { 0 };
-    if (storage_backend_open(&session, "od2_ota", STORAGE_BACKEND_READ_WRITE) == OD2_OK) {
-        (void)storage_backend_set_u8(STORAGE_BACKEND_RECORD(&session, "confirmed"), confirmed ? 1U : 0U);
-        (void)storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "update_id"), ota_.update_id);
-        (void)storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "version"), ota_.image_version);
-        (void)storage_backend_commit(&session);
-        storage_backend_close(&session);
+    const od2_status_t        opened  = storage_backend_open(&session, "od2_ota", STORAGE_BACKEND_READ_WRITE);
+    if (opened != OD2_OK) {
+        report_metadata_error(confirmed, "open", opened);
+        return;
     }
+
+    const od2_status_t flag_error =
+        storage_backend_set_u8(STORAGE_BACKEND_RECORD(&session, "confirmed"), confirmed ? 1U : 0U);
+    report_metadata_error(confirmed, "confirmed", flag_error);
+    if (!confirmed) {
+        const od2_status_t id_error =
+            storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "update_id"), ota_.update_id);
+        report_metadata_error(confirmed, "update_id", id_error);
+        const od2_status_t version_error =
+            storage_backend_set_string(STORAGE_BACKEND_RECORD(&session, "version"), ota_.image_version);
+        report_metadata_error(confirmed, "version", version_error);
+    }
+    const od2_status_t commit_error = storage_backend_commit(&session);
+    report_metadata_error(confirmed, "commit", commit_error);
+    storage_backend_close(&session);
 }
 
 od2_status_t od2_ble_ota_begin(const desk_ble_message_t *message, uint32_t *result)
@@ -164,11 +196,17 @@ bool od2_ble_ota_active(void)
     return ota_.lease != 0U && !ota_.committed;
 }
 
+/** @brief 仅在 SDK 标记待确认时执行自证，元数据异常不更改现有批准策略。 */
 void od2_ble_ota_confirm_running(void)
 {
-    if (ble_ota_port_pending_verify()) {
-        if (ble_ota_port_mark_valid() == 0) {
-            save_metadata(true);
-        }
+    if (!ble_ota_port_pending_verify()) {
+        return;
     }
+    const int error = ble_ota_port_mark_valid();
+    if (error != 0) {
+        APP_LOGE(TAG, "Running image confirmation failed: sdk_error=0x%x", (unsigned)error);
+        return;
+    }
+    APP_LOGI(TAG, "Running image confirmed by OTA SDK");
+    save_metadata(true);
 }

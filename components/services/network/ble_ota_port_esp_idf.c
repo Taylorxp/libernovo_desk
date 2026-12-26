@@ -7,6 +7,9 @@
 #include "esp_ota_ops.h"
 #include "psa/crypto.h"
 
+#include "app_log.h"
+
+static const char            *TAG            = "ble_ota_port";
 static esp_ota_handle_t       ota_handle_    = 0;
 static const esp_partition_t *ota_partition_ = NULL;
 static psa_hash_operation_t   sha256_;
@@ -98,14 +101,23 @@ int ble_ota_port_mark_valid(void)
     return esp_ota_mark_app_valid_cancel_rollback();
 }
 
+/** @copydoc ble_ota_port_pending_verify */
 bool ble_ota_port_pending_verify(void)
 {
     const esp_partition_t *running = esp_ota_get_running_partition();
     if (running == NULL) {
+        APP_LOGW(TAG, "Running image partition unavailable");
         return false;
     }
     esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
-    if (esp_ota_get_state_partition(running, &state) != ESP_OK) {
+    const esp_err_t      error = esp_ota_get_state_partition(running, &state);
+    if (error == ESP_ERR_NOT_FOUND || error == ESP_ERR_NOT_SUPPORTED) {
+        /* 首次烧录等路径可没有 OTA 状态记录，不作启动故障结论。 */
+        APP_LOGD(TAG, "Running image OTA state unavailable: sdk_error=0x%x", (unsigned)error);
+        return false;
+    }
+    if (error != ESP_OK) {
+        APP_LOGW(TAG, "Running image OTA state query failed: sdk_error=0x%x", (unsigned)error);
         return false;
     }
     return state == ESP_OTA_IMG_PENDING_VERIFY;

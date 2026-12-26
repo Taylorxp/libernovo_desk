@@ -10,7 +10,7 @@ def one(name):
     return paths[0]
 
 STUBS={
-"esp_err.h":'#pragma once\n#include "od2_status.h"\ntypedef od2_status_t esp_err_t;\n#define ESP_OK 0\n',
+"esp_err.h":'#pragma once\n#include "od2_status.h"\ntypedef od2_status_t esp_err_t;\n#define ESP_OK 0\n#define ESP_ERR_NOT_FOUND OD2_ERR_NOT_FOUND\n#define ESP_ERR_NOT_SUPPORTED OD2_ERR_NOT_SUPPORTED\n',
 "osal_api.h":'''#pragma once
 #include <stdint.h>
 typedef int osal_critical_t;
@@ -64,6 +64,7 @@ HARNESS=r'''
 #include "od2_desk_service.h"
 #include "od2_keyboard.h"
 #include "storage_backend.h"
+#include "esp_err.h"
 #include "esp_ota_ops.h"
 #include "psa/crypto.h"
 
@@ -132,20 +133,30 @@ static void mesh(void){
 }
 
 /* Hardware substitutes record ownership, storage types, operation order, and failure stage. */
-enum {F_NONE,F_BEGIN,F_SHA,F_WRITE,F_UPDATE,F_HASH,F_END,F_BOOT,F_QUERY,F_MARK,F_STORAGE};
+enum {F_NONE,F_BEGIN,F_SHA,F_WRITE,F_UPDATE,F_HASH,F_END,F_BOOT,F_QUERY,F_QUERY_ABSENT,
+      F_QUERY_UNSUPPORTED,F_MARK,F_STORAGE_OPEN,F_STORAGE_FLAG,F_STORAGE_ID,F_STORAGE_VERSION,F_STORAGE_COMMIT};
+typedef struct { uint8_t confirmed; char id[65], version[65]; } ota_metadata_t;
+static ota_metadata_t durable, staged;
+static unsigned metadata_open_attempts, metadata_writes[3], metadata_commit_attempts;
 static int fail;static bool moving,pending,has_part=true;
-static unsigned begin,write_calls,hashabort,aborts,boots,marks,metadata,conf;
+static unsigned begin,write_calls,hashabort,aborts,boots,marks,metadata;
 static esp_partition_t partition={16};
+static unsigned nvs_step;
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *p){assert(!p);return has_part?&partition:NULL;}
 int esp_ota_begin(const esp_partition_t *p,size_t n,esp_ota_handle_t *h){assert(p==&partition && n==3);++begin;if(fail==F_BEGIN||pending)return -7;*h=42;return 0;}
 int esp_ota_write(esp_ota_handle_t h,const void *p,size_t n){assert(h==42 && p && n==3);++write_calls;return -(fail==F_WRITE);}
 int esp_ota_abort(esp_ota_handle_t h){assert(h==42);++aborts;return 0;}
 int esp_ota_end(esp_ota_handle_t h){assert(h==42);return -(fail==F_END);}
-int esp_ota_set_boot_partition(const esp_partition_t *p){assert(p==&partition && metadata);++boots;return -(fail==F_BOOT);}
-int esp_ota_mark_app_valid_cancel_rollback(void){assert(pending);++marks;return -(fail==F_MARK);}
+int esp_ota_set_boot_partition(const esp_partition_t *p){assert(p==&partition && !nvs_step && metadata_open_attempts>boots);++boots;return -(fail==F_BOOT);}
+int esp_ota_mark_app_valid_cancel_rollback(void){
+    assert(pending);++marks;if(fail==F_MARK)return -7;pending=false;return 0;
+}
 const esp_partition_t *esp_ota_get_running_partition(void){return &partition;}
 int esp_ota_get_state_partition(const esp_partition_t *p,esp_ota_img_states_t *s){
-    assert(p==&partition);*s=pending?ESP_OTA_IMG_PENDING_VERIFY:ESP_OTA_IMG_UNDEFINED;return -(fail==F_QUERY);
+    assert(p==&partition);*s=pending?ESP_OTA_IMG_PENDING_VERIFY:ESP_OTA_IMG_UNDEFINED;
+    if(fail==F_QUERY_ABSENT)return ESP_ERR_NOT_FOUND;
+    if(fail==F_QUERY_UNSUPPORTED)return ESP_ERR_NOT_SUPPORTED;
+    return -(fail==F_QUERY);
 }
 int psa_crypto_init(void){return 0;}
 int psa_hash_setup(psa_hash_operation_t *op,int alg){assert(!*op && alg==PSA_ALG_SHA_256);*op=1;return -(fail==F_SHA);}
@@ -160,27 +171,44 @@ uint32_t od2_maintenance_request(void){assert(lease_phase==OD2_MAINTENANCE_IDLE)
 od2_maintenance_view_t od2_maintenance_read(void){return (od2_maintenance_view_t){lease_token,lease_phase};}
 bool od2_maintenance_granted(uint32_t t){return t&&t==lease_token&&lease_phase==OD2_MAINTENANCE_GRANTED;}
 void od2_maintenance_release(uint32_t t){if(t&&t==lease_token)lease_phase=OD2_MAINTENANCE_IDLE;}
-static bool ota;static unsigned nvs_step;static int missing;static size_t blob_len=6;
+static bool ota, confirming;static int missing;static size_t blob_len=6;
 static uint8_t data[6]={1,2,3,4,5,0xc1};
 od2_status_t storage_backend_open(storage_backend_session_t *s,const char *ns,storage_backend_access_t a){
     assert(!nvs_step && !s->opened);ota=!strcmp(ns,"od2_ota");
-    if(ota)assert(a==STORAGE_BACKEND_READ_WRITE);else assert(!strcmp(ns,"od2_ble"));
+    if(ota){
+        assert(a==STORAGE_BACKEND_READ_WRITE);++metadata_open_attempts;
+        if(fail==F_STORAGE_OPEN)return OD2_FAIL;
+        staged=durable;
+    }else assert(!strcmp(ns,"od2_ble"));
     if(missing)return STORAGE_BACKEND_NOT_FOUND;
-    if(fail==F_STORAGE)return OD2_FAIL;
     s->opened=true; nvs_step=1;return 0;
 }
 void storage_backend_close(storage_backend_session_t *s){
-    assert(s->opened && (!ota || nvs_step==5));s->opened=false;nvs_step=0;
+    assert(s->opened && (!ota || nvs_step==(confirming?3U:5U)));s->opened=false;nvs_step=0;
 }
 od2_status_t storage_backend_commit(const storage_backend_session_t *s){
-    assert(s->opened && nvs_step==(ota?4:2));++nvs_step;metadata+=ota;return 0;
+    assert(s->opened && nvs_step==(ota&&!confirming?4U:2U));++nvs_step;
+    if(ota){
+        ++metadata_commit_attempts;
+        if(fail==F_STORAGE_COMMIT)return OD2_FAIL;
+        durable=staged;++metadata;
+    }
+    return 0;
 }
 od2_status_t storage_backend_set_u8(const storage_backend_record_t *r,uint8_t value){
-    assert(ota && r->session->opened && !strcmp(r->key_name,"confirmed") && nvs_step++==1);conf=value;return 0;
+    assert(ota && r->session->opened && !strcmp(r->key_name,"confirmed") && nvs_step++==1 && value<=1);
+    confirming=value==1;++metadata_writes[0];
+    if(fail==F_STORAGE_FLAG)return OD2_FAIL;
+    staged.confirmed=value;return 0;
 }
 od2_status_t storage_backend_set_string(const storage_backend_record_t *r,const char *value){
-    assert(ota && r->session->opened && nvs_step>=2 && nvs_step<=3);
-    assert(!strcmp(r->key_name,nvs_step==2?"update_id":"version"));assert(!strcmp(value,nvs_step==2?"u1":"v1"));++nvs_step;return 0;
+    assert(ota && !confirming && r->session->opened && nvs_step>=2 && nvs_step<=3);
+    const bool id=nvs_step++==2;
+    assert(!strcmp(r->key_name,id?"update_id":"version"));
+    assert(strlen(value)<sizeof(staged.id));
+    ++metadata_writes[id?1:2];
+    if(fail==(id?F_STORAGE_ID:F_STORAGE_VERSION))return OD2_FAIL;
+    snprintf(id?staged.id:staged.version,sizeof(staged.id),"%s",value);return 0;
 }
 od2_status_t storage_backend_get_blob_into(const storage_backend_record_t *r,void *out,size_t *length){
     assert(!ota && r->session->opened && *length==6 && !strcmp(r->key_name,"mesh_addr"));*length=blob_len;memcpy(out,data,6);return 0;
@@ -206,26 +234,90 @@ static void image(void){
         assert(od2_ble_ota_chunk(&m,&result)==OD2_OK);
         assert(od2_ble_ota_finish(&m,&result)==(fail==F_HASH?OD2_ERR_INVALID_CRC:OD2_FAIL));assert(!od2_ble_ota_active());
     }
-    assert(hashabort>=2 && aborts>=3 && boots==1 && metadata==1 && conf==0);
+    assert(hashabort>=2 && aborts>=3 && boots==1 && metadata==1 && durable.confirmed==0);
     fail=0;hash[0]=6;assert(!od2_ble_ota_begin(&m,&result) && !od2_ble_ota_chunk(&m,&result));
     assert(od2_ble_ota_finish(&m,&result)==OD2_ERR_INVALID_CRC && boots==1);hash[0]=7;
     assert(!od2_ble_ota_begin(&m,&result));lease_phase=OD2_MAINTENANCE_REVOKED;
     od2_ble_ota_poll();assert(!od2_ble_ota_active()&&lease_phase==OD2_MAINTENANCE_IDLE);
+    /* The historical metadata is best-effort and must not veto a valid boot selection.
+       Exercise each failure individually; preserve exact record types/order and close on every error. */
+    const ota_metadata_t original=durable;
+    const unsigned initial_boots=boots;
+    for(fail=F_STORAGE_OPEN;fail<=F_STORAGE_COMMIT;fail++){
+        durable=original;
+        m.update_id=(desk_ble_bytes_t){(const uint8_t*)"u2",2};m.image_version=(desk_ble_bytes_t){(const uint8_t*)"v2",2};
+        const unsigned open_before=metadata_open_attempts, flag_before=metadata_writes[0];
+        const unsigned id_before=metadata_writes[1], version_before=metadata_writes[2], commit_before=metadata_commit_attempts;
+        assert(!od2_ble_ota_begin(&m,&result) && !od2_ble_ota_chunk(&m,&result) && !od2_ble_ota_finish(&m,&result));
+        assert(result==1 && lease_phase==OD2_MAINTENANCE_GRANTED && !nvs_step);
+        assert(metadata_open_attempts==open_before+1);
+        const unsigned writes=fail!=F_STORAGE_OPEN;
+        assert(metadata_writes[0]==flag_before+writes && metadata_writes[1]==id_before+writes);
+        assert(metadata_writes[2]==version_before+writes && metadata_commit_attempts==commit_before+writes);
+        const bool no_commit=fail==F_STORAGE_OPEN || fail==F_STORAGE_COMMIT;
+        assert(!strcmp(durable.id,(no_commit||fail==F_STORAGE_ID)?"u1":"u2"));
+        assert(!strcmp(durable.version,(no_commit||fail==F_STORAGE_VERSION)?"v1":"v2"));
+        od2_ble_ota_reset();assert(lease_phase==OD2_MAINTENANCE_IDLE);
+    }
+    assert(boots==initial_boots+5);
+    fail=0;
+    m.update_id=(desk_ble_bytes_t){(const uint8_t*)"u1",2};m.image_version=(desk_ble_bytes_t){(const uint8_t*)"v1",2};
     assert(!od2_ble_ota_begin(&m,&result) && !od2_ble_ota_chunk(&m,&result) && !od2_ble_ota_finish(&m,&result));
     assert(lease_phase==OD2_MAINTENANCE_GRANTED); /* boot selected: hold until reboot/stop */
-    assert(boots==2 && metadata==2 && !od2_ble_ota_active());
-    od2_ble_ota_confirm_running();assert(!marks && metadata==2);pending=true;
-    fail=F_QUERY;od2_ble_ota_confirm_running();assert(!marks && metadata==2);
-    fail=F_MARK;od2_ble_ota_confirm_running();assert(marks==1 && metadata==2);
-    fail=F_STORAGE;od2_ble_ota_confirm_running();assert(marks==2 && metadata==2);
-    fail=0;od2_ble_ota_confirm_running();assert(marks==3 && metadata==3 && conf==1);
+    assert(boots==initial_boots+6 && !od2_ble_ota_active());
+    assert(!durable.confirmed && !strcmp(durable.id,"u1") && !strcmp(durable.version,"v1"));
+    const unsigned before=metadata;
+    od2_ble_ota_confirm_running();assert(!marks && metadata==before);
     uint8_t addr[6]={0};assert(od2_ble_mesh_address_save(addr)==OD2_ERR_INVALID_ARG);
     missing=1;assert(od2_ble_mesh_address_load(addr)==STORAGE_BACKEND_NOT_FOUND);missing=0;
     blob_len=4;assert(od2_ble_mesh_address_load(addr)==OD2_ERR_INVALID_SIZE && !addr[0]);blob_len=6;
     assert(!od2_ble_mesh_address_load(addr) && !memcmp(addr,data,6));addr[0]=77;
     assert(!od2_ble_mesh_address_save(addr) && data[0]==77);
 }
-int main(void){mesh();image();puts("PASS: real OD2 Mesh policy + OTA access/writer + address records; fake SDK/clock/storage, no RF/flash.");return 0;}
+static void persist_fixture(const char *path){
+    FILE *file=fopen(path,"wb");assert(file);
+    assert(fwrite(&durable,sizeof(durable),1,file)==1);assert(!fclose(file));
+}
+static void restore_fixture(const char *path){
+    FILE *file=fopen(path,"rb");assert(file);
+    assert(fread(&durable,sizeof(durable),1,file)==1);assert(!fclose(file));
+}
+static void cold_confirm(const char *mode){
+    /* This function runs in a new process: no OTA BEGIN and no prior OTA RAM state. */
+    const char *const modes[]={"none","query","query_absent","query_unsupported","mark","open","flag","commit"};
+    const int errors[]={F_NONE,F_QUERY,F_QUERY_ABSENT,F_QUERY_UNSUPPORTED,F_MARK,F_STORAGE_OPEN,F_STORAGE_FLAG,F_STORAGE_COMMIT};
+    bool found=false;
+    for(unsigned i=0;i<sizeof(modes)/sizeof(modes[0]);i++){
+        if(!strcmp(mode,modes[i])){fail=errors[i];found=true;break;}
+    }
+    assert(found && !marks && !durable.confirmed);
+    assert(!strcmp(durable.id,"u1") && !strcmp(durable.version,"v1"));
+    assert(!od2_ble_ota_active() && lease_phase==OD2_MAINTENANCE_IDLE);
+    pending=true;
+    od2_ble_ota_confirm_running();
+    const bool query_failure=fail>=F_QUERY && fail<=F_QUERY_UNSUPPORTED;
+    const bool sdk_failure=query_failure || fail==F_MARK;
+    assert(marks==(query_failure?0U:1U) && pending==sdk_failure);
+    assert(metadata_open_attempts==(sdk_failure?0U:1U));
+    const bool attempted_write=!sdk_failure && fail!=F_STORAGE_OPEN;
+    assert(metadata_commit_attempts==(unsigned)attempted_write && metadata_writes[0]==(unsigned)attempted_write);
+    assert(!metadata_writes[1] && !metadata_writes[2]); /* identity cannot be written from cold RAM. */
+    assert(!strcmp(durable.id,"u1") && !strcmp(durable.version,"v1"));
+    assert(durable.confirmed==(unsigned)(fail==F_NONE) && !nvs_step);
+    if(!sdk_failure){
+        /* Successful SDK confirmation survives metadata failure; not eligible for another SDK mark. */
+        fail=F_NONE;od2_ble_ota_confirm_running();
+        assert(marks==1 && metadata_open_attempts==1);
+    }
+}
+int main(int argc,char **argv){
+    if(argc==4 && !strcmp(argv[1],"confirm")){
+        restore_fixture(argv[2]);cold_confirm(argv[3]);persist_fixture(argv[2]);return 0;
+    }
+    assert(argc==2);mesh();image();persist_fixture(argv[1]);
+    puts("PASS: real OD2 Mesh policy + OTA access/writer + address records; fake SDK/clock/storage, no RF/flash.");
+    return 0;
+}
 '''
 with tempfile.TemporaryDirectory(prefix="od2-network-ports-") as tmp:
     t=Path(tmp)
@@ -241,7 +333,17 @@ with tempfile.TemporaryDirectory(prefix="od2-network-ports-") as tmp:
     for d in inc:args+=["-I",str(d)]
     exe=t/"probe.exe"
     subprocess.run(args+list(map(str,map(one,names)))+[str(t/"probe.c"),"-o",str(exe)],check=True,timeout=45)
-    subprocess.run([str(exe)],check=True,timeout=10)
+    fixture=t/"ota-before-reboot.bin"
+    subprocess.run([str(exe),str(fixture)],check=True,timeout=10)
+    original=fixture.read_bytes()
+    assert len(original)==131 and original[0]==0
+    for failure in ("none","query","query_absent","query_unsupported","mark","open","flag","commit"):
+        reboot_record=t/f"ota-reboot-{failure}.bin"
+        reboot_record.write_bytes(original)
+        subprocess.run([str(exe),"confirm",str(reboot_record),failure],check=True,timeout=10)
+        confirmed=reboot_record.read_bytes()
+        assert confirmed[1:]==original[1:] and confirmed[0]==(failure=="none")
+    print("PASS: fresh-process OTA confirmation preserves update identity; SDK success independent of metadata failures.")
 
     # The common Direct Host always links mesh_link, including a product without Mesh.
     (t/"disabled.c").write_text("""#include <assert.h>
