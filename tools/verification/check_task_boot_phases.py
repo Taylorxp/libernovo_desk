@@ -11,6 +11,7 @@ HARNESS = r"""
 #include <setjmp.h>
 #include <string.h>
 #include "od2_task_table.h"
+#include "od2_io_tasks.h"
 #include "od2_ble.h"
 #include "od2_console.h"
 #include "od2_control_task.h"
@@ -47,8 +48,9 @@ static bool launch(const osal_worker_t *worker,unsigned role,unsigned event,bool
 }
 void app_main(void);
 #define RUN(name) void name(void *ctx){(void)ctx;assert(!"no worker or device execution in composition test");}
-RUN(od2_work_pool_fast_run) RUN(od2_work_pool_slow_run) RUN(od2_m0603_link_run)
-RUN(od2_control_run) RUN(od2_tof_service_run) RUN(od2_console_run)
+RUN(od2_work_pool_fast_run) RUN(od2_work_pool_slow_run) RUN(od2_motor_task_run)
+RUN(od2_control_run) RUN(od2_tof_task_run) RUN(od2_usb_task_run)
+void od2_motor_task_wake(void){}
 bool osal_worker_start(const osal_worker_t *w,osal_task_entry_t expected){assert(w->entry==expected&&!running[row_id(w)]);running[row_id(w)]=true;return true;}
 void osal_worker_join(const osal_worker_t *w){assert(running[row_id(w)]);running[row_id(w)]=false;}
 bool osal_worker_running(const osal_worker_t *worker){return running[row_id(worker)];}
@@ -78,8 +80,8 @@ const od2_keypad_port_t *od2_keypad_device(void){return &fake_keypad;}
 bool od2_pressure_device_read(od2_pressure_sample_t *sample){(void)sample;return false;}
 od2_status_t od2_desk_service_start(const od2_desk_port_t *port){assert(port==&fake_desk);mark(DESK);return OD2_OK;}
 static const od2_keyboard_driver_t dummy;
-const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(const osal_worker_t *w){
-    assert(row_id(w)==OD2_TASK_MOTOR);mark(ADAPTER);return &dummy;
+const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(void (*wake)(void)){
+    assert(wake==od2_motor_task_wake);mark(ADAPTER);return &dummy;
 }
 od2_status_t od2_keyboard_start(const od2_keyboard_driver_t *driver){
     assert(driver==&dummy);return launch(&od2_task_table[OD2_TASK_MOTOR].worker,OD2_TASK_MOTOR,MOTOR,degraded)?OD2_OK:OD2_FAIL;
@@ -103,10 +105,10 @@ void od2_control_request_stop(void){}
 od2_status_t od2_hand_controller_start(const od2_keypad_port_t *port){assert(port==&fake_keypad);mark(HAND);return OD2_OK;}
 od2_status_t od2_ble_start(void){mark(BLE);return OD2_OK;}
 od2_status_t od2_ble_register_console_commands(void){mark(BLE_CONSOLE);return OD2_OK;}
-od2_status_t od2_tof_service_prepare(const osal_worker_t *w){return launch(w,OD2_TASK_TOF,TOF,false)?OD2_OK:OD2_FAIL;}
+od2_status_t od2_tof_service_prepare(void){return launch(&od2_task_table[OD2_TASK_TOF].worker,OD2_TASK_TOF,TOF,false)?OD2_OK:OD2_FAIL;}
 void od2_tof_service_request_stop(void){}
 od2_status_t od2_serial_protocol_register(void){mark(D2);return OD2_OK;}
-od2_status_t od2_console_prepare(const osal_worker_t *w){return launch(w,OD2_TASK_USB,USB,false)?OD2_OK:OD2_FAIL;}
+od2_status_t od2_console_prepare(void){return launch(&od2_task_table[OD2_TASK_USB].worker,OD2_TASK_USB,USB,false)?OD2_OK:OD2_FAIL;}
 void od2_console_request_stop(void){}
 void od2_ble_confirm_running_image(void){mark(CONFIRM);}
 int main(int argc,char **argv){
@@ -141,7 +143,7 @@ with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
     t = Path(folder)
     (t/"boot.c").write_text(HARNESS,encoding="utf-8")
     (t/"app_log.h").write_text("#pragma once\n"+"".join(f"#define APP_LOG{k}(tag,...) ((void)(tag))\n" for k in "EWID"),encoding="utf-8")
-    inc = [t, ROOT/"main", C/"application/tasks/src/core", *sorted(C.rglob("include"))]
+    inc = [t, ROOT/"main", C/"application/tasks/src/core",C/"application/tasks/src/io_tasks", *sorted(C.rglob("include"))]
     exe = t/"boot.exe"
     src = [ROOT/"main/app_main.c", C/"application/tasks/src/core/od2_task_table.c", C/"application/tasks/src/core/od2_task_owners.c"]
     subprocess.run([cc,"-std=c11","-Wall","-Werror",*[f"-I{x}" for x in inc],str(t/"boot.c"),*[str(x) for x in src],

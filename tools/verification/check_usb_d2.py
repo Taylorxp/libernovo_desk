@@ -101,9 +101,9 @@ osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
 }
 void od2_work_pool_fast_run(void *c){(void)c;assert(0);}
 void od2_work_pool_slow_run(void *c){(void)c;assert(0);}
-void od2_m0603_link_run(void *c){(void)c;assert(0);}
+void od2_motor_task_run(void *c){(void)c;assert(0);}
 void od2_control_run(void *c){(void)c;assert(0);}
-void od2_tof_service_run(void *c){(void)c;assert(0);}
+void od2_tof_task_run(void *c){(void)c;assert(0);}
 osal_task_handle_t osal_task_current(void){return in_worker? &worker : NULL;}
 void osal_task_delete(osal_task_handle_t h){assert(h==&worker && !in_worker);assert(!pthread_join(worker,NULL));joins++;}
 bool osal_task_is_suspended(osal_task_handle_t h){assert(h==&worker);return atomic_load(&parked);}
@@ -160,7 +160,7 @@ od2_status_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t tim
     if(fail_next){fail_next=false;now_us+=10000;return OD2_FAIL;}
     return OD2_OK;
 }
-static od2_status_t fixture_prepare(const osal_worker_t *w){return od2_console_prepare(w);}
+static od2_status_t fixture_prepare(const osal_worker_t *w){(void)w;return od2_console_prepare();}
 static bool fixture_stop(const osal_worker_t *w){(void)w;od2_console_request_stop();return true;}
 static void fixture_release(const osal_worker_t *w){(void)w;od2_console_release();}
 #define OD2_FIXTURE_START(w) fixture_prepare(w)
@@ -230,12 +230,12 @@ with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
                 sources / "bsp/include", sources / "application/domain_services/include",
                 sources / "hardware/device/include", sources / "common/contracts/include",
                 sources / "application/exchange/include", sources / "middleware/osal/include"]
-    includes += [ROOT / "main", ROOT / "components/application/tasks/src/core", *sorted(sources.rglob("include"))]
+    includes += [ROOT / "main", ROOT / "components/application/tasks/src/core", ROOT / "components/application/tasks/src/io_tasks", *sorted(sources.rglob("include"))]
     exe = tmp / "test.exe"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-pthread",
                     *[f"-I{d}" for d in includes], str(tmp / "test.c"), str(ROOT / "components/application/tasks/src/core/od2_task_table.c"),
                     str(sources / "middleware/osal/src/osal_worker.c"), str(sources / "application/tasks/src/core/od2_task_manager.c"),
-                    str(sources / "application/access/diagnostics/od2_serial_protocol.c"),
+                    str(sources / "application/access/diagnostics/od2_serial_protocol.c"), str(sources / "application/tasks/src/io_tasks/od2_usb_task.c"),
                     str(sources / "common/contracts/od2_contracts.c"), "-o", str(exe)], check=True)
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
     if result.returncode:

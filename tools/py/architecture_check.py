@@ -85,6 +85,8 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
                 "components/middleware/osal/src/osal_worker.c",
             }:
                 errors.append(f"{rel}: task lifecycle outside the sole manager")
+            if re.search(r"\bosal_worker_(?:heartbeat|kick|running|measure|stack_free|is_current|read_health|check_health)\s*\(", code) and not rel.startswith(("components/application/tasks/", "components/middleware/osal/")):
+                errors.append(f"{rel}: worker scheduling or diagnostics outside Tasks")
             if re.search(r"\b(?:gpio_config|gpio_set_level|gpio_get_level|uart_driver_install|uart_write_bytes|adc_oneshot_read|i2c_driver_install)\s*\(", code) and not rel.startswith("components/bsp/"):
                 errors.append(f"{rel}: board resource SDK operation outside BSP")
         src = owner(path)

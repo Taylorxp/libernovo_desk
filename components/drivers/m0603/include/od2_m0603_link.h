@@ -10,8 +10,6 @@
 #include "od2_m0603_config.h"
 #include "od2_status.h"
 
-struct osal_worker;
-
 /** 当前周期的失败结果，普通停止不覆盖已记录的遇阻原因。 */
 typedef enum od2_m0603_motion_failure {
     OD2_M0603_MOTION_OK = 0,
@@ -67,9 +65,9 @@ typedef struct od2_m0603_snapshot {
     od2_m0603_motion_failure_t motion_failure;      /**< 对应周期的持久失败结果。 */
 } od2_m0603_snapshot_t;
 
-od2_status_t od2_m0603_link_prepare(const struct osal_worker *worker);
-/** @brief 产品任务表的执行入口。 @param context 当前只读 osal_worker_t 任务行；只能由调度器调用。 */
-void od2_m0603_link_run(void *context);
+od2_status_t od2_m0603_link_prepare(void (*wake)(void));
+/** @brief 一次通信推进；关闭时返回 false，不调度或创建任务。 */
+bool od2_m0603_link_step(void);
 void od2_m0603_link_request_stop(void);
 /** @brief 仅在统一管理器确认执行入口退出或创建失败后清理资源。 */
 void         od2_m0603_link_release(void);

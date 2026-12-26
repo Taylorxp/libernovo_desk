@@ -3,7 +3,6 @@
  * @brief 在组合根把 M0603 驱动操作转换为小桌板通用注册描述。
  */
 #include "od2_m0603_driver_adapter.h"
-#include "osal_worker.h"
 
 #include <stddef.h>
 
@@ -14,7 +13,7 @@
 /* 启动 M0603 通信任务。 */
 static od2_status_t prv_start(void *context)
 {
-    const osal_worker_t *const *slot = context;
+    void (*const *slot)(void) = context;
     return od2_m0603_link_prepare(*slot);
 }
 
@@ -184,7 +183,7 @@ static const od2_keyboard_driver_ops_t ops_ = {
     .get_snapshot                         = prv_get_snapshot,
 };
 
-static const osal_worker_t        *motor_worker_;
+static void (*motor_wake_)(void);
 static const od2_keyboard_driver_t driver_ = {
     .identifier   = "m0603b223",
     .capabilities = OD2_KEYBOARD_CAP_POSITION | OD2_KEYBOARD_CAP_HOMING | OD2_KEYBOARD_CAP_CURRENT |
@@ -192,15 +191,15 @@ static const od2_keyboard_driver_t driver_ = {
                     OD2_KEYBOARD_CAP_CLEAR_FAULT | OD2_KEYBOARD_CAP_SPEED_LOOP_STALL_CURRENT,
     .command_max_mm    = OD2_TRAY_COMMAND_MAX_MM,
     .structural_max_mm = OD2_TRAY_STRUCTURAL_MAX_MM,
-    .context           = &motor_worker_,
+    .context           = &motor_wake_,
     .ops               = &ops_,
 };
 
-const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(const osal_worker_t *worker)
+const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(void (*wake)(void))
 {
-    if (!worker || (motor_worker_ && motor_worker_ != worker))
+    if (!wake || (motor_wake_ && motor_wake_ != wake))
         return NULL;
-    if (!motor_worker_)
-        motor_worker_ = worker;
+    if (!motor_wake_)
+        motor_wake_ = wake;
     return &driver_;
 }

@@ -3,7 +3,7 @@
  * @brief 用独立任务串行访问旧 M0603B223 驱动并维护高频遥测快照。
  */
 #include "od2_m0603_link.h"
-#include "osal_worker.h"
+#include "osal_api.h"
 #include <stdatomic.h>
 
 #include <math.h>
@@ -55,8 +55,8 @@ typedef struct link_command {
     od2_m0603_motion_request_t motion; /**< 目标和减速曲线整体复制，生命周期属于邮箱。 */
 } link_command_t;
 
-static const char          *TAG = "m0603_link";
-static const osal_worker_t *task_;
+static const char *TAG = "m0603_link";
+static void (*wake_)(void);
 static osal_critical_t      lock_ = OSAL_CRITICAL_INITIALIZER;
 static link_command_t       pending_command_;
 static link_command_t       urgent_command_;
@@ -641,54 +641,41 @@ static void execute_command(const link_command_t *command)
     }
 }
 
-/* 通信任务按 10 ms 节拍运行旧驱动并处理邮箱。 */
-void od2_m0603_link_run(void *context)
+/** @brief 一次通信推进：领取邮箱、轮询电机、发布快照及更新保护；不调度线程。 */
+bool od2_m0603_link_step(void)
 {
-    const osal_worker_t *worker           = context;
-    uint32_t             last_resource_ms = 0U;
-    while (started_) {
-        link_command_t urgent = { 0 };
-        link_command_t normal = { 0 };
-        /* 在同一临界区取出查询标志，不覆盖普通或紧急运动命令。 */
-        bool status_query_pending = false;
-        osal_critical_enter(&lock_);
-        urgent                = urgent_command_;
-        urgent_command_       = (link_command_t){ 0 };
-        normal                = pending_command_;
-        pending_command_      = (link_command_t){ 0 };
-        status_query_pending  = status_query_pending_;
-        status_query_pending_ = false;
-        osal_critical_exit(&lock_);
+    if (!started_)
+        return false;
+    link_command_t urgent = { 0 };
+    link_command_t normal = { 0 };
+    /* 在同一临界区取出查询标志，不覆盖普通或紧急运动命令。 */
+    bool status_query_pending = false;
+    osal_critical_enter(&lock_);
+    urgent                = urgent_command_;
+    urgent_command_       = (link_command_t){ 0 };
+    normal                = pending_command_;
+    pending_command_      = (link_command_t){ 0 };
+    status_query_pending  = status_query_pending_;
+    status_query_pending_ = false;
+    osal_critical_exit(&lock_);
 
-        execute_command(&urgent);
-        execute_command(&normal);
-        if (status_query_pending) {
-            (void)drv_m0603b223_motor_query_status();
-        }
-        drv_m0603b223_motor_poll();
-        update_snapshot();
-        if (config_save_pending_ && drv_m0603b223_motor_save_config()) {
-            config_save_pending_ = false;
-        }
-        const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
-        /* 遇阻只由母线电流判据、位置进度看门狗和电机故障位负责。 */
-        const bool bus_stall = detect_bus_stall();
-        update_outward_stall(now_ms, bus_stall);
-        update_generic_speed_loop_stall(bus_stall);
-        update_speed_loop_progress_stall(now_ms);
-        /* 新增快照和邮箱字段后保留内部堆与通信任务栈余量证据。 */
-        if (last_resource_ms == 0U || now_ms - last_resource_ms >= 30000U) {
-            last_resource_ms = now_ms;
-            APP_LOGD(
-                TAG, "Resource heap=%lu min_heap=%lu stack_hwm=%u",
-                (unsigned long)osal_heap_free_bytes(OSAL_HEAP_INTERNAL),
-                (unsigned long)osal_heap_minimum_bytes(OSAL_HEAP_INTERNAL),
-                (unsigned)osal_task_stack_high_water_mark(NULL));
-        }
-        osal_worker_heartbeat(worker);
-        (void)osal_task_notify_take(true, osal_ticks_from_ms(worker->period_ms));
+    execute_command(&urgent);
+    execute_command(&normal);
+    if (status_query_pending) {
+        (void)drv_m0603b223_motor_query_status();
     }
-    /* 返回统一入口后由它确认退出并自挂起。 */
+    drv_m0603b223_motor_poll();
+    update_snapshot();
+    if (config_save_pending_ && drv_m0603b223_motor_save_config()) {
+        config_save_pending_ = false;
+    }
+    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
+    /* 遇阻只由母线电流判据、位置进度看门狗和电机故障位负责。 */
+    const bool bus_stall = detect_bus_stall();
+    update_outward_stall(now_ms, bus_stall);
+    update_generic_speed_loop_stall(bus_stall);
+    update_speed_loop_progress_stall(now_ms);
+    return true;
 }
 
 /* 提交最新普通命令，停止类命令覆盖普通邮箱。 */
@@ -705,16 +692,16 @@ static od2_status_t submit_command(const link_command_t *command, bool urgent)
         pending_command_ = *command;
     }
     osal_critical_exit(&lock_);
-    osal_worker_kick(task_);
+    wake_();
     return OD2_OK;
 }
 
-od2_status_t od2_m0603_link_prepare(const osal_worker_t *worker)
+od2_status_t od2_m0603_link_prepare(void (*wake)(void))
 {
-    if (!worker || worker->entry != od2_m0603_link_run || (task_ && task_ != worker))
+    if (!wake || (wake_ && wake_ != wake))
         return OD2_ERR_INVALID_ARG;
-    if (!task_)
-        task_ = worker;
+    if (!wake_)
+        wake_ = wake;
     if (started_) {
         return OD2_OK;
     }
@@ -746,7 +733,7 @@ void od2_m0603_link_request_stop(void)
         return;
     }
     started_ = false;
-    osal_worker_kick(task_);
+    wake_();
 }
 
 void od2_m0603_link_release(void)
@@ -846,7 +833,7 @@ od2_status_t od2_m0603_link_query_status(void)
     osal_critical_enter(&lock_);
     status_query_pending_ = true;
     osal_critical_exit(&lock_);
-    osal_worker_kick(task_);
+    wake_();
     APP_LOGI(TAG, "Motor status query submitted: command=0x%02X", 0x75U);
     return OD2_OK;
 }

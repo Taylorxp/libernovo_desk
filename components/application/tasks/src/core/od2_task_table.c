@@ -2,11 +2,9 @@
 #include "od2_task_table.h"
 
 #include "app_log.h"
-#include "od2_console.h"
 #include "od2_control_task.h"
-#include "od2_m0603_link.h"
+#include "od2_io_tasks.h"
 #include "od2_task_owners.h"
-#include "od2_tof_service.h"
 #include "od2_work_pool.h"
 
 /* 按启动顺序排列。回收顺序独立：Control 必须先于 TOF 和电机回收。 */
@@ -15,13 +13,13 @@
       od2_work_pool_request_stop, NULL, od2_work_pool_can_stop)                                                       \
     X(BACKGROUND, od2_bg, od2_work_pool_slow_run, 3U, 8192U, 10U, 0U, BACKGROUND, POOLS, 1U,                          \
       od2_task_owner_start_background, od2_work_pool_request_stop, NULL, od2_work_pool_can_stop)                      \
-    X(MOTOR, m0603_link, od2_m0603_link_run, 7U, 4096U, 10U, 3000U, APPLICATION, MOTOR, 2U,                           \
+    X(MOTOR, m0603_link, od2_motor_task_run, 7U, 4096U, 10U, 3000U, APPLICATION, MOTOR, 2U,                           \
       od2_task_owner_start_motor, od2_task_owner_stop_motor, od2_task_owner_release_motor, NULL)                      \
     X(CONTROL, od2_control, od2_control_run, 6U, 6144U, 10U, 3000U, APPLICATION, CONTROL, 4U,                         \
       od2_task_owner_start_control, od2_task_owner_stop_control, od2_task_owner_release_control, NULL)                \
-    X(TOF, tof_service, od2_tof_service_run, 4U, 4096U, 20U, 3000U, APPLICATION, TOF, 3U, od2_task_owner_start_tof,   \
+    X(TOF, tof_service, od2_tof_task_run, 4U, 4096U, 20U, 3000U, APPLICATION, TOF, 3U, od2_task_owner_start_tof,      \
       od2_task_owner_stop_tof, od2_task_owner_release_tof, NULL)                                                      \
-    X(USB, usb_console, od2_console_run, 5U, 4096U, 100U, 0U, APPLICATION, USB, 5U, od2_task_owner_start_usb,         \
+    X(USB, usb_console, od2_usb_task_run, 5U, 4096U, 100U, 0U, APPLICATION, USB, 5U, od2_task_owner_start_usb,        \
       od2_task_owner_stop_usb, od2_task_owner_release_usb, NULL)
 
 #define STACK(                                                                                                     \

@@ -4,6 +4,7 @@
 - [src/core/od2_task_manager.c](src/core/od2_task_manager.c)：prepare → create → request_stop → join → release，只有这一处创建和回收工作者。
 - [src/core/od2_task_owners.c](src/core/od2_task_owners.c)：装配设备/服务准备与释放回调，真实创建成功与否由管理器报告。
 - [src/control_task/od2_control_task.c](src/control_task/od2_control_task.c)：Control 执行编排，核心业务保持独立。
+- [src/io_tasks](src/io_tasks/)：独立 M0603、TOF、USB 任务循环、节拍、心跳及唤醒；Driver/Device/Access 只实现单步。
 - [src/service_pool/od2_work_pool.c](src/service_pool/od2_work_pool.c)：唯一五成员表，固定回调、执行组、间隔、实际调度及统计。
 
 Access 仅通过自身的执行请求端口提出启用、停用或唤醒请求，不提供任意函数指针、栈、优先级或任务创建。Tasks 装配该端口，把成员映射到实际静态表；Exchange 持有组件状态快照。Main 只负责固件组合及依赖启动，不管理线程资源。详见[架构](../../../docs/ARCHITECTURE.md)及[资源清单](../../../docs/RESOURCES.md)。

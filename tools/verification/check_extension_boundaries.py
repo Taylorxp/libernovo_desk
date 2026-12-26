@@ -25,6 +25,7 @@ with tempfile.TemporaryDirectory(prefix="od2-boundary-negative-") as folder:
         ("application/core","od2_control.c","od2_device_adapters.h","device"),
         ("application/preferences","od2_persist_jobs.c","od2_work_pool.h","tasks"),
         ("hardware/device","od2_desk_device.c","od2_console.h","access"),
+        ("application/access","od2_hand_controller.c","od2_work_pool.h","tasks"),
     ]
     for component,name,header,dependency in samples:
         directory=temp/"components"/component
@@ -36,6 +37,13 @@ with tempfile.TemporaryDirectory(prefix="od2-boundary-negative-") as folder:
         assert any("reverse-layer include" in x and header in x for x in violations),(name,violations)
         assert any("forbidden layer dependency" in x and dependency in x for x in violations),(name,violations)
         source.write_text(before,encoding="utf-8");cmake.write_text(config,encoding="utf-8")
+    f=temp/"components/application/access/od2_hand_controller.c"
+    before=f.read_text(encoding="utf-8")
+    f.write_text(before+"\nvoid forbidden(void){osal_worker_start(0,0);gpio_set_level(1,0);}\n",encoding="utf-8")
+    errors=architecture_violations(temp,source_paths(temp))
+    assert any("task lifecycle outside" in e for e in errors)
+    assert any("board resource SDK operation outside" in e for e in errors)
+    f.write_text(before,encoding="utf-8")
     # A second arbitrary Access source using only the typed route is legal.
     f=temp/"components/application/access/extension_probe.c"
     f.write_text('#include "od2_exchange.h"\nbool extension_probe(const od2_command_t *command){return od2_exchange_command(command);}\n',encoding="utf-8")
@@ -97,4 +105,4 @@ with tempfile.TemporaryDirectory(prefix="od2-extend-") as folder:
     exe=t/"extend.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-variable",*[f"-I{x}" for x in inc],str(t/"h.c"),str(t/"ingress.c"),*[str(x) for x in sources],"-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=10)
-print("PASS: seven forbidden dependency mutations rejected; alternate desk port and new ingress linked without concrete drivers or Core.")
+print("PASS: eight forbidden dependency mutations plus worker/GPIO boundary violations rejected; alternate desk port and new ingress linked without concrete drivers or Core.")

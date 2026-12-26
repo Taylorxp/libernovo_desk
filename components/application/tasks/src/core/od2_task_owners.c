@@ -6,6 +6,7 @@
 #include "od2_control_console.h"
 #include "od2_control_task.h"
 #include "od2_device_adapters.h"
+#include "od2_io_tasks.h"
 #include "od2_keyboard.h"
 #include "od2_m0603_driver_adapter.h"
 #include "od2_m0603_link.h"
@@ -37,7 +38,8 @@ od2_status_t od2_task_owner_start_background(const osal_worker_t *worker)
 /** @copydoc od2_task_owner_start_motor */
 od2_status_t od2_task_owner_start_motor(const osal_worker_t *worker)
 {
-    const od2_status_t error = od2_keyboard_start(od2_m0603_driver_adapter_get(worker));
+    (void)worker;
+    const od2_status_t error = od2_keyboard_start(od2_m0603_driver_adapter_get(od2_motor_task_wake));
     return error;
 }
 
@@ -53,14 +55,16 @@ od2_status_t od2_task_owner_start_control(const osal_worker_t *worker)
 /** @copydoc od2_task_owner_start_tof */
 od2_status_t od2_task_owner_start_tof(const osal_worker_t *worker)
 {
-    const od2_status_t error = od2_tof_service_prepare(worker);
+    (void)worker;
+    const od2_status_t error = od2_tof_service_prepare();
     return error;
 }
 
 /** @copydoc od2_task_owner_start_usb */
 od2_status_t od2_task_owner_start_usb(const osal_worker_t *worker)
 {
-    const od2_status_t error = od2_console_prepare(worker);
+    (void)worker;
+    const od2_status_t error = od2_console_prepare();
     return error;
 }
 

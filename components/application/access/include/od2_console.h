@@ -5,11 +5,10 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "od2_console_contract.h"
-
-struct osal_worker;
 
 /** 原始字节处理器：返回 true 表示该字节已被二进制协议消费，不再进入文本行。 */
 typedef bool (*od2_console_byte_handler_fn)(uint8_t byte);
@@ -33,9 +32,17 @@ void od2_console_set_protocol_service(od2_console_protocol_service_fn service);
 od2_status_t od2_console_register_command(const od2_console_command_t *command);
 
 /** 准备 USB Serial/JTAG 调试终端，不创建线程。 */
-od2_status_t od2_console_prepare(const struct osal_worker *worker);
-/** @brief 产品任务表的执行入口。 @param context 当前只读 osal_worker_t 任务行；只能由调度器调用。 */
-void od2_console_run(void *context);
+od2_status_t od2_console_prepare(void);
+/** @brief USB 文本行状态，仅在一个任务栈上存在。 */
+typedef struct od2_console_session {
+    char   line[128];
+    size_t length;
+    bool   skip_lf;
+} od2_console_session_t;
+void od2_console_begin(od2_console_session_t *session);
+bool od2_console_running(void);
+void od2_console_step(od2_console_session_t *session, uint32_t period_ms);
+void od2_console_end(void);
 /** @brief 串行生命周期调用：从诊断线程之外请求退出；管理器负责等待当前 USB/命令调用完成。 */
 void od2_console_request_stop(void);
 /** @brief 仅在统一管理器确认执行入口退出或创建失败后清理资源。 */

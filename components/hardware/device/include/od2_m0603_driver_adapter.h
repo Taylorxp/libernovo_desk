@@ -6,6 +6,4 @@
 
 #include "od2_keyboard_device_contract.h"
 
-struct osal_worker;
-
-const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(const struct osal_worker *worker);
+const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(void (*wake)(void));

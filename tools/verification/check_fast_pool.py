@@ -217,10 +217,10 @@ static void direct(uint32_t now_ms){
 static void ota(uint32_t n){(void)n;assert(here&&here->prio==3);++ota_steps;}
 static void mesh(uint32_t n){(void)n;assert(here&&here->prio==3);++mesh_steps;}
 static void prefs(uint32_t n){(void)n;assert(here&&here->prio==3);++pref_steps;}
-void od2_m0603_link_run(void *c){(void)c;assert(0);}
+void od2_motor_task_run(void *c){(void)c;assert(0);}
 void od2_control_run(void *c){(void)c;assert(0);}
-void od2_tof_service_run(void *c){(void)c;assert(0);}
-void od2_console_run(void *c){(void)c;assert(0);}
+void od2_tof_task_run(void *c){(void)c;assert(0);}
+void od2_usb_task_run(void *c){(void)c;assert(0);}
 osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
     assert(cfg->stack_buffer && cfg->task_storage);
     return xTaskCreateStatic(cfg->entry,cfg->name,cfg->stack_size_bytes,cfg->parameter,cfg->priority,
@@ -336,7 +336,7 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
     args=[cc,"-std=c11","-pthread","-Wall","-Wextra","-Werror","-Wno-unused-const-variable","-Wno-misleading-indentation",
           "-Wno-unused-function","-Wno-unused-variable","-I",str(d)]
     for inc in sorted({locate(n).parent for n in headers}):args+=["-I",str(inc)]
-    args += ["-I",str(COMP.parent/"main"),"-I",str(COMP/"application/tasks/src/core")]
+    args += ["-I",str(COMP.parent/"main"),"-I",str(COMP/"application/tasks/src/core"),"-I",str(COMP/"application/tasks/src/io_tasks")]
     for h in ("od2_console.h","od2_m0603_link.h","od2_tof_service.h","osal_worker.h","od2_status.h","od2_persist_jobs.h","od2_access_executor.h"):
         args += ["-I",str(locate(h).parent)]
     exe=d/"fast-hand.exe"

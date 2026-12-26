@@ -16,7 +16,7 @@ SOURCE = r"""
 #include "od2_task_table.h"
 #define STUB(name) void name(void *ctx) {(void)ctx;}
 STUB(od2_work_pool_fast_run) STUB(od2_work_pool_slow_run) STUB(od2_control_run)
-STUB(od2_m0603_link_run) STUB(od2_tof_service_run) STUB(od2_console_run)
+STUB(od2_motor_task_run) STUB(od2_tof_task_run) STUB(od2_usb_task_run)
 static unsigned attempts, deletes, wakes;
 static bool fail;
 static uint32_t now_ms;
@@ -122,9 +122,9 @@ int main(void){
         [OD2_TASK_FAST]={"od2_fast",5,8192,5,3000,od2_work_pool_fast_run},
         [OD2_TASK_BACKGROUND]={"od2_bg",3,8192,10,0,od2_work_pool_slow_run},
         [OD2_TASK_CONTROL]={"od2_control",6,6144,10,3000,od2_control_run},
-        [OD2_TASK_MOTOR]={"m0603_link",7,4096,10,3000,od2_m0603_link_run},
-        [OD2_TASK_TOF]={"tof_service",4,4096,20,3000,od2_tof_service_run},
-        [OD2_TASK_USB]={"usb_console",5,4096,100,0,od2_console_run}
+        [OD2_TASK_MOTOR]={"m0603_link",7,4096,10,3000,od2_motor_task_run},
+        [OD2_TASK_TOF]={"tof_service",4,4096,20,3000,od2_tof_task_run},
+        [OD2_TASK_USB]={"usb_console",5,4096,100,0,od2_usb_task_run}
     };
     assert(sizeof(expected)/sizeof(*expected)==OD2_TASK_COUNT && OD2_TASK_COUNT==6);
     unsigned total=0;
@@ -194,7 +194,7 @@ with tempfile.TemporaryDirectory(prefix="od2-task-table-") as folder:
     (tmp / "app_log.h").write_text("#pragma once\n#define APP_LOGW(...) ((void)0)\n",encoding="utf-8")
     (tmp / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n", encoding="utf-8")
     exe = tmp / "test.exe"
-    incs = [tmp, ROOT / "main", ROOT / "components/application/tasks/src/core", *sorted(COMP.rglob("include"))]
+    incs = [tmp, ROOT / "main", ROOT / "components/application/tasks/src/core", ROOT / "components/application/tasks/src/io_tasks", *sorted(COMP.rglob("include"))]
     subprocess.run([cc, "-std=c11", "-pthread", "-Wall", "-Werror", *[f"-I{p}" for p in incs],
                     str(tmp / "test.c"), str(ROOT / "components/application/tasks/src/core/od2_task_table.c"),
                     str(COMP / "middleware/osal/src/osal_worker.c"), str(COMP/"application/tasks/src/core/od2_task_manager.c"), "-o", str(exe)], check=True, timeout=40)

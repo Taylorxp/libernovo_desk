@@ -3,11 +3,10 @@
  * @brief 提供 USB Serial/JTAG 行编辑、基础命令和动态命令注册。
  */
 #include "od2_console.h"
-#include "osal_worker.h"
+#include "osal_api.h"
 
 #include "app_log.h"
 #include "platform.h"
-#include <assert.h>
 #include <ctype.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -19,7 +18,6 @@
 #include "od2_serial_port.h"
 
 enum {
-    CONSOLE_LINE_BYTES   = 128U,
     CONSOLE_MAX_COMMANDS = 20U,
 };
 
@@ -29,7 +27,6 @@ static size_t                          command_count_;
 static od2_console_byte_handler_fn     byte_handler_;
 static od2_console_protocol_control_fn protocol_control_;
 static od2_console_protocol_service_fn protocol_service_;
-static const osal_worker_t            *task_;
 static atomic_bool                     started_;
 
 /* 输出提示符并立即刷新，便于串口工具稳定显示。 */
@@ -149,68 +146,72 @@ static void dispatch_line(char *line)
     }
 }
 
-/* 从 USB FIFO 逐字节接收，完成回显、退格和整行分派。 */
-void od2_console_run(void *context)
+void od2_console_begin(od2_console_session_t *session)
 {
-    const osal_worker_t *worker                   = context;
-    char                 line[CONSOLE_LINE_BYTES] = { 0 };
-    size_t               length                   = 0U;
-    uint8_t              value                    = 0U;
-    bool                 skip_lf                  = false;
-
+    *session = (od2_console_session_t){ 0 };
     print_help();
     print_prompt();
-    while (started_) {
-        osal_worker_heartbeat(worker);
-        /* 每次只等到下一个服务期限。输入持续到达时也会回到这里检查，避免状态帧被饿死。 */
-        uint32_t wait_ms = protocol_service_ != NULL ? protocol_service_() : UINT32_MAX;
-        if (wait_ms > worker->period_ms) {
-            wait_ms = worker->period_ms;
+}
+
+bool od2_console_running(void)
+{
+    return started_;
+}
+
+/** @brief 单次 USB/D2 服务与行编辑；等待上限由任务调用者传入。 */
+void od2_console_step(od2_console_session_t *session, uint32_t period_ms)
+{
+    uint8_t value = 0U;
+    /* 每次只等到下一个服务期限。输入持续到达时也会回到这里检查，避免状态帧被饿死。 */
+    uint32_t wait_ms = protocol_service_ != NULL ? protocol_service_() : UINT32_MAX;
+    if (wait_ms > period_ms) {
+        wait_ms = period_ms;
+    }
+    const int received = od2_serial_port_read_bytes(&value, 1U, osal_ticks_from_ms(wait_ms));
+    if (!started_ || received <= 0) {
+        return;
+    }
+    /* 二进制协议优先消费字节；返回 true 时不回显、不进入文本行。 */
+    if (byte_handler_ != NULL && byte_handler_(value)) {
+        return;
+    }
+    if (value == '\n' && session->skip_lf) {
+        session->skip_lf = false;
+        return;
+    }
+    session->skip_lf = value == '\r';
+    if (value == '\r' || value == '\n') {
+        putchar('\n');
+        session->line[session->length] = '\0';
+        if (session->length > 0U) {
+            dispatch_line(session->line);
         }
-        const int received = od2_serial_port_read_bytes(&value, 1U, osal_ticks_from_ms(wait_ms));
-        if (!started_ || received <= 0) {
-            continue;
+        session->length = 0U;
+        print_prompt();
+    } else if (value == '\b' || value == 0x7FU) {
+        if (session->length > 0U) {
+            --session->length;
+            fputs("\b \b", stdout);
+            fflush(stdout);
         }
-        /* 二进制协议优先消费字节；返回 true 时不回显、不进入文本行。 */
-        if (byte_handler_ != NULL && byte_handler_(value)) {
-            continue;
-        }
-        if (value == '\n' && skip_lf) {
-            skip_lf = false;
-            continue;
-        }
-        skip_lf = value == '\r';
-        if (value == '\r' || value == '\n') {
-            putchar('\n');
-            line[length] = '\0';
-            if (length > 0U) {
-                dispatch_line(line);
-            }
-            length = 0U;
+    } else if (isprint((unsigned char)value)) {
+        if (session->length < sizeof(session->line) - 1U) {
+            session->line[session->length++] = (char)value;
+            putchar(value);
+            fflush(stdout);
+        } else {
+            puts("\r\nLine too long");
+            session->length = 0U;
             print_prompt();
-        } else if (value == '\b' || value == 0x7FU) {
-            if (length > 0U) {
-                --length;
-                fputs("\b \b", stdout);
-                fflush(stdout);
-            }
-        } else if (isprint((unsigned char)value)) {
-            if (length < sizeof(line) - 1U) {
-                line[length++] = (char)value;
-                putchar(value);
-                fflush(stdout);
-            } else {
-                puts("\r\nLine too long");
-                length = 0U;
-                print_prompt();
-            }
         }
     }
-    /* 退出请求不是强杀：完成当前写/解析，关闭 D2，再交还 USB 资源。 */
-    if (protocol_control_ != NULL) {
+}
+
+void od2_console_end(void)
+{
+    /* 退出请求不是强杀：完成当前写/解析后关闭 D2。 */
+    if (protocol_control_ != NULL)
         (void)protocol_control_(false);
-    }
-    /* 返回统一入口后由它确认退出并自挂起。 */
 }
 
 /* 注册唯一原始字节处理器；仅在终端启动前的组装阶段调用。 */
@@ -248,12 +249,8 @@ od2_status_t od2_console_register_command(const od2_console_command_t *command)
     return OD2_OK;
 }
 
-od2_status_t od2_console_prepare(const osal_worker_t *worker)
+od2_status_t od2_console_prepare(void)
 {
-    if (!worker || worker->entry != od2_console_run || (task_ && task_ != worker))
-        return OD2_ERR_INVALID_ARG;
-    if (!task_)
-        task_ = worker;
     if (started_) {
         return OD2_OK;
     }
@@ -269,7 +266,6 @@ void od2_console_request_stop(void)
     if (!started_) {
         return;
     }
-    assert(!osal_worker_is_current(task_));
     started_ = false;
 }
 
