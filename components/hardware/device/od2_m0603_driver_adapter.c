@@ -244,3 +244,40 @@ void od2_tray_device_rx_statistics(od2_tray_rx_stats_t *out)
                                   .read_errors     = rx.read_errors,
                                   .last_valid_ms   = rx.last_valid_ms };
 }
+
+/** @brief 驱动维护阶段映射为 Device 的通用回零阶段。 */
+static od2_tray_homing_phase_t prv_tray_homing_phase(od2_m0603_homing_phase_t phase)
+{
+    switch (phase) {
+    case OD2_M0603_HOMING_NOT_STARTED:
+        return OD2_TRAY_HOMING_NOT_STARTED;
+    case OD2_M0603_HOMING_WAITING:
+        return OD2_TRAY_HOMING_WAITING;
+    case OD2_M0603_HOMING_SEEKING:
+        return OD2_TRAY_HOMING_SEEKING;
+    case OD2_M0603_HOMING_LIMIT_SETTLING:
+        return OD2_TRAY_HOMING_LIMIT_SETTLING;
+    case OD2_M0603_HOMING_DONE:
+        return OD2_TRAY_HOMING_DONE;
+    case OD2_M0603_HOMING_FAILED:
+        return OD2_TRAY_HOMING_FAILED;
+    case OD2_M0603_HOMING_RECOVERING:
+        return OD2_TRAY_HOMING_RECOVERING;
+    default:
+        return OD2_TRAY_HOMING_UNKNOWN;
+    }
+}
+
+bool od2_tray_device_homing_diagnostic(od2_tray_homing_diagnostic_t *out)
+{
+    od2_m0603_snapshot_t snapshot;
+    if (!out || !od2_m0603_link_get_snapshot(&snapshot) || !snapshot.homing_diagnostic.valid) {
+        return false;
+    }
+    *out = (od2_tray_homing_diagnostic_t){
+        .phase       = prv_tray_homing_phase(snapshot.homing_diagnostic.phase),
+        .last_reason = snapshot.homing_diagnostic.last_reason,
+        .sampled_ms  = snapshot.sampled_ms,
+    };
+    return true;
+}

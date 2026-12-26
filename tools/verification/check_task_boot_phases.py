@@ -35,7 +35,7 @@ enum {EXCHANGE,FAST,SLOW,STORE,PLATFORM,DESK,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,
 static unsigned trace[32], count, failures[OD2_COMPONENT_COUNT], observed;
 static uint32_t fake_ms;
 volatile unsigned lock_depth;
-static bool running[OD2_TASK_COUNT], degraded;
+static bool running[OD2_TASK_COUNT], degraded,desk_uart_fail,desk_service_fail,pressure_adc_fail;
 static jmp_buf done;
 static void mark(unsigned event){assert(count<32);trace[count++]=event;}
 static unsigned row_id(const osal_worker_t *worker){
@@ -71,14 +71,14 @@ bool od2_work_pool_can_stop(const osal_worker_t *w){(void)w;return true;}
 bool od2_work_pool_request_stop(const osal_worker_t *w){(void)w;return true;}
 od2_status_t storage_backend_start(void){mark(STORE);return OD2_OK;}
 od2_platform_init_result_t od2_platform_init(void){
-    mark(PLATFORM);return (od2_platform_init_result_t){.desk_uart=true,.tray_uart=true,.limit_gpio=true,.pressure_adc=true,.tray_bridge=true};
+    mark(PLATFORM);return (od2_platform_init_result_t){.desk_uart=!desk_uart_fail,.tray_uart=true,.limit_gpio=true,.pressure_adc=!pressure_adc_fail,.tray_bridge=true};
 }
 static const od2_desk_port_t fake_desk;
 static const od2_keypad_port_t fake_keypad;
 const od2_desk_port_t *od2_desk_device(void){return &fake_desk;}
 const od2_keypad_port_t *od2_keypad_device(void){return &fake_keypad;}
 bool od2_pressure_device_read(od2_pressure_sample_t *sample){(void)sample;return false;}
-od2_status_t od2_desk_service_start(const od2_desk_port_t *port){assert(port==&fake_desk);mark(DESK);return OD2_OK;}
+od2_status_t od2_desk_service_start(const od2_desk_port_t *port){assert(port==&fake_desk);mark(DESK);return desk_service_fail?OD2_FAIL:OD2_OK;}
 static const od2_keyboard_driver_t dummy;
 const od2_keyboard_driver_t *od2_tray_device_driver(void (*wake)(void)){
     assert(wake==od2_motor_task_wake);mark(ADAPTER);return &dummy;
@@ -124,7 +124,13 @@ od2_status_t od2_console_prepare(void){return launch(&od2_task_table[OD2_TASK_US
 void od2_console_request_stop(void){}
 void od2_ble_confirm_running_image(void){mark(CONFIRM);}
 int main(int argc,char **argv){
-    (void)argv;degraded=argc>1;
+    for(int i=1;i<argc;i++){
+        if(!strcmp(argv[i],"degraded"))degraded=true;
+        else if(!strcmp(argv[i],"desk-uart-fail"))desk_uart_fail=true;
+        else if(!strcmp(argv[i],"desk-service-fail"))desk_service_fail=true;
+        else if(!strcmp(argv[i],"pressure-adc-fail"))pressure_adc_fail=true;
+        else assert(0);
+    }
     if(setjmp(done)==0){app_main();assert(!"app_main rejected valid table");}
     const unsigned sequence[]={EXCHANGE,FAST,SLOW,STORE,PLATFORM,DESK,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,
                                CONTROL_CONSOLE,CONTROL,HAND,BLE,BLE_CONSOLE,TOF,D2,USB,CONFIRM};
@@ -141,10 +147,28 @@ int main(int argc,char **argv){
                failures[OD2_COMPONENT_SYSTEM]==2);
     }else{
         for(unsigned i=0;i<OD2_TASK_COUNT;++i)assert(running[i]);
-        for(unsigned i=0;i<OD2_COMPONENT_COUNT;++i)assert(!failures[i]);
+        for(unsigned i=0;i<OD2_COMPONENT_COUNT;++i){
+            const unsigned expected=i==OD2_COMPONENT_DESK?(unsigned)desk_service_fail:
+                (i==OD2_COMPONENT_PLATFORM?(unsigned)(desk_uart_fail||pressure_adc_fail):0U);
+            assert(failures[i]==expected);
+        }
     }
     od2_system_snapshot_t snapshot;
     assert(od2_supervisor_snapshot(&snapshot));
+    const bool platform_fail = desk_uart_fail || pressure_adc_fail;
+    assert(od2_supervisor_component_ready(OD2_COMPONENT_DESK)==!desk_service_fail);
+    assert(od2_supervisor_component_ready(OD2_COMPONENT_PLATFORM)==!platform_fail);
+    assert(!!(snapshot.failed_mask&(1U<<OD2_COMPONENT_DESK))==desk_service_fail);
+    assert(!!(snapshot.failed_mask&(1U<<OD2_COMPONENT_PLATFORM))==platform_fail);
+    od2_boot_step_view_t uart,service,platform,adc;
+    assert(od2_supervisor_step_snapshot(OD2_BOOT_DESK_UART,&uart)&&uart.attempts==1);
+    assert(od2_supervisor_step_snapshot(OD2_BOOT_DESK_SERVICE,&service)&&service.attempts==1);
+    assert(od2_supervisor_step_snapshot(OD2_BOOT_PLATFORM,&platform)&&platform.attempts==1);
+    assert(od2_supervisor_step_snapshot(OD2_BOOT_PRESSURE_ADC,&adc)&&adc.attempts==1);
+    assert(uart.current_error==(desk_uart_fail?OD2_FAIL:OD2_OK)&&uart.first_error==uart.current_error&&uart.last_error==uart.current_error);
+    assert(service.current_error==(desk_service_fail?OD2_FAIL:OD2_OK));
+    assert(platform.current_error==(platform_fail?OD2_FAIL:OD2_OK));
+    assert(adc.current_error==(pressure_adc_fail?OD2_FAIL:OD2_OK));
     if(degraded){
         assert(snapshot.failed_mask & (1U<<OD2_COMPONENT_SYSTEM));
         assert(snapshot.failed_mask & (1U<<OD2_COMPONENT_KEYBOARD));
@@ -176,6 +200,7 @@ with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
     src = [ROOT/"main/app_main.c", C/"application/tasks/src/core/od2_task_table.c", C/"application/tasks/src/core/od2_task_owners.c"]
     subprocess.run([cc,"-std=c11","-Wall","-Werror",*[f"-I{x}" for x in inc],str(t/"boot.c"),*[str(x) for x in src],
                     str(C/"application/tasks/src/core/od2_task_manager.c"),str(C/"application/exchange/od2_supervisor.c"),"-o",str(exe)],check=True,timeout=40)
-    for params in ([],["degraded"]):
+    for params in ([],["degraded"],["desk-uart-fail"],["desk-uart-fail","desk-service-fail"],
+                   ["desk-uart-fail","pressure-adc-fail"],["desk-service-fail"],["pressure-adc-fail"]):
         subprocess.run([str(exe),*params],check=True,timeout=10)
-print("PASS: real app_main + owner adapters + phase table; original normal and degraded boot order and status recording; no device execution.")
+print("PASS: real app_main + owner adapters + phase table; normal/degraded boot, desk retry and retained preflight/independent platform failure evidence; no device execution.")

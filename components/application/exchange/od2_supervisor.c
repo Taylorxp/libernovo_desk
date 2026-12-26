@@ -10,6 +10,7 @@ typedef struct boot_spec {
     uint16_t    components;
 } boot_spec_t;
 #define COMPONENT(id) (UINT16_C(1) << OD2_COMPONENT_##id)
+/* UART 预检保留首错；DESK 当前状态以实际服务重试/初始化结果为准。 */
 static const boot_spec_t specs_[OD2_BOOT_STEP_COUNT] = {
     [OD2_BOOT_TASK_TABLE]        = { "task_table",        COMPONENT(SYSTEM)                                },
     [OD2_BOOT_CONSOLE_TRANSPORT] = { "console_transport", COMPONENT(SYSTEM)                                },
@@ -18,7 +19,7 @@ static const boot_spec_t specs_[OD2_BOOT_STEP_COUNT] = {
     [OD2_BOOT_SLOW_POOL]         = { "slow_pool",         COMPONENT(SYSTEM)                                },
     [OD2_BOOT_STORAGE]           = { "storage",           COMPONENT(STORAGE)                               },
     [OD2_BOOT_PLATFORM]          = { "platform",          COMPONENT(PLATFORM)                              },
-    [OD2_BOOT_DESK_UART]         = { "desk_uart",         COMPONENT(DESK)                                  },
+    [OD2_BOOT_DESK_UART]         = { "desk_uart",         0U                                               },
     [OD2_BOOT_TRAY_UART]         = { "tray_uart",         0U                                               },
     [OD2_BOOT_TRAY_BRIDGE]       = { "tray_bridge",       0U                                               },
     [OD2_BOOT_LIMIT_GPIO]        = { "limit_gpio",        0U                                               },

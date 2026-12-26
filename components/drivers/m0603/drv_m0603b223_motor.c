@@ -1055,7 +1055,6 @@ static void receive_frame(const uint8_t *frame, const m0603b223_proto_telemetry_
 static bool receive_bytes(uint32_t now_ms)
 {
     if (!m0603_rx_read(&motor_.comm.rx, MOTOR_ID, now_ms, receive_frame)) {
-        APP_LOGE(TAG, "UART read failed");
         mark_communication_failed();
         return false;
     }
@@ -1646,6 +1645,8 @@ bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *telemetry)
     telemetry->moving              = motor_.motion.moving || motor_.motion.settling;
     telemetry->fault_latched       = motor_.motion.fault_latched;
     telemetry->mode_failed         = motor_.control.mode_failed;
+    telemetry->homing_stage        = (uint8_t)motor_.homing.phase;
+    telemetry->homing_reason       = motor_.homing.last_reason;
     telemetry->homing_active       = m0603_homing_active(motor_.homing.phase);
     telemetry->raw_position_ticks  = motor_.position.raw_ticks;
     telemetry->raw_position_valid  = motor_.position.raw_valid;

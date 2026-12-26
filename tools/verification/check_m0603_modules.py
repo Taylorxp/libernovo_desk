@@ -56,6 +56,12 @@ void reference_step(motor_assist_t*,const od2_m0603_config_t*,drv_m0603b223_tele
 static unsigned sends,refs,rx_count,source_count,source_pos;
 static int16_t sent,ref;
 static bool send_ok=true,read_fail;
+static unsigned rx_errors_logged,rx_recoveries_logged;
+void log_capture(char level,const char *tag,const char *format,...){
+    (void)tag;
+    if(!strcmp(format,"UART read failed")) { assert(level=='E');++rx_errors_logged; }
+    if(!strcmp(format,"UART read recovered (transport only)")) { assert(level=='I');++rx_recoveries_logged; }
+}
 static uint8_t source[128], captured[10];
 static size_t read_quota=3;
 static bool actual_output(int16_t val,bool brake){assert(!brake);sends++;sent=val;return send_ok;}
@@ -85,9 +91,29 @@ int main(void){
     m0603_rx_stream_t stream={0};while(source_pos<source_count)assert(m0603_rx_read(&stream,1,123,got));
     assert(rx_count==2&&!stream.size&&!memcmp(captured,frame,10));
     assert(m0603_rx_read(&stream,1,124,got)); /* Empty read is not an error nor a new frame. */
-    read_fail=true;assert(!m0603_rx_read(&stream,1,125,got));
+    read_fail=true;
+    for(unsigned i=0;i<400;i++)assert(!m0603_rx_read(&stream,1,125+i,got));
     od2_m0603_rx_stats_t rx;od2_m0603_link_rx_statistics(&rx);
-    assert(rx.valid_frames==2 && rx.discarded_bytes==14 && rx.resync_events==2 && rx.read_errors==1 && rx.last_valid_ms==123);
+    assert(rx.valid_frames==2 && rx.discarded_bytes==14 && rx.resync_events==2 && rx.read_errors==400 && rx.last_valid_ms==123);
+    assert(rx_errors_logged==1 && !rx_recoveries_logged && stream.read_failed);
+    read_fail=false;
+    assert(m0603_rx_read(&stream,1,525,got)); /* Transport reads recovered, no frame arrived. */
+    assert(m0603_rx_read(&stream,1,526,got));
+    assert(rx_errors_logged==1 && rx_recoveries_logged==1 && !stream.read_failed);
+    od2_m0603_link_rx_statistics(&rx);
+    assert(rx.valid_frames==2 && rx.read_errors==400 && rx.last_valid_ms==123);
+    read_fail=true;
+    assert(!m0603_rx_read(&stream,1,527,got));
+    assert(!m0603_rx_read(&stream,1,528,got));
+    assert(rx_errors_logged==2 && rx_recoveries_logged==1);
+    od2_m0603_link_rx_statistics(&rx);
+    assert(rx.valid_frames==2 && rx.read_errors==402 && rx.last_valid_ms==123);
+    /* New stream after a motor restart does not inherit stale logging suppression. */
+    stream=(m0603_rx_stream_t){0};
+    assert(!m0603_rx_read(&stream,1,529,got));
+    assert(rx_errors_logged==3 && rx_recoveries_logged==1);
+    od2_m0603_link_rx_statistics(&rx);
+    assert(rx.read_errors==403);
     /* Deterministic motion-feedback sequences compare all assist context fields and outputs against pre-split code. */
     motor_assist_t a={0},b={0};
     drv_m0603b223_telemetry_t ta={0},tb={0};
@@ -108,7 +134,8 @@ int main(void){
 """
 with tempfile.TemporaryDirectory(prefix="od2-m0603-modules-") as folder:
     t=Path(folder)
-    (t/"app_log.h").write_text("#pragma once\n"+ "".join(f"#define APP_LOG{k}(tag,...) ((void)(tag))\n" for k in "EWID"),encoding="utf-8")
+    (t/"app_log.h").write_text("#pragma once\nvoid log_capture(char,const char *,const char *,...);\n"+
+        "".join(f"#define APP_LOG{k}(tag,...) log_capture('{k}',tag,__VA_ARGS__)\n" for k in "EWID"),encoding="utf-8")
     (t/"reference.c").write_text(REFERENCE,encoding="utf-8")
     (t/"h.c").write_text(HARNESS,encoding="utf-8")
     cc=shutil.which("gcc") or shutil.which("clang")
@@ -117,4 +144,4 @@ with tempfile.TemporaryDirectory(prefix="od2-m0603-modules-") as folder:
     inc=[t,D,D/"include",R/"components/common/contracts/include",R/"components/bsp/include",R/"components/middleware/osal/include"]
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-misleading-indentation",*[f"-I{i}" for i in inc],str(t/"h.c"),str(t/"reference.c"),*[str(D/n) for n in ("m0603_assist.c","m0603_transport.c","m0603b223_proto.c")],"-o",str(exe)],check=True,timeout=40)
     subprocess.run([str(exe)],check=True,timeout=10)
-print("PASS: actual M0603 FIFO/merge/interval wrap and RX resync; 3500 assist ticks match pre-split output and state.")
+print("PASS: actual M0603 FIFO/merge/interval wrap and RX resync and 403 counted read failures with only transition logs; 3500 assist ticks match pre-split output and state.")

@@ -4,6 +4,7 @@
  */
 #include "od2_m0603_link.h"
 #include "m0603_config_jobs.h"
+#include "m0603_homing.h"
 #include "m0603_link_mailbox.h"
 #include "m0603_monitor.h"
 #include "osal_api.h"
@@ -41,6 +42,29 @@ static uint32_t config_save_retry_ms_;
 static uint32_t outer_limit_report_log_ms_;
 
 /* 按电机反馈的 4 A / 32767 满量程把原始电流转换为 mA。 */
+
+/** @brief 独立映射真实回零阶段；旧业务/协议仍使用原点有效性投影。 */
+static od2_m0603_homing_phase_t prv_homing_phase(uint8_t phase)
+{
+    switch (phase) {
+    case MOTOR_HOMING_NOT_STARTED:
+        return OD2_M0603_HOMING_NOT_STARTED;
+    case MOTOR_HOMING_WAITING:
+        return OD2_M0603_HOMING_WAITING;
+    case MOTOR_HOMING_SEEKING:
+        return OD2_M0603_HOMING_SEEKING;
+    case MOTOR_HOMING_LIMIT_SETTLING:
+        return OD2_M0603_HOMING_LIMIT_SETTLING;
+    case MOTOR_HOMING_DONE:
+        return OD2_M0603_HOMING_DONE;
+    case MOTOR_HOMING_FAILED:
+        return OD2_M0603_HOMING_FAILED;
+    case MOTOR_HOMING_RECOVERING:
+        return OD2_M0603_HOMING_RECOVERING;
+    default:
+        return OD2_M0603_HOMING_UNKNOWN;
+    }
+}
 
 /* 把驱动原始遥测转换为与具体电机无关的应用快照。 */
 static void update_snapshot(void)
@@ -82,6 +106,11 @@ static void update_snapshot(void)
         .acceleration_ms_per_rpm          = config.acceleration_ms_per_rpm,
         .fault_code                       = telemetry.fault_code,
         .homing_phase                     = telemetry.origin_valid ? 2U : 1U,
+        .homing_diagnostic = {
+            .phase = prv_homing_phase(telemetry.homing_stage),
+            .last_reason = telemetry.homing_reason,
+            .valid = true,
+        },
         .sampled_ms                       = (uint32_t)(osal_now_us() / 1000),
     };
     osal_critical_enter(&lock_);

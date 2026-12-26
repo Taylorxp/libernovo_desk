@@ -16,7 +16,8 @@ typedef struct motor_tx_queue {
 typedef struct m0603_rx_stream {
     uint8_t bytes[RX_BUFFER_CAPACITY];
     uint8_t size;
-    bool    resyncing; /**< 持续丢弃跨读取分片也只记一次。 */
+    bool    resyncing;   /**< 持续丢弃跨读取分片也只记一次。 */
+    bool    read_failed; /**< 当前读取故障连续段，仅用于故障边沿日志。 */
 } m0603_rx_stream_t;
 
 typedef void (*m0603_frame_fn)(const uint8_t *frame, const m0603b223_proto_telemetry_t *feedback, uint32_t now_ms);

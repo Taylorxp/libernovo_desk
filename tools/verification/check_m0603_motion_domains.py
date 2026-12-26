@@ -241,3 +241,124 @@ with tempfile.TemporaryDirectory(prefix="od2-homing-owner-") as folder:
         for vector in range(cases):
             assert expected.read(width) == candidate.read(width), divmod(vector, 7*128)
 print("PASS: 13,440 coordinator transition vectors: state, results, IO order, wraparound, STOP/recovery and diagnostic cause.")
+
+
+# Execute real telemetry + published link copy + Device maintenance getter from the
+# production sources. Other telemetry-only inputs are faked; no UART/GPIO is accessed.
+LINK = (D / "od2_m0603_link.c").read_text(encoding="utf8")
+ADAPTER = (C / "hardware/device/od2_m0603_driver_adapter.c").read_text(encoding="utf8")
+# The shared reason references must remain immutable after the worker or driver stop.
+# All production call sites either use literals or the driver's literal lookup.
+assert all(arg.startswith('"') or arg == "reason_text"
+           for arg in re.findall(r"(?m)^\s*fail_homing\(([^;]+)\);$", NEW))
+lookups = source_fn(NEW, "speed_loop_stop_reason_text")
+assert all(reason.startswith('"') for reason in re.findall(r"return ([^;]+);", lookups))
+assert re.findall(r"m0603_homing_fail\([^;]+\);", NEW) == ["m0603_homing_fail(&motor_.homing, reason);"]
+
+PUBLISH = r"""
+#include <assert.h>
+#include <math.h>
+#include <string.h>
+#include "osal_api.h"
+#include "od2_tray_device.h"
+#include "od2_m0603_link.h"
+#include "app_contracts.h"
+#include "app_log.h"
+#include "m0603_assist.h"
+#include "m0603_config_sync.h"
+#include "m0603_feedback.h"
+#include "m0603_homing.h"
+#include "m0603_mode.h"
+#include "m0603_motion.h"
+#include "m0603_transport.h"
+#include "constants.inc"
+#include "types.inc"
+static const char *TAG="test";
+static motor_state_t motor_;
+static uint32_t now_, outer_limit_report_log_ms_;
+static float last_command_target_mm_;
+static od2_m0603_snapshot_t snapshot_;
+static od2_m0603_config_t config_snapshot_;
+static bool started_;
+static unsigned lock_enters_;
+static osal_critical_t lock_ = OSAL_CRITICAL_INITIALIZER;
+void osal_critical_enter(osal_critical_t *p){assert(p==&lock_);++lock_enters_;}
+void osal_critical_exit(osal_critical_t *p){assert(p==&lock_);}
+int64_t osal_now_us(void){return (int64_t)now_*1000U;}
+static bool speed_mode_ready(void){return false;}
+static bool current_mode_ready(void){return false;}
+static bool bus_current_feedback_fresh(uint32_t n){(void)n;return false;}
+#define OUTER_LIMIT_REPORT_LOG_INTERVAL_MS 1000U
+#include "publish.inc"
+static void check_phase(od2_tray_homing_phase_t phase,const char *reason){
+    for(unsigned origin=0;origin<2;++origin){
+        /* Phase identity is not derived from origin_valid. */
+        motor_.telemetry.origin_valid=origin!=0;
+        now_+=7;unsigned before=lock_enters_;
+        update_snapshot();
+        assert(lock_enters_==before+1); /* No added lock on the P7 publication path. */
+        od2_m0603_snapshot_t link;
+        assert(od2_m0603_link_get_snapshot(&link));
+        assert(link.homing_phase==origin+1&&link.homing_diagnostic.valid);
+        od2_tray_homing_diagnostic_t diag;
+        assert(od2_tray_device_homing_diagnostic(&diag));
+        assert(diag.phase==phase&&diag.sampled_ms==now_);
+        assert(diag.last_reason==link.homing_diagnostic.last_reason&&diag.last_reason==motor_.homing.last_reason);
+        if(reason){assert(diag.last_reason&&!strcmp(diag.last_reason,reason));}
+        else{assert(!diag.last_reason);}
+    }
+}
+int main(void){
+    od2_tray_homing_diagnostic_t diag;
+    assert(!od2_tray_device_homing_diagnostic(NULL));
+    assert(!od2_tray_device_homing_diagnostic(&diag));
+    started_=true;motor_.initialized=true;now_=UINT32_MAX-20U;
+    assert(!od2_tray_device_homing_diagnostic(&diag)); /* Before first P7 publication. */
+    check_phase(OD2_TRAY_HOMING_NOT_STARTED,NULL);
+    m0603_homing_wait(&motor_.homing,now_+5000,M0603_WAIT_REQUEST);
+    check_phase(OD2_TRAY_HOMING_WAITING,"homing requested");
+    m0603_homing_seek(&motor_.homing);
+    check_phase(OD2_TRAY_HOMING_SEEKING,"seek retract limit");
+    assert(m0603_homing_prepare_settle(&motor_.homing,now_+5000));
+    m0603_homing_begin_settle(&motor_.homing,now_,now_);
+    check_phase(OD2_TRAY_HOMING_LIMIT_SETTLING,"retract limit braked");
+    m0603_homing_fail(&motor_.homing,"limit input read failed");
+    check_phase(OD2_TRAY_HOMING_FAILED,"limit input read failed");
+    assert(od2_tray_device_homing_diagnostic(&diag));
+    const char *failure=diag.last_reason;
+    m0603_homing_begin_recovery(&motor_.homing,&(m0603_homing_clock_t){now_,now_+5000,now_});
+    /* Changing the live owner must not mutate the last published snapshot. */
+    assert(od2_tray_device_homing_diagnostic(&diag)&&diag.phase==OD2_TRAY_HOMING_FAILED&&diag.last_reason==failure);
+    check_phase(OD2_TRAY_HOMING_RECOVERING,"disabled at confirmed retract limit");
+    m0603_homing_confirm_origin(&motor_.homing);
+    check_phase(OD2_TRAY_HOMING_DONE,"mechanical origin confirmed");
+    m0603_homing_clear_for_restart(&motor_.homing);
+    check_phase(OD2_TRAY_HOMING_NOT_STARTED,"fault cleared");
+    motor_.homing.phase=(motor_homing_phase_t)255;
+    check_phase(OD2_TRAY_HOMING_UNKNOWN,"fault cleared");
+    started_=false;
+    assert(!od2_tray_device_homing_diagnostic(&diag));
+    memset(&motor_,0,sizeof motor_);
+    assert(!strcmp(failure,"limit input read failed")); /* Static reason lifetime. */
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory(prefix="od2-homing-diagnostic-") as td:
+    folder = Path(td)
+    (folder/"h.c").write_text(PUBLISH,encoding="utf8")
+    (folder/"app_log.h").write_text("#pragma once\n#include <stdio.h>\n" + "".join(
+        f"#define APP_LOG{k}(tag,...) do {{ (void)(tag); if(0) (void)printf(__VA_ARGS__); }} while(0)\n"
+        for k in "EWID"), encoding="utf8")
+    (folder/"constants.inc").write_text("\n".join(re.findall(
+        r"^#define (?:IQ_CURRENT_FEEDBACK_TIMEOUT_MS|SPEED_PI_SEGMENT_COUNT)\s+[^\n]+",NEW,re.M)),encoding="utf8")
+    (folder/"types.inc").write_text(NEW[NEW.index("typedef struct motor_comm "):NEW.index("static motor_state_t motor_;")],encoding="utf8")
+    functions=[source_fn(NEW,n) for n in ("drv_m0603b223_motor_get_telemetry","drv_m0603b223_motor_get_config")]
+    functions += [source_fn(LINK,n) for n in ("prv_homing_phase","update_snapshot","od2_m0603_link_get_snapshot")]
+    functions += [source_fn(ADAPTER,n) for n in ("prv_tray_homing_phase","od2_tray_device_homing_diagnostic")]
+    (folder/"publish.inc").write_text("\n".join(functions),encoding="utf8")
+    inc=[folder,D,*C.rglob("include")]
+    exe=folder/"publish.exe"
+    subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",*[f"-I{x}" for x in inc],
+                    str(folder/"h.c"),str(D/"m0603_homing.c"),"-lm","-o",str(exe)],check=True,timeout=45)
+    subprocess.run([str(exe)],check=True,timeout=15)
+print("PASS: all seven live homing phases and exact reasons, independent legacy origin projection, one P7 publication lock, static reason lifetime and pre-start/stopped snapshot availability.")

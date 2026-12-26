@@ -22,3 +22,24 @@ typedef struct od2_tray_rx_stats {
 
 /** @brief 复制接收诊断，不读串口。 @param[out] out 目标快照。 */
 void od2_tray_device_rx_statistics(od2_tray_rx_stats_t *out);
+
+/** 小桌板回零维护阶段，与具体电机型号、旧协议投影解耦。 */
+typedef enum od2_tray_homing_phase {
+    OD2_TRAY_HOMING_NOT_STARTED = 0,
+    OD2_TRAY_HOMING_WAITING,
+    OD2_TRAY_HOMING_SEEKING,
+    OD2_TRAY_HOMING_LIMIT_SETTLING,
+    OD2_TRAY_HOMING_DONE,
+    OD2_TRAY_HOMING_FAILED,
+    OD2_TRAY_HOMING_RECOVERING,
+    OD2_TRAY_HOMING_UNKNOWN = 255,
+} od2_tray_homing_phase_t;
+
+typedef struct od2_tray_homing_diagnostic {
+    od2_tray_homing_phase_t phase;
+    const char             *last_reason; /**< 最近阶段变化原因；不可变静态字符串，未转换阶段时允许 NULL。 */
+    uint32_t                sampled_ms;  /**< 链路快照发布时间，并非阶段变化时刻。 */
+} od2_tray_homing_diagnostic_t;
+
+/** @brief 复制已有链路快照，不请求通信或读取硬件；未启动/未发布/空指针返回 false。 */
+bool od2_tray_device_homing_diagnostic(od2_tray_homing_diagnostic_t *out);

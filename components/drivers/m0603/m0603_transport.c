@@ -135,8 +135,14 @@ bool m0603_rx_read(m0603_rx_stream_t *rx, uint8_t motor_id, uint32_t now_ms, m06
     if (!bsp_tray_m0603b223_read(data, sizeof(data), &received)) {
         delta.read_errors = 1U;
         publish_rx(&delta, now_ms);
+        if (!rx->read_failed) {
+            rx->read_failed = true;
+            APP_LOGE(TAG, "UART read failed");
+        }
         return false;
     }
+    const bool recovered = rx->read_failed;
+    rx->read_failed      = false;
     for (size_t index = 0U; index < received; ++index) {
         if (rx->size >= RX_BUFFER_CAPACITY) {
             record_discard(rx, &delta, rx->size);
@@ -159,5 +165,7 @@ bool m0603_rx_read(m0603_rx_stream_t *rx, uint8_t motor_id, uint32_t now_ms, m06
         }
     }
     publish_rx(&delta, now_ms);
+    if (recovered)
+        APP_LOGI(TAG, "UART read recovered (transport only)");
     return true;
 }
