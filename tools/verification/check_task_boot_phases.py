@@ -33,6 +33,8 @@ HARNESS = r"""
 enum {EXCHANGE,FAST,SLOW,STORE,PLATFORM,DESK,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,CONTROL_CONSOLE,
       CONTROL,HAND,BLE,BLE_CONSOLE,TOF,D2,USB,CONFIRM};
 static unsigned trace[32], count, failures[OD2_COMPONENT_COUNT], observed;
+static uint32_t fake_ms;
+volatile unsigned lock_depth;
 static bool running[OD2_TASK_COUNT], degraded;
 static jmp_buf done;
 static void mark(unsigned event){assert(count<32);trace[count++]=event;}
@@ -56,13 +58,12 @@ bool osal_worker_running(const osal_worker_t *worker){return running[row_id(work
 bool osal_worker_read_health(const osal_worker_t *worker,osal_worker_health_t *out){*out=(osal_worker_health_t){.running=running[row_id(worker)]};return true;}
 bool osal_worker_is_current(const osal_worker_t *worker){(void)worker;return false;}
 bool osal_worker_check_health(const osal_worker_t *worker,uint32_t now){assert(now==0);assert(row_id(worker)==observed++);return false;}
-int64_t osal_now_us(void){return 0;}
+int64_t osal_now_us(void){return (int64_t)fake_ms*1000;}
+void osal_critical_enter(osal_critical_t *l){(void)l;assert(!lock_depth++);}
+void osal_critical_exit(osal_critical_t *l){(void)l;assert(lock_depth--==1);}
+bool od2_exchange_fault(const od2_component_fault_event_t *event){assert(!lock_depth);++failures[event->component];return false;}
 osal_ticks_t osal_ticks_from_ms(uint32_t ms){return ms;}
 void osal_delay_ticks(osal_ticks_t ticks){assert(ticks==1000 && observed==OD2_TASK_COUNT);longjmp(done,1);}
-void od2_supervisor_record(od2_component_t component,od2_status_t status){
-    assert((unsigned)component<OD2_COMPONENT_COUNT);
-    if(status!=OD2_OK)++failures[component];
-}
 bool od2_exchange_start(void){mark(EXCHANGE);return true;}
 bool od2_work_pool_fast_prepare(const osal_worker_t *w){return launch(w,OD2_TASK_FAST,FAST,degraded);}
 bool od2_work_pool_prepare(const osal_worker_t *w){return launch(w,OD2_TASK_BACKGROUND,SLOW,false);}
@@ -142,6 +143,22 @@ int main(int argc,char **argv){
         for(unsigned i=0;i<OD2_TASK_COUNT;++i)assert(running[i]);
         for(unsigned i=0;i<OD2_COMPONENT_COUNT;++i)assert(!failures[i]);
     }
+    od2_system_snapshot_t snapshot;
+    assert(od2_supervisor_snapshot(&snapshot));
+    if(degraded){
+        assert(snapshot.failed_mask & (1U<<OD2_COMPONENT_SYSTEM));
+        assert(snapshot.failed_mask & (1U<<OD2_COMPONENT_KEYBOARD));
+        assert(!(snapshot.initialized_mask & (1U<<OD2_COMPONENT_SYSTEM)));
+        od2_boot_step_view_t first, second;
+        assert(od2_supervisor_step_snapshot(OD2_BOOT_FAST_POOL,&first) && first.attempts==1 && first.first_error!=OD2_OK);
+        assert(od2_supervisor_step_snapshot(OD2_BOOT_USB_TASK,&second) && second.current_error==OD2_OK);
+        fake_ms=123;
+        od2_supervisor_record_step(OD2_BOOT_FAST_POOL,OD2_OK);
+        assert(od2_supervisor_step_snapshot(OD2_BOOT_FAST_POOL,&second)&&second.attempts==2&&second.first_error==first.first_error&&second.current_error==OD2_OK);
+        assert(!od2_supervisor_component_ready(OD2_COMPONENT_SYSTEM)); /* independent Control failure remains */
+        od2_supervisor_record_step(OD2_BOOT_CONTROL_TASK,OD2_OK);
+        assert(od2_supervisor_component_ready(OD2_COMPONENT_SYSTEM));
+    }else assert(od2_supervisor_component_ready(OD2_COMPONENT_SYSTEM));
     assert(od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_APPLICATION));
     assert(od2_task_table_stop_group(&od2_tasks,OD2_TASK_GROUP_BACKGROUND));
     for(unsigned i=0;i<OD2_TASK_COUNT;++i)assert(!running[i]);
@@ -158,7 +175,7 @@ with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
     exe = t/"boot.exe"
     src = [ROOT/"main/app_main.c", C/"application/tasks/src/core/od2_task_table.c", C/"application/tasks/src/core/od2_task_owners.c"]
     subprocess.run([cc,"-std=c11","-Wall","-Werror",*[f"-I{x}" for x in inc],str(t/"boot.c"),*[str(x) for x in src],
-                    str(C/"application/tasks/src/core/od2_task_manager.c"),"-o",str(exe)],check=True,timeout=40)
+                    str(C/"application/tasks/src/core/od2_task_manager.c"),str(C/"application/exchange/od2_supervisor.c"),"-o",str(exe)],check=True,timeout=40)
     for params in ([],["degraded"]):
         subprocess.run([str(exe),*params],check=True,timeout=10)
 print("PASS: real app_main + owner adapters + phase table; original normal and degraded boot order and status recording; no device execution.")

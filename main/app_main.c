@@ -42,39 +42,47 @@ static const od2_console_transport_t console_transport_ = { .start = od2_serial_
 /* 按依赖启动全部模块，任一失败只记录并继续。 */
 void app_main(void)
 {
-    if (!od2_tasks_init()) {
+    const bool table_ready = od2_tasks_init();
+    od2_supervisor_record_step(OD2_BOOT_TASK_TABLE, table_ready ? OD2_OK : OD2_FAIL);
+    if (!table_ready) {
         APP_LOGE(TAG, "Invalid static task table; refusing application startup");
         return;
     }
-    if (!od2_console_bind_transport(&console_transport_))
+    const bool console_ready = od2_console_bind_transport(&console_transport_);
+    od2_supervisor_record_step(OD2_BOOT_CONSOLE_TRANSPORT, console_ready ? OD2_OK : OD2_FAIL);
+    if (!console_ready)
         APP_LOGE(TAG, "Console transport bind failed");
     const bool exchange_ready = od2_exchange_start();
-    od2_supervisor_record(OD2_COMPONENT_SYSTEM, exchange_ready ? OD2_OK : OD2_FAIL);
+    od2_supervisor_record_step(OD2_BOOT_EXCHANGE, exchange_ready ? OD2_OK : OD2_FAIL);
     if (!exchange_ready) {
         APP_LOGE(TAG, "Static exchange initialization failed; continuing in degraded mode");
     }
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_POOLS);
-    od2_supervisor_record(OD2_COMPONENT_STORAGE, storage_backend_start());
+    od2_supervisor_record_step(OD2_BOOT_STORAGE, storage_backend_start());
     const od2_platform_init_result_t platform = od2_platform_init();
-    od2_supervisor_record(
-        OD2_COMPONENT_PLATFORM,
+    od2_supervisor_record_step(
+        OD2_BOOT_PLATFORM,
         platform.desk_uart && platform.tray_uart && platform.tray_bridge && platform.limit_gpio && platform.pressure_adc
             ? OD2_OK
             : OD2_FAIL);
-    od2_supervisor_record(OD2_COMPONENT_DESK, platform.desk_uart ? OD2_OK : OD2_FAIL);
+    od2_supervisor_record_step(OD2_BOOT_DESK_UART, platform.desk_uart ? OD2_OK : OD2_FAIL);
+    od2_supervisor_record_step(OD2_BOOT_TRAY_UART, platform.tray_uart ? OD2_OK : OD2_FAIL);
+    od2_supervisor_record_step(OD2_BOOT_TRAY_BRIDGE, platform.tray_bridge ? OD2_OK : OD2_FAIL);
+    od2_supervisor_record_step(OD2_BOOT_LIMIT_GPIO, platform.limit_gpio ? OD2_OK : OD2_FAIL);
+    od2_supervisor_record_step(OD2_BOOT_PRESSURE_ADC, platform.pressure_adc ? OD2_OK : OD2_FAIL);
 
-    od2_supervisor_record(OD2_COMPONENT_DESK, od2_desk_service_start(od2_desk_device()));
+    od2_supervisor_record_step(OD2_BOOT_DESK_SERVICE, od2_desk_service_start(od2_desk_device()));
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_MOTOR);
-    od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_tray_device_register_console(od2_console_register_command));
-    od2_supervisor_record(OD2_COMPONENT_FOLLOW, od2_follow_service_start());
+    od2_supervisor_record_step(OD2_BOOT_TRAY_CONSOLE, od2_tray_device_register_console(od2_console_register_command));
+    od2_supervisor_record_step(OD2_BOOT_FOLLOW, od2_follow_service_start());
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_CONTROL);
-    od2_supervisor_record(OD2_COMPONENT_HAND_CONTROLLER, od2_hand_controller_start(od2_keypad_device()));
-    od2_supervisor_record(OD2_COMPONENT_BLE, od2_ble_start());
-    od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_ble_register_console_commands());
+    od2_supervisor_record_step(OD2_BOOT_HAND, od2_hand_controller_start(od2_keypad_device()));
+    od2_supervisor_record_step(OD2_BOOT_BLE, od2_ble_start());
+    od2_supervisor_record_step(OD2_BOOT_BLE_CONSOLE, od2_ble_register_console_commands());
     /* TOF 在 UI、终端和控制链就绪后初始化，失败只关闭自动跟随输入。 */
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_TOF);
     /* 协议默认关闭，只注册 proto 命令；需要时在终端执行 proto on。 */
-    od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_serial_protocol_register());
+    od2_supervisor_record_step(OD2_BOOT_D2_CONSOLE, od2_serial_protocol_register());
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_USB);
     od2_ble_confirm_running_image();
     APP_LOGI(TAG, "OD2 startup complete");

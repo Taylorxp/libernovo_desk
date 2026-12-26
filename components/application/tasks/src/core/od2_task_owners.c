@@ -44,6 +44,7 @@ od2_status_t od2_task_owner_start_motor(const osal_worker_t *worker)
         if (!tray_store_started_)
             od2_work_pool_unbind(OD2_WORK_TRAY_STORE);
     }
+    od2_supervisor_record_step(OD2_BOOT_TRAY_STORE, tray_store_started_ ? OD2_OK : OD2_FAIL);
     if (!tray_store_started_)
         APP_LOGW(TAG, "Tray configuration store unavailable; motor runtime can continue");
     const od2_status_t error = od2_keyboard_start(od2_tray_device_driver(od2_motor_task_wake));
@@ -59,6 +60,7 @@ od2_status_t od2_task_owner_start_motor(const osal_worker_t *worker)
 od2_status_t od2_task_owner_start_control(const osal_worker_t *worker)
 {
     const od2_status_t registration = od2_control_register_console_commands(od2_tasks_print_diagnostics);
+    od2_supervisor_record_step(OD2_BOOT_CONTROL_CONSOLE, registration);
     const od2_status_t error =
         registration == OD2_OK ? od2_control_task_prepare(worker, od2_pressure_device_read) : registration;
     return error;
@@ -143,15 +145,16 @@ void od2_task_owner_release_usb(const osal_worker_t *worker)
 
 void od2_task_owner_report(const osal_worker_t *worker, od2_status_t result)
 {
-    if (worker == &od2_task_table[OD2_TASK_MOTOR].worker) {
-        od2_supervisor_record(OD2_COMPONENT_KEYBOARD_DRIVER, result);
-        od2_supervisor_record(OD2_COMPONENT_KEYBOARD, result);
-    } else if (worker == &od2_task_table[OD2_TASK_TOF].worker) {
-        od2_supervisor_record(OD2_COMPONENT_TOF, result);
-    } else if (
-        result != OD2_OK || worker == &od2_task_table[OD2_TASK_CONTROL].worker ||
-        worker == &od2_task_table[OD2_TASK_USB].worker) {
-        od2_supervisor_record(OD2_COMPONENT_SYSTEM, result);
+    static const od2_boot_step_t steps[OD2_TASK_COUNT] = {
+        [OD2_TASK_FAST] = OD2_BOOT_FAST_POOL,   [OD2_TASK_BACKGROUND] = OD2_BOOT_SLOW_POOL,
+        [OD2_TASK_MOTOR] = OD2_BOOT_MOTOR_TASK, [OD2_TASK_CONTROL] = OD2_BOOT_CONTROL_TASK,
+        [OD2_TASK_TOF] = OD2_BOOT_TOF_TASK,     [OD2_TASK_USB] = OD2_BOOT_USB_TASK,
+    };
+    for (unsigned i = 0U; i < OD2_TASK_COUNT; ++i) {
+        if (worker == &od2_task_table[i].worker) {
+            od2_supervisor_record_step(steps[i], result);
+            break;
+        }
     }
 }
 
