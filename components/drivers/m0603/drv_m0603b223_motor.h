@@ -111,5 +111,5 @@ bool drv_m0603b223_motor_get_config(od2_m0603_config_t *config);
 bool drv_m0603b223_motor_set_config_param(od2_m0603_config_param_t param, int32_t value);
 /** @brief 恢复整张参数表默认值并重新下发速度环 PI。 */
 bool drv_m0603b223_motor_reset_config(void);
-/** @brief 将当前参数表保存到 ESP32 NVS。 */
-bool drv_m0603b223_motor_save_config(void);
+/** @brief 仅 P7 在原静止/同步门禁满足时复制参数，不执行 NVS。 */
+bool drv_m0603b223_motor_save_snapshot(od2_m0603_config_t *snapshot);

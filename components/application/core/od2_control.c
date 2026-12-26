@@ -872,7 +872,9 @@ static void after_dispatch(control_step_t step, bool publish, od2_status_t error
 {
     const od2_command_t *command  = step.command;
     const uint32_t       now_ms   = step.now_ms;
-    uint32_t             os_error = error == OD2_OK ? OD2_ERROR_NONE : OD2_ERROR_UNSUPPORTED;
+    uint32_t             os_error = error == OD2_OK                 ? OD2_ERROR_NONE
+                                    : error == OD2_ERR_NOT_FINISHED ? OD2_ERROR_BUSY
+                                                                    : OD2_ERROR_UNSUPPORTED;
     if (is_follow_command(command->type) && error != OD2_OK) {
         os_error = OD2_ERROR_BUSY;
     }

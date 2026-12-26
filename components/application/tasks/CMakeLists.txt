@@ -12,4 +12,4 @@ idf_component_register(
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src/core" "src/io_tasks"
     REQUIRES contracts osal
-    PRIV_REQUIRES access exchange logging core domain_services device preferences m0603)
+    PRIV_REQUIRES access exchange logging core domain_services device preferences)

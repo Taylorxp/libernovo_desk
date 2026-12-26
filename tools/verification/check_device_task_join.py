@@ -69,7 +69,9 @@ UNUSED_BOOL(speed_loop_stall_stop,(drv_m0603b223_speed_loop_stop_reason_t r))
 UNUSED_BOOL(clear_fault,(void)) UNUSED_BOOL(query_status,(void)) UNUSED_BOOL(set_uart_log_enabled,(bool b))
 UNUSED_BOOL(get_uart_log_enabled,(void)) UNUSED_BOOL(set_speed_pi,(uint8_t s,bool i,uint32_t v))
 UNUSED_BOOL(reset_speed_pi,(void)) UNUSED_BOOL(set_config_param,(od2_m0603_config_param_t p,int32_t v))
-UNUSED_BOOL(reset_config,(void)) UNUSED_BOOL(save_config,(void))
+UNUSED_BOOL(reset_config,(void)) UNUSED_BOOL(save_snapshot,(od2_m0603_config_t *s))
+od2_status_t od2_m0603_config_save(const od2_m0603_config_t *c){(void)c;assert(0);return OD2_FAIL;}
+bool od2_tray_device_step(void){return od2_m0603_link_step();}
 static const od2_task_descriptor_t *owner_row;
 static od2_status_t (*prepare_owner)(void);
 static void (*stop_owner)(void),(*release_owner)(void);
@@ -118,7 +120,7 @@ with tempfile.TemporaryDirectory(prefix="od2-owner-join-") as td:
     exe=d/"join.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Werror","-Wno-unused-const-variable","-Wno-unused-variable","-pthread",
                     *[f"-I{i}" for i in incs], str(d/"test.c"),str(ROOT/"components/application/tasks/src/core/od2_task_table.c"),
-                    str(C/"application/tasks/src/core/od2_task_manager.c"),str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),str(C/"drivers/m0603/m0603_link_mailbox.c"),
+                    str(C/"application/tasks/src/core/od2_task_manager.c"),str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),str(C/"drivers/m0603/m0603_link_mailbox.c"),str(C/"drivers/m0603/m0603_config_jobs.c"),
                     str(C/"hardware/device/od2_tof_service.c"),str(C/"application/tasks/src/io_tasks/od2_motor_task.c"),str(C/"application/tasks/src/io_tasks/od2_tof_task.c"),"-lm","-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real M0603/TOF owner rollback, idempotence and restart; deinit waits for paused bus/poll and actual worker exit.")

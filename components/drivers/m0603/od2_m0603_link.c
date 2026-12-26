@@ -3,6 +3,7 @@
  * @brief 用独立任务串行访问旧 M0603B223 驱动并维护高频遥测快照。
  */
 #include "od2_m0603_link.h"
+#include "m0603_config_jobs.h"
 #include "m0603_link_mailbox.h"
 #include "osal_api.h"
 #include <stdatomic.h>
@@ -56,6 +57,9 @@ static float    progress_reference_mm_;
 static int64_t  progress_reference_ticks_;
 static uint32_t progress_since_ms_;
 static bool     config_save_pending_;
+static bool     config_save_auto_;
+static bool     config_store_gate_; /**< 持 link lock：存储在途时禁止新普通电机命令，STOP 永远放行。 */
+static uint32_t config_save_retry_ms_;
 /* 记录外端锁存期间实时位置上报日志的上次时刻。 */
 static uint32_t outer_limit_report_log_ms_;
 
@@ -494,6 +498,53 @@ static void prv_execute_motion(const od2_m0603_motion_request_t *request)
 }
 
 /* 在通信任务中执行一条最新值命令。 */
+/** @brief P7 只复制满足原静止和参数确认条件的完整配置；慢池写 NVS。 */
+static bool queue_config_save(bool automatic)
+{
+    od2_m0603_config_t snapshot;
+    if (!drv_m0603b223_motor_save_snapshot(&snapshot))
+        return false;
+    osal_critical_enter(&lock_);
+    const bool allowed = !config_store_gate_ && mailbox_.normal.type == LINK_COMMAND_NONE &&
+                         mailbox_.urgent.type == LINK_COMMAND_NONE && !mailbox_.stop_active;
+    if (allowed)
+        config_store_gate_ = true;
+    osal_critical_exit(&lock_);
+    if (!allowed)
+        return false;
+    if (!m0603_config_jobs_submit(&snapshot)) {
+        osal_critical_enter(&lock_);
+        config_store_gate_ = false;
+        osal_critical_exit(&lock_);
+        return false;
+    }
+    config_save_auto_ = automatic;
+    return true;
+}
+
+/** @brief 每拍消费实际写入结果；自动持久化失败限频再申请最新安全快照。 */
+static void service_config_save(uint32_t now_ms)
+{
+    od2_status_t result;
+    if (m0603_config_jobs_take(&result)) {
+        osal_critical_enter(&lock_);
+        config_store_gate_ = false;
+        osal_critical_exit(&lock_);
+        if (result == OD2_OK) {
+            APP_LOGI(TAG, "Motor config saved to NVS");
+        } else {
+            APP_LOGW(TAG, "Motor config save failed: %s", od2_status_name(result));
+            if (config_save_auto_) {
+                config_save_pending_  = true;
+                config_save_retry_ms_ = now_ms + 1000U;
+            }
+        }
+        config_save_auto_ = false;
+    }
+    if (config_save_pending_ && (int32_t)(now_ms - config_save_retry_ms_) >= 0 && queue_config_save(true))
+        config_save_pending_ = false;
+}
+
 static void execute_command(const link_command_t *command)
 {
     if (command == NULL || command->type == LINK_COMMAND_NONE) {
@@ -538,6 +589,11 @@ static void execute_command(const link_command_t *command)
                 progress_since_ms_     = now_ms;
             }
             speed_recovery_requested_ = false;
+        } else {
+            osal_critical_enter(&lock_);
+            snapshot_.motion_cycle_id = 0U;
+            snapshot_.motion_failure  = OD2_M0603_MOTION_REJECTED;
+            osal_critical_exit(&lock_);
         }
         break;
     }
@@ -556,7 +612,8 @@ static void execute_command(const link_command_t *command)
         reset_bus_stall_tracking();
         reset_progress_tracking();
         speed_recovery_requested_ = false;
-        (void)drv_m0603b223_motor_start_homing();
+        if (!drv_m0603b223_motor_start_homing())
+            prv_record_motion_failure(OD2_M0603_MOTION_REJECTED);
         break;
     case LINK_COMMAND_STOP:
         osal_critical_enter(&lock_);
@@ -597,7 +654,8 @@ static void execute_command(const link_command_t *command)
         if (!drv_m0603b223_motor_set_config_param((od2_m0603_config_param_t)command->index, command->signed_value)) {
             APP_LOGW(TAG, "Motor config set rejected: param=%u", (unsigned int)command->index);
         } else if (command->flag) {
-            config_save_pending_ = true;
+            config_save_retry_ms_ = (uint32_t)(osal_now_us() / 1000);
+            config_save_pending_  = true;
         }
         break;
     case LINK_COMMAND_CONFIG_RESET:
@@ -606,7 +664,7 @@ static void execute_command(const link_command_t *command)
         }
         break;
     case LINK_COMMAND_CONFIG_SAVE:
-        if (!drv_m0603b223_motor_save_config()) {
+        if (!queue_config_save(false)) {
             APP_LOGW(TAG, "Motor config save rejected");
         }
         break;
@@ -641,10 +699,8 @@ bool od2_m0603_link_step(void)
     osal_critical_enter(&lock_);
     m0603_link_mailbox_finish_stop(&mailbox_);
     osal_critical_exit(&lock_);
-    if (config_save_pending_ && drv_m0603b223_motor_save_config()) {
-        config_save_pending_ = false;
-    }
     const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
+    service_config_save(now_ms);
     /* 遇阻只由母线电流判据、位置进度看门狗和电机故障位负责。 */
     const bool bus_stall = detect_bus_stall();
     update_outward_stall(now_ms, bus_stall);
@@ -660,7 +716,9 @@ static od2_status_t submit_command(const link_command_t *command, bool urgent)
         return OD2_ERR_INVALID_ARG;
     osal_critical_enter(&lock_);
     const od2_status_t result =
-        started_ ? m0603_link_mailbox_submit(&mailbox_, command, urgent) : OD2_ERR_INVALID_STATE;
+        started_ ? (!urgent && config_store_gate_ ? OD2_ERR_NOT_FINISHED
+                                                  : m0603_link_mailbox_submit(&mailbox_, command, urgent))
+                 : OD2_ERR_INVALID_STATE;
     osal_critical_exit(&lock_);
     if (result == OD2_OK)
         wake_();
@@ -679,12 +737,15 @@ od2_status_t od2_m0603_link_prepare(void (*wake)(void))
     if (!drv_m0603b223_motor_init()) {
         return OD2_FAIL;
     }
-    config_save_pending_ = false;
-    started_             = true;
+    config_save_pending_  = false;
+    config_save_auto_     = false;
+    config_save_retry_ms_ = (uint32_t)(osal_now_us() / 1000);
+    started_              = true;
     /* 每次启动从空查询标志开始，初始化失败时不留下待处理请求。 */
     osal_critical_enter(&lock_);
     status_query_pending_ = false;
     mailbox_              = (m0603_link_mailbox_t){ 0 };
+    config_store_gate_    = false;
     snapshot_             = (od2_m0603_snapshot_t){ .position_mm = -1.0F };
     osal_critical_exit(&lock_);
     reset_progress_tracking();
@@ -712,12 +773,14 @@ void od2_m0603_link_release(void)
     osal_critical_enter(&lock_);
     status_query_pending_     = false;
     mailbox_                  = (m0603_link_mailbox_t){ 0 };
+    config_store_gate_        = false;
     snapshot_.motion_cycle_id = 0U;
     snapshot_.motion_failure  = OD2_M0603_MOTION_OK;
     osal_critical_exit(&lock_);
     reset_bus_stall_tracking();
     APP_LOGI(TAG, "Motion mailbox cleared on stop");
     config_save_pending_ = false;
+    config_save_auto_    = false;
     drv_m0603b223_motor_deinit();
 }
 
@@ -876,4 +939,19 @@ bool od2_m0603_link_get_config(od2_m0603_config_t *config)
     *config = config_snapshot_;
     osal_critical_exit(&lock_);
     return true;
+}
+
+bool od2_m0603_link_store_start(void (*wake)(void))
+{
+    return m0603_config_jobs_start(wake);
+}
+
+void od2_m0603_link_store_stop(void)
+{
+    m0603_config_jobs_stop();
+}
+
+void od2_m0603_link_store_step(uint32_t now_ms)
+{
+    m0603_config_jobs_step(now_ms);
 }

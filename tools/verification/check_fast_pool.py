@@ -246,6 +246,8 @@ static bool pool_stop(const osal_worker_t *w){return od2_task_row_stop(w==&od2_t
 void od2_ble_jobs_step(uint32_t n){if(hold_ota_mode)hold_ota(n);else ota(n);}
 void od2_ble_mesh_tick(uint32_t n){mesh(n);}
 void od2_persist_jobs_step(uint32_t n){prefs(n);}
+static unsigned tray_steps;
+void od2_tray_device_store_step(uint32_t n){(void)n;++tray_steps;}
 void od2_ble_protocol_step(uint32_t n){if(drain_mode)block_direct(n);else direct(n);}
 int main(void){
     assert(od2_work_pool_attach_access());
@@ -263,6 +265,7 @@ int main(void){
     assert(od2_work_pool_enable(OD2_WORK_OTA));
     assert(od2_work_pool_enable(OD2_WORK_MESH));
     assert(od2_work_pool_enable(OD2_WORK_PREFS));
+    assert(od2_work_pool_enable(OD2_WORK_TRAY_STORE));
     assert(od2_hand_controller_start(od2_keypad_device())==OD2_OK && device_starts==1);
     assert(od2_hand_controller_start(od2_keypad_device())==OD2_OK && device_starts==1);
     assert(od2_work_pool_enable(OD2_WORK_DIRECT));
@@ -279,7 +282,7 @@ int main(void){
     od2_work_pool_statistics(OD2_WORK_DIRECT,&ds);
     assert(hs.calls==scan_count && hs.max_gap_ms>=40 && ds.calls==ble_steps);
     unsigned h=scan_count, b=ble_steps;
-    active_scan=false;execute(3,30);assert(ota_steps>0 && mesh_steps>0 && pref_steps>0 && h==scan_count && b==ble_steps);
+    active_scan=false;execute(3,30);assert(ota_steps>0 && mesh_steps>0 && pref_steps>0 && tray_steps>0 && h==scan_count && b==ble_steps);
     od2_work_pool_unbind(OD2_WORK_OTA);hold_ota_mode=true;assert(od2_work_pool_enable(OD2_WORK_OTA));
     pthread_t slow;assert(!pthread_create(&slow,NULL,run_held_ota,NULL));
     pthread_mutex_lock(&gate);while(!slow_entered)pthread_cond_wait(&signal_ready,&gate);pthread_mutex_unlock(&gate);
@@ -305,7 +308,7 @@ int main(void){
     admin_stop=true;assert(pool_stop(fast)&&retired==1);admin_stop=false;
     assert(!od2_work_pool_enable(OD2_WORK_DIRECT) && pool_start(fast)&&created==3);
     assert(od2_work_pool_enable(OD2_WORK_DIRECT));od2_work_pool_unbind(OD2_WORK_DIRECT);
-    od2_work_pool_unbind(OD2_WORK_OTA);od2_work_pool_unbind(OD2_WORK_MESH);od2_work_pool_unbind(OD2_WORK_PREFS);
+    od2_work_pool_unbind(OD2_WORK_OTA);od2_work_pool_unbind(OD2_WORK_MESH);od2_work_pool_unbind(OD2_WORK_PREFS);od2_work_pool_unbind(OD2_WORK_TRAY_STORE);
     assert(od2_work_pool_can_stop(slow_row));admin_stop=true;
     assert(pool_stop(slow_row)&&pool_stop(fast)&&retired==3);admin_stop=false;
     return 0;

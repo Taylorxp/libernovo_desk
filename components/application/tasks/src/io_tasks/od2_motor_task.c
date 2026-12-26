@@ -2,8 +2,8 @@
 #include "od2_io_tasks.h"
 
 #include "app_log.h"
-#include "od2_m0603_link.h"
 #include "od2_task_table.h"
+#include "od2_tray_device.h"
 
 static const char *TAG = "m0603_link";
 
@@ -16,7 +16,7 @@ void od2_motor_task_run(void *context)
 {
     const osal_worker_t *worker           = context;
     uint32_t             last_resource_ms = 0U;
-    while (od2_m0603_link_step()) {
+    while (od2_tray_device_step()) {
         const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
         /* 新增快照和邮箱字段后保留内部堆与通信任务栈余量证据。 */
         if (last_resource_ms == 0U || now_ms - last_resource_ms >= 30000U) {

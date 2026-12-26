@@ -100,3 +100,8 @@ od2_status_t od2_m0603_link_set_config_param(od2_m0603_config_param_t param, int
 od2_status_t od2_m0603_link_reset_config(void);
 od2_status_t od2_m0603_link_save_config(void);
 bool         od2_m0603_link_get_config(od2_m0603_config_t *config);
+
+/** @brief 后台配置事务：组合层启停，慢池执行，不增加任务。 */
+bool od2_m0603_link_store_start(void (*wake)(void));
+void od2_m0603_link_store_stop(void);
+void od2_m0603_link_store_step(uint32_t now_ms);

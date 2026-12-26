@@ -1725,9 +1725,9 @@ bool drv_m0603b223_motor_init(void)
         return false;
     }
     memset(&motor_, 0, sizeof(motor_));
-    const esp_err_t config_error = od2_m0603_config_load(&motor_.config);
-    if (config_error != ESP_OK) {
-        APP_LOGW(TAG, "Motor config not loaded, using defaults: %s", esp_err_to_name(config_error));
+    const od2_status_t config_error = od2_m0603_config_load(&motor_.config);
+    if (config_error != OD2_OK) {
+        APP_LOGW(TAG, "Motor config not loaded, using defaults: %s", od2_status_name(config_error));
     }
     /* 打印生效的母线电流遇阻阈值，便于核对 NVS 迁移和实机标定结果。 */
     APP_LOGI(
@@ -2363,19 +2363,13 @@ bool drv_m0603b223_motor_reset_config(void)
     return true;
 }
 
-bool drv_m0603b223_motor_save_config(void)
+bool drv_m0603b223_motor_save_snapshot(od2_m0603_config_t *snapshot)
 {
-    const bool safe_to_save = motor_.initialized && motor_.homing.phase == MOTOR_HOMING_DONE &&
+    const bool safe_to_save = snapshot && motor_.initialized && motor_.homing.phase == MOTOR_HOMING_DONE &&
                               motor_.control.config_sync_done && !motor_.control.config_sync_failed &&
                               !motor_.motion.moving && !motor_.motion.settling && !motor_.telemetry.assist_active;
-    if (!safe_to_save) {
+    if (!safe_to_save)
         return false;
-    }
-    const esp_err_t error = od2_m0603_config_save(&motor_.config);
-    if (error != ESP_OK) {
-        APP_LOGE(TAG, "Motor config save failed: %s", esp_err_to_name(error));
-        return false;
-    }
-    APP_LOGI(TAG, "Motor config saved to ESP32 NVS");
+    *snapshot = motor_.config;
     return true;
 }

@@ -13,12 +13,12 @@
 #include "od2_exchange.h"
 #include "od2_follow_service.h"
 #include "od2_hand_controller.h"
-#include "od2_motor_console.h"
 #include "od2_platform.h"
 #include "od2_serial_protocol.h"
 #include "od2_state_model.h"
 #include "od2_supervisor.h"
 #include "od2_task_table.h"
+#include "od2_tray_device.h"
 #include "storage_backend.h"
 
 static const char *TAG = "od2_main";
@@ -47,8 +47,7 @@ void app_main(void)
 
     od2_supervisor_record(OD2_COMPONENT_DESK, od2_desk_service_start(od2_desk_device()));
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_MOTOR);
-    od2_supervisor_record(
-        OD2_COMPONENT_SYSTEM, od2_m0603_driver_adapter_register_console(od2_console_register_command));
+    od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_tray_device_register_console(od2_console_register_command));
     od2_supervisor_record(OD2_COMPONENT_FOLLOW, od2_follow_service_start());
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_CONTROL);
     od2_supervisor_record(OD2_COMPONENT_HAND_CONTROLLER, od2_hand_controller_start(od2_keypad_device()));

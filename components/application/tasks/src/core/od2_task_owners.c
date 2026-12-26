@@ -8,14 +8,14 @@
 #include "od2_device_adapters.h"
 #include "od2_io_tasks.h"
 #include "od2_keyboard.h"
-#include "od2_m0603_driver_adapter.h"
-#include "od2_m0603_link.h"
 #include "od2_supervisor.h"
 #include "od2_task_table.h"
 #include "od2_tof_service.h"
+#include "od2_tray_device.h"
 #include "od2_work_pool.h"
 
 static const char *TAG = "od2_main";
+static bool        tray_store_started_;
 
 /** @copydoc od2_task_owner_start_fast */
 od2_status_t od2_task_owner_start_fast(const osal_worker_t *worker)
@@ -39,7 +39,19 @@ od2_status_t od2_task_owner_start_background(const osal_worker_t *worker)
 od2_status_t od2_task_owner_start_motor(const osal_worker_t *worker)
 {
     (void)worker;
-    const od2_status_t error = od2_keyboard_start(od2_m0603_driver_adapter_get(od2_motor_task_wake));
+    if (od2_work_pool_enable(OD2_WORK_TRAY_STORE)) {
+        tray_store_started_ = od2_tray_device_store_start(od2_work_pool_kick);
+        if (!tray_store_started_)
+            od2_work_pool_unbind(OD2_WORK_TRAY_STORE);
+    }
+    if (!tray_store_started_)
+        APP_LOGW(TAG, "Tray configuration store unavailable; motor runtime can continue");
+    const od2_status_t error = od2_keyboard_start(od2_tray_device_driver(od2_motor_task_wake));
+    if (error != OD2_OK && tray_store_started_) {
+        od2_work_pool_unbind(OD2_WORK_TRAY_STORE);
+        od2_tray_device_store_stop();
+        tray_store_started_ = false;
+    }
     return error;
 }
 
@@ -103,7 +115,12 @@ bool od2_task_owner_stop_usb(const osal_worker_t *worker)
 void od2_task_owner_release_motor(const osal_worker_t *worker)
 {
     (void)worker;
-    od2_m0603_link_release();
+    od2_tray_device_release();
+    if (tray_store_started_) {
+        od2_work_pool_unbind(OD2_WORK_TRAY_STORE);
+        od2_tray_device_store_stop();
+        tray_store_started_ = false;
+    }
 }
 
 void od2_task_owner_release_control(const osal_worker_t *worker)

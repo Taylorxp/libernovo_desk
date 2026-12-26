@@ -9,7 +9,7 @@ FORBIDDEN = {
     "device": {"access", "core", "network", "runtime"},
     "domain": {"access", "core", "network", "runtime", "driver", "bsp", "device", "exchange", "preferences"},
     "network": {"access", "core", "device", "domain", "driver", "preferences", "runtime"},
-    "runtime": {"network"},
+    "runtime": {"network", "driver", "bsp"},
     "bsp": {"driver", "device", "core", "domain", "access", "network", "runtime", "preferences", "exchange"},
     "driver": {"device", "core", "domain", "access", "network", "runtime", "preferences", "exchange"},
     "middleware": {"core", "domain", "device", "driver", "access", "network", "runtime", "preferences", "exchange"},
@@ -87,6 +87,11 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
                 errors.append(f"{rel}: task lifecycle outside the sole manager")
             if re.search(r"\bosal_worker_(?:heartbeat|kick|running|measure|stack_free|is_current|read_health|check_health)\s*\(", code) and not rel.startswith(("components/application/tasks/", "components/middleware/osal/")):
                 errors.append(f"{rel}: worker scheduling or diagnostics outside Tasks")
+            if re.search(r"\bod2_m0603_config_save\s*\(", code) and rel not in {
+                "components/drivers/m0603/od2_m0603_config.c",
+                "components/drivers/m0603/m0603_config_jobs.c",
+            }:
+                errors.append(f"{rel}: motor config Flash save outside storage owner")
             if re.search(r"\b(?:gpio_config|gpio_set_level|gpio_get_level|uart_driver_install|uart_write_bytes|adc_oneshot_read|i2c_driver_install)\s*\(", code) and not rel.startswith("components/bsp/"):
                 errors.append(f"{rel}: board resource SDK operation outside BSP")
         src = owner(path)

@@ -2,7 +2,8 @@
  * @file od2_m0603_driver_adapter.c
  * @brief 在组合根把 M0603 驱动操作转换为小桌板通用注册描述。
  */
-#include "od2_m0603_driver_adapter.h"
+#include "od2_motor_console.h"
+#include "od2_tray_device.h"
 
 #include <stddef.h>
 
@@ -195,11 +196,36 @@ static const od2_keyboard_driver_t driver_ = {
     .ops               = &ops_,
 };
 
-const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(void (*wake)(void))
+const od2_keyboard_driver_t *od2_tray_device_driver(void (*wake)(void))
 {
     if (!wake || (motor_wake_ && motor_wake_ != wake))
         return NULL;
     if (!motor_wake_)
         motor_wake_ = wake;
     return &driver_;
+}
+
+bool od2_tray_device_step(void)
+{
+    return od2_m0603_link_step();
+}
+void od2_tray_device_release(void)
+{
+    od2_m0603_link_release();
+}
+bool od2_tray_device_store_start(void (*wake)(void))
+{
+    return od2_m0603_link_store_start(wake);
+}
+void od2_tray_device_store_stop(void)
+{
+    od2_m0603_link_store_stop();
+}
+void od2_tray_device_store_step(uint32_t now_ms)
+{
+    od2_m0603_link_store_step(now_ms);
+}
+od2_status_t od2_tray_device_register_console(od2_console_register_fn register_command)
+{
+    return od2_m0603_driver_adapter_register_console(register_command);
 }

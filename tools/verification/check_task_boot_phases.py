@@ -22,8 +22,7 @@ HARNESS = r"""
 #include "od2_follow_service.h"
 #include "od2_hand_controller.h"
 #include "od2_keyboard.h"
-#include "od2_m0603_driver_adapter.h"
-#include "od2_motor_console.h"
+#include "od2_tray_device.h"
 #include "od2_platform.h"
 #include "od2_serial_protocol.h"
 #include "od2_supervisor.h"
@@ -80,14 +79,20 @@ const od2_keypad_port_t *od2_keypad_device(void){return &fake_keypad;}
 bool od2_pressure_device_read(od2_pressure_sample_t *sample){(void)sample;return false;}
 od2_status_t od2_desk_service_start(const od2_desk_port_t *port){assert(port==&fake_desk);mark(DESK);return OD2_OK;}
 static const od2_keyboard_driver_t dummy;
-const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(void (*wake)(void)){
+const od2_keyboard_driver_t *od2_tray_device_driver(void (*wake)(void)){
     assert(wake==od2_motor_task_wake);mark(ADAPTER);return &dummy;
 }
 od2_status_t od2_keyboard_start(const od2_keyboard_driver_t *driver){
     assert(driver==&dummy);return launch(&od2_task_table[OD2_TASK_MOTOR].worker,OD2_TASK_MOTOR,MOTOR,degraded)?OD2_OK:OD2_FAIL;
 }
 void od2_keyboard_stop(void){}
-void od2_m0603_link_release(void){}
+void od2_tray_device_release(void){}
+void od2_work_pool_kick(void){}
+static bool bound;
+bool od2_work_pool_enable(od2_work_slot_t id){assert(id==OD2_WORK_TRAY_STORE&&!bound);bound=true;return true;}
+void od2_work_pool_unbind(od2_work_slot_t id){assert(id==OD2_WORK_TRAY_STORE&&bound);bound=false;}
+bool od2_tray_device_store_start(void (*wake)(void)){assert(wake==od2_work_pool_kick&&bound);return true;}
+void od2_tray_device_store_stop(void){assert(!bound);}
 void od2_tasks_print_diagnostics(void){}
 void od2_tasks_supervise_forever(void){od2_tasks_supervise(0);osal_delay_ticks(1000);}
 bool od2_work_pool_attach_access(void){return true;}
@@ -95,7 +100,7 @@ void od2_control_release(void){}
 void od2_tof_service_release(void){}
 void od2_console_release(void){}
 od2_status_t od2_console_register_command(const od2_console_command_t *command){(void)command;return OD2_OK;}
-od2_status_t od2_m0603_driver_adapter_register_console(od2_console_register_fn fn){assert(fn==od2_console_register_command);mark(MOTOR_CONSOLE);return OD2_OK;}
+od2_status_t od2_tray_device_register_console(od2_console_register_fn fn){assert(fn==od2_console_register_command);mark(MOTOR_CONSOLE);return OD2_OK;}
 od2_status_t od2_follow_service_start(void){mark(FOLLOW);return OD2_OK;}
 od2_status_t od2_control_register_console_commands(void (*diagnostics)(void)){
     assert(diagnostics==od2_tasks_print_diagnostics);mark(CONTROL_CONSOLE);return degraded?OD2_ERR_NO_MEM:OD2_OK;

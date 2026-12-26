@@ -5,6 +5,7 @@
 #include "od2_work_pool.h"
 #include "od2_access_executor.h"
 #include "od2_persist_jobs.h"
+#include "od2_tray_device.h"
 #include "osal_worker.h"
 #include <assert.h>
 #include <limits.h>
@@ -29,11 +30,12 @@ typedef struct work_spec {
 } work_spec_t;
 
 static const work_spec_t specs_[OD2_WORK_COUNT] = {
-    [OD2_WORK_OTA]    = { WORK_LANE_SLOW, { "ota", "od2_bg", 0U, false },      od2_ble_jobs_step        },
-    [OD2_WORK_MESH]   = { WORK_LANE_SLOW, { "mesh", "od2_bg", 0U, false },     od2_ble_mesh_tick        },
-    [OD2_WORK_PREFS]  = { WORK_LANE_SLOW, { "prefs", "od2_bg", 0U, false },    od2_persist_jobs_step    },
-    [OD2_WORK_HAND]   = { WORK_LANE_FAST, { "hand", "od2_fast", 10U, true },   od2_hand_controller_step },
-    [OD2_WORK_DIRECT] = { WORK_LANE_FAST, { "direct", "od2_fast", 1U, false }, od2_ble_protocol_step    },
+    [OD2_WORK_OTA]        = { WORK_LANE_SLOW, { "ota", "od2_bg", 0U, false },        od2_ble_jobs_step          },
+    [OD2_WORK_MESH]       = { WORK_LANE_SLOW, { "mesh", "od2_bg", 0U, false },       od2_ble_mesh_tick          },
+    [OD2_WORK_PREFS]      = { WORK_LANE_SLOW, { "prefs", "od2_bg", 0U, false },      od2_persist_jobs_step      },
+    [OD2_WORK_TRAY_STORE] = { WORK_LANE_SLOW, { "tray_store", "od2_bg", 0U, false }, od2_tray_device_store_step },
+    [OD2_WORK_HAND]       = { WORK_LANE_FAST, { "hand", "od2_fast", 10U, true },     od2_hand_controller_step   },
+    [OD2_WORK_DIRECT]     = { WORK_LANE_FAST, { "direct", "od2_fast", 1U, false },   od2_ble_protocol_step      },
 };
 
 /** @copydoc od2_work_pool_member_spec */

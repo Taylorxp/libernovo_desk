@@ -17,6 +17,7 @@ typedef enum od2_work_slot {
     OD2_WORK_OTA,
     OD2_WORK_MESH,
     OD2_WORK_PREFS,
+    OD2_WORK_TRAY_STORE,
     OD2_WORK_HAND,
     OD2_WORK_DIRECT,
     OD2_WORK_COUNT
