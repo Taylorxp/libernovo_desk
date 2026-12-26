@@ -7,9 +7,7 @@
 #include <assert.h>
 #include <limits.h>
 enum {
-    WORK_TICK_MS   = 10U,
-    HAND_TICK_MS   = 10U,
-    DIRECT_TICK_MS = 5U
+    HAND_TICK_MS = 10U
 };
 typedef struct work_member {
     od2_work_step_t  step;
@@ -54,22 +52,23 @@ static void run_member(od2_work_slot_t id, uint32_t period)
 }
 
 /** @brief 唯一慢组线程：每轮之后最多等待一个轮询周期，通知仅用于提前唤醒。 */
-void od2_work_pool_slow_run(void *unused)
+void od2_work_pool_slow_run(void *context)
 {
-    (void)unused;
+    const osal_worker_t *worker = context;
     for (;;) {
         for (unsigned i = OD2_WORK_OTA; i <= OD2_WORK_PREFS; ++i)
             run_member((od2_work_slot_t)i, 0U);
-        (void)osal_task_notify_take(true, osal_ticks_from_ms(WORK_TICK_MS));
+        osal_worker_heartbeat(worker);
+        (void)osal_task_notify_take(true, osal_ticks_from_ms(worker->period_ms));
     }
 }
 
 /** @brief 依据上一次实际开始而不是唤醒重置手控的 10ms 期限；过期只推进一次。 */
-static uint32_t hand_wait(uint32_t now)
+static uint32_t hand_wait(uint32_t now, uint32_t idle_wait_ms)
 {
     osal_critical_enter(&lock_);
     const work_member_t *hand = &members_[OD2_WORK_HAND];
-    uint32_t             wait = DIRECT_TICK_MS;
+    uint32_t             wait = idle_wait_ms;
     if (hand->step) {
         const uint32_t gap = now - hand->last_ms;
         if (!hand->stats.calls || gap >= HAND_TICK_MS)
@@ -82,13 +81,14 @@ static uint32_t hand_wait(uint32_t now)
 }
 
 /** @brief 手控先行；BLE 唤醒不加速手控采样，同一毫秒内也不重复运行 BLE。 */
-void od2_work_pool_fast_run(void *unused)
+void od2_work_pool_fast_run(void *context)
 {
-    (void)unused;
+    const osal_worker_t *worker = context;
     for (;;) {
         run_member(OD2_WORK_HAND, HAND_TICK_MS);
         run_member(OD2_WORK_DIRECT, 1U);
-        const uint32_t wait = hand_wait((uint32_t)(osal_now_us() / 1000));
+        osal_worker_heartbeat(worker);
+        const uint32_t wait = hand_wait((uint32_t)(osal_now_us() / 1000), worker->period_ms);
         (void)osal_task_notify_take(true, osal_ticks_from_ms(wait));
     }
 }

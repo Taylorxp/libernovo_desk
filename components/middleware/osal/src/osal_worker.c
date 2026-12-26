@@ -34,7 +34,7 @@ static void release(const osal_worker_t *worker)
 static void worker_entry(void *context)
 {
     const osal_worker_t *worker = context;
-    worker->entry(NULL);
+    worker->entry((void *)worker);
     osal_critical_enter(&lock_);
     worker->state->returned = true;
     osal_critical_exit(&lock_);
@@ -45,17 +45,21 @@ static void worker_entry(void *context)
 bool osal_worker_start(const osal_worker_t *worker, osal_task_entry_t expected)
 {
     if (!worker || !worker->name || !expected || worker->entry != expected || !worker->state || !worker->stack ||
-        !worker->stack_bytes || worker->stack_bytes % sizeof(osal_stack_word_t))
+        !worker->stack_bytes || !worker->period_ms || worker->stack_bytes % sizeof(osal_stack_word_t))
         return false;
-    osal_worker_state_t *state = worker->state;
+    osal_worker_state_t *state  = worker->state;
+    const uint32_t       now_ms = (uint32_t)(osal_now_us() / 1000);
     osal_critical_enter(&lock_);
     if (state->changing || state->handle) {
         const bool running = !state->changing && state->handle;
         osal_critical_exit(&lock_);
         return running;
     }
-    state->returned = false;
-    state->changing = true;
+    state->returned          = false;
+    state->last_heartbeat_ms = now_ms;
+    state->heartbeat_seen    = false;
+    state->heartbeat_expired = false;
+    state->changing          = true;
     osal_critical_exit(&lock_);
     const osal_task_config_t config = { .entry            = worker_entry,
                                         .parameter        = (void *)worker,
@@ -70,6 +74,57 @@ bool osal_worker_start(const osal_worker_t *worker, osal_task_entry_t expected)
     state->changing = false;
     osal_critical_exit(&lock_);
     return handle != NULL;
+}
+
+/** @copydoc osal_worker_heartbeat */
+void osal_worker_heartbeat(const osal_worker_t *worker)
+{
+    if (!worker || !worker->state)
+        return;
+    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
+    osal_critical_enter(&lock_);
+    osal_worker_state_t *state = worker->state;
+    /* 高优先级任务可能在创建者发布句柄前已经推进首轮。 */
+    if (!state->returned && (state->handle || state->changing)) {
+        state->last_heartbeat_ms = now_ms;
+        state->heartbeat_seen    = true;
+    }
+    osal_critical_exit(&lock_);
+}
+
+/** @copydoc osal_worker_check_health */
+bool osal_worker_check_health(const osal_worker_t *worker, uint32_t now_ms)
+{
+    if (!worker || !worker->state || !worker->heartbeat_timeout_ms)
+        return false;
+    osal_critical_enter(&lock_);
+    osal_worker_state_t *state      = worker->state;
+    const uint32_t       elapsed_ms = now_ms - state->last_heartbeat_ms;
+    const bool           overdue =
+        state->returned || (elapsed_ms < UINT32_C(0x80000000) && elapsed_ms > worker->heartbeat_timeout_ms);
+    const bool expired = state->handle && !state->changing && !state->heartbeat_expired && overdue;
+    if (expired)
+        state->heartbeat_expired = true;
+    osal_critical_exit(&lock_);
+    return expired;
+}
+
+/** @copydoc osal_worker_read_health */
+bool osal_worker_read_health(const osal_worker_t *worker, osal_worker_health_t *health)
+{
+    if (!worker || !worker->state || !health)
+        return false;
+    osal_critical_enter(&lock_);
+    const osal_worker_state_t *state = worker->state;
+    *health                          = (osal_worker_health_t){
+                                 .last_heartbeat_ms = state->last_heartbeat_ms,
+                                 .running           = state->handle && !state->changing && !state->returned,
+                                 .returned          = state->returned,
+                                 .seen              = state->heartbeat_seen,
+                                 .expired           = state->heartbeat_expired,
+    };
+    osal_critical_exit(&lock_);
+    return true;
 }
 
 /** @copydoc osal_worker_running */

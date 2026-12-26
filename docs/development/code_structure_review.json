@@ -19,16 +19,16 @@
       }
     },
     "components/application/access/diagnostics/od2_console.c": {
-      "sha256": "7ac739423691a47ecf6e10ce2eccac64610d67f7000b932656e2c5e2d76c35d4",
+      "sha256": "33ac05ba9e5dc5ca4c2958847e5f912f32ed4d416296b32b5f7adf8c4fe79099",
       "findings": {
-        "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。"
+        "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。 本次仅改等待参数来源和开始下一轮前的心跳记录，不新增可变静态变量。"
       }
     },
     "components/application/access/diagnostics/od2_control_console.c": {
-      "sha256": "d6c8306fd0e7fde8db1835cc19fc7280844aedb876be99c357ead864b607c648",
+      "sha256": "96a1f42b13cd74e2866a35f53532c66ab213403c1e1208c9566753af19675d71",
       "findings": {
         "function:handle_keyboard_command": "文本命令解析位置/速度/加速度/回零等子命令，再提交到控制入口；保留用户命令拼写及参数含义。",
-        "function:handle_status_command": "只读输出路由/池成员和装配层注入的完整任务表；逐行借用句柄读取剩余栈，避免诊断与静态 TCB 回收竞争。"
+        "function:handle_status_command": "只读输出路由/池成员和装配层注入的完整任务表；逐行借用句柄读取剩余栈，避免诊断与静态 TCB 回收竞争。 本次抽取逐行任务资源/心跳诊断，原命令分发和状态查询保持，不在读取时改变心跳锁存。"
       }
     },
     "components/application/access/od2_hand_controller.c": {
@@ -54,7 +54,7 @@
       }
     },
     "components/application/core/od2_control.c": {
-      "sha256": "1f15f039a896de98c8bd9c12de7615d542ccf00de5092dd08d0a581e40d12489",
+      "sha256": "afc234a07aa1c9d8c9cabed6c839a0435f9b5fb05a7946d7cda615eea99d7311",
       "findings": {
         "function:prv_filtered_tof_distance": "单一采样窗口按有效时间戳去重并求抗离群距离；空值、样本不足和过期不应变成可用避障距离。",
         "function:start_gear": "同一档位事务依据当前随动所有权、轴反馈及起始运动选择第一阶段；失败的停机和回执顺序不能仅为缩行而改。",
@@ -62,7 +62,7 @@
         "function:execute_command": "受理先检查重复标识、回零/压力互锁与参数，再分发、维护在途和受理回执；幂等和实际执行终态须区分，词法审查不证明物理停止。",
         "function:after_dispatch": "在控制上下文发受理响应、做手动操作的接管与在途动作终结，并将五项标量偏好投递持久化；其受理和最终保存结果为不同事件。真实 continuation 与 writer 差分测试分别验收，不能把该函数再交给后台运行。",
         "function:od2_control_start": "先装载偏好、开控制端点再创建表中 Control 行；创建失败关闭端点并回退已启用的持久化成员，不提前启动其他行。",
-        "state": "调度器、各动作/档位状态、TOF 去噪、去重历史及带锁快照属于不同子职责。单写控制入口仍保留历史体量，后续拆状态结构不能增加写者。",
+        "state": "调度器、各动作/档位状态、TOF 去噪、去重历史及带锁快照属于不同子职责。单写控制入口仍保留历史体量，后续拆状态结构不能增加写者。 本次只将原 10 ms 等待值注入 service_input，并在一轮原业务逻辑结束后更新心跳；命令/保护/档位逻辑和静态变量集合不变。",
         "file": "保留 A 的运动仲裁、档位状态机、压力接管、随动和执行终态次序；是明确的拆分债务，不将文件长度或编译通过视为机电行为等价。",
         "function:od2_control_run": "控制周期内取有界命令、轮询两轴、检查 TOF/压力、推进档位与随动并刷新快照；保留因果顺序，执行尾延迟需实机采样。"
       }
@@ -138,12 +138,12 @@
       }
     },
     "components/drivers/m0603/od2_m0603_link.c": {
-      "sha256": "35ebf29ba252e1fe5b7699fbb991ba149222ce01d6d6cfab7a5a51ace0e8bd3b",
+      "sha256": "edc18b91ea9c825c1b87d784c3f3332f1548fae952f466d54ee1389f023d1482",
       "findings": {
         "function:update_snapshot": "从电机实例取配置和遥测，锁内更新跨任务副本，再作日志；保持读取者无法改变 UART 状态。",
         "function:update_speed_loop_progress_stall": "按实际运动、观测到的原始位置和时间窗判断速度环进度堵转，需保留 A 的启动宽限和制动结果。",
         "function:execute_command": "唯一链路任务消费紧急/普通设备命令，转换到运动、回零、驱动参数和故障控制；不由 BLE/Control 直接写串口。",
-        "state": "通信邮箱、保护与轴反馈仍由 M0603 管理；只借入装配层选定的静态任务行，模块不持有 TCB、栈或优先级。",
+        "state": "通信邮箱、保护与轴反馈仍由 M0603 管理；只借入装配层选定的静态任务行，模块不持有 TCB、栈或优先级。 本次只把原 10 ms 轮询等待改由只读任务行提供，完整设备轮询及保护推进后记录心跳，静态变量集合与设备保护逻辑不变。",
         "file": "M0603 通信所有者及其就地运动保护不可抢占性拆成多个写者；保留调度隔离，时序/最大等待交给台架。"
       }
     },

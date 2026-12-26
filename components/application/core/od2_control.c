@@ -24,7 +24,6 @@
 #include <stdatomic.h>
 
 enum {
-    CONTROL_TICK_MS                       = 10U,
     CONTROL_DESK_OPERATION_TIMEOUT_MS     = 65000U,
     CONTROL_KEYBOARD_OPERATION_TIMEOUT_MS = 140000U,
     CONTROL_GEAR_TIMEOUT_MS               = 300000U,
@@ -1666,8 +1665,8 @@ static void service_persistence(void)
     }
 }
 
-/** 持久化等待期间只让停机超车；不跨越停机重放旧运动，未被受理的停机不会误取消旧请求。 */
-static void service_input(void)
+/** @brief 持久化等待期间只让停机超车；未受理的停机不会误取消旧请求。 @param period_ms Control 等待基准，毫秒。 */
+static void service_input(uint32_t period_ms)
 {
     if (persistence_.pending) {
         od2_command_t stop;
@@ -1675,12 +1674,12 @@ static void service_input(void)
             const bool dispatched = execute_command(&stop, true);
             od2_exchange_finish_stop(dispatched);
         } else {
-            osal_delay_ticks(osal_ticks_from_ms(CONTROL_TICK_MS));
+            osal_delay_ticks(osal_ticks_from_ms(period_ms));
         }
         return;
     }
     od2_delivery_t delivery;
-    if (od2_exchange_take_command(&delivery, CONTROL_TICK_MS)) {
+    if (od2_exchange_take_command(&delivery, period_ms)) {
         if (delivery.canceled && prv_find_command_history(&delivery.command) == NULL) {
             publish_result(&delivery.command, OD2_ERR_INVALID_STATE, OD2_ERROR_CANCELED_BY_STOP);
         } else {
@@ -1692,8 +1691,8 @@ static void service_input(void)
 /* 控制任务消费命令、推进状态机和联动反馈。 */
 void od2_control_run(void *context)
 {
-    (void)context;
-    uint32_t last_resource_ms = 0U;
+    const osal_worker_t *worker           = context;
+    uint32_t             last_resource_ms = 0U;
     while (started_ || persistence_.pending) {
         bool locked;
         if (od2_exchange_take_hand_lock(&locked)) {
@@ -1702,7 +1701,7 @@ void od2_control_run(void *context)
         }
         service_persistence();
         if (started_) {
-            service_input();
+            service_input(worker->period_ms);
         } else {
             osal_delay_ticks(1);
         }
@@ -1773,6 +1772,7 @@ void od2_control_run(void *context)
                 (unsigned long)osal_heap_minimum_bytes(OSAL_HEAP_INTERNAL),
                 (unsigned)osal_task_stack_high_water_mark(NULL));
         }
+        osal_worker_heartbeat(worker);
     }
     thread_exited_ = true;
     /* 返回统一入口后由它确认退出并自挂起。 */

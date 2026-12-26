@@ -19,6 +19,8 @@ STUB(od2_work_pool_fast_run) STUB(od2_work_pool_slow_run) STUB(od2_control_run)
 STUB(od2_m0603_link_run) STUB(od2_tof_service_run) STUB(od2_console_run)
 static unsigned attempts, deletes, wakes;
 static bool fail;
+static uint32_t now_ms;
+int64_t osal_now_us(void){return (int64_t)now_ms*1000;}
 static osal_task_config_t saved;
 void osal_task_suspend(osal_task_handle_t h){assert(!h);}
 static void run_to_park(void){saved.entry(saved.parameter);}
@@ -53,20 +55,21 @@ static void *read_diag(void *row){assert(osal_worker_stack_free(row)==733);retur
 static void *notify_row(void *row){osal_worker_kick(row);return NULL;}
 static void *join_task(void *row){osal_worker_join(row);return NULL;}
 int main(void){
-    struct expect {const char *name;unsigned prio,bytes;osal_task_entry_t entry;};
+    struct expect {const char *name;unsigned prio,bytes,period,timeout;osal_task_entry_t entry;};
     const struct expect expected[]={
-        [OD2_TASK_FAST]={"od2_fast",5,8192,od2_work_pool_fast_run},
-        [OD2_TASK_BACKGROUND]={"od2_bg",3,8192,od2_work_pool_slow_run},
-        [OD2_TASK_CONTROL]={"od2_control",6,6144,od2_control_run},
-        [OD2_TASK_MOTOR]={"m0603_link",7,4096,od2_m0603_link_run},
-        [OD2_TASK_TOF]={"tof_service",4,4096,od2_tof_service_run},
-        [OD2_TASK_USB]={"usb_console",5,4096,od2_console_run}
+        [OD2_TASK_FAST]={"od2_fast",5,8192,5,3000,od2_work_pool_fast_run},
+        [OD2_TASK_BACKGROUND]={"od2_bg",3,8192,10,0,od2_work_pool_slow_run},
+        [OD2_TASK_CONTROL]={"od2_control",6,6144,10,3000,od2_control_run},
+        [OD2_TASK_MOTOR]={"m0603_link",7,4096,10,3000,od2_m0603_link_run},
+        [OD2_TASK_TOF]={"tof_service",4,4096,20,3000,od2_tof_service_run},
+        [OD2_TASK_USB]={"usb_console",5,4096,100,0,od2_console_run}
     };
     assert(sizeof(expected)/sizeof(*expected)==OD2_TASK_COUNT && OD2_TASK_COUNT==6);
     unsigned total=0;
     for(unsigned i=0;i<OD2_TASK_COUNT;i++){
         const osal_worker_t *r=od2_task_table+i;
         assert(!strcmp(r->name,expected[i].name) && r->priority==expected[i].prio && r->stack_bytes==expected[i].bytes
+               && r->period_ms==expected[i].period && r->heartbeat_timeout_ms==expected[i].timeout
                && r->entry==expected[i].entry && r->stack && r->state);
         assert((uintptr_t)r->stack % OSAL_STACK_ALIGNMENT == 0);
         total+=r->stack_bytes;
@@ -98,6 +101,25 @@ int main(void){
     assert(!pthread_create(&j,NULL,join_task,(void*)r));while(!atomic_load(&stop_wait))sched_yield();
     assert(!osal_worker_running(r) && wakes==7 && deletes==13);atomic_store(&hold_notify,false);
     assert(!pthread_join(d,NULL) && !pthread_join(j,NULL));assert(deletes==14);
+    /* Definitive wrap, startup grace, one-time latch, no-timeout lane, restart. */
+    osal_worker_health_t health;
+    assert(!osal_worker_check_health(r,100000));
+    now_ms=UINT32_MAX-100;assert(osal_worker_start(r,r->entry));
+    assert(osal_worker_read_health(r,&health) && health.running && !health.seen && !health.expired);
+    assert(!osal_worker_check_health(r,now_ms+3000));
+    now_ms+=150;osal_worker_heartbeat(r);
+    assert(osal_worker_read_health(r,&health) && health.seen && health.last_heartbeat_ms==now_ms);
+    assert(!osal_worker_check_health(r,now_ms-1)); /* observer sampled before latest heartbeat */
+    assert(!osal_worker_check_health(r,now_ms+3000));
+    assert(osal_worker_check_health(r,now_ms+3001) && !osal_worker_check_health(r,now_ms+4000));
+    now_ms+=5000;osal_worker_heartbeat(r);
+    assert(osal_worker_read_health(r,&health) && health.expired); /* latch survives recovery */
+    run_to_park();osal_worker_join(r);
+    assert(osal_worker_start(r,r->entry) && osal_worker_read_health(r,&health) && !health.expired && !health.seen);
+    run_to_park();assert(osal_worker_check_health(r,now_ms));osal_worker_join(r);
+    const osal_worker_t *slow=od2_task_table+OD2_TASK_BACKGROUND;
+    assert(osal_worker_start(slow,slow->entry));assert(!osal_worker_check_health(slow,now_ms+100000));
+    run_to_park();osal_worker_join(slow);
     return 0;
 }
 """

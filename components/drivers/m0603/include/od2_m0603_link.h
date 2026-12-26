@@ -68,7 +68,7 @@ typedef struct od2_m0603_snapshot {
 } od2_m0603_snapshot_t;
 
 od2_status_t od2_m0603_link_start(const struct osal_worker *worker);
-/** @brief 产品任务表的执行入口。 @param context 未使用；只能由调度器调用。 */
+/** @brief 产品任务表的执行入口。 @param context 当前只读 osal_worker_t 任务行；只能由调度器调用。 */
 void         od2_m0603_link_run(void *context);
 void         od2_m0603_link_stop(void);
 od2_status_t od2_m0603_link_set_target_mm(float target_mm);

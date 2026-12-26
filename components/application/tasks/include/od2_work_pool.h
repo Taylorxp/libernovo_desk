@@ -8,9 +8,9 @@
 
 struct osal_worker;
 
-/** @brief 产品表使用的快组入口，由调度器调用。 @param context 未使用。 */
+/** @brief 产品表使用的快组入口，由调度器调用。 @param context 当前只读 osal_worker_t 任务行。 */
 void od2_work_pool_fast_run(void *context);
-/** @brief 产品表使用的慢组入口，由调度器调用。 @param context 未使用。 */
+/** @brief 产品表使用的慢组入口，由调度器调用。 @param context 当前只读 osal_worker_t 任务行。 */
 void od2_work_pool_slow_run(void *context);
 
 typedef enum od2_work_slot {

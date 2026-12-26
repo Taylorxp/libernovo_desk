@@ -12,7 +12,7 @@
 struct osal_worker;
 
 od2_status_t od2_control_start(const struct osal_worker *worker);
-/** @brief 产品任务表的执行入口。 @param context 未使用；只能由调度器调用。 */
+/** @brief 产品任务表的执行入口。 @param context 当前只读 osal_worker_t 任务行；只能由调度器调用。 */
 void od2_control_run(void *context);
 void od2_control_stop(void);
 bool od2_control_snapshot(od2_control_snapshot_t *snapshot);

@@ -19,7 +19,6 @@
 #include "od2_serial_port.h"
 
 enum {
-    CONSOLE_IDLE_WAIT_MS = 100U,
     CONSOLE_LINE_BYTES   = 128U,
     CONSOLE_MAX_COMMANDS = 20U,
 };
@@ -155,19 +154,20 @@ static void dispatch_line(char *line)
 /* 从 USB FIFO 逐字节接收，完成回显、退格和整行分派。 */
 void od2_console_run(void *context)
 {
-    (void)context;
-    char    line[CONSOLE_LINE_BYTES] = { 0 };
-    size_t  length                   = 0U;
-    uint8_t value                    = 0U;
-    bool    skip_lf                  = false;
+    const osal_worker_t *worker                   = context;
+    char                 line[CONSOLE_LINE_BYTES] = { 0 };
+    size_t               length                   = 0U;
+    uint8_t              value                    = 0U;
+    bool                 skip_lf                  = false;
 
     print_help();
     print_prompt();
     while (started_) {
+        osal_worker_heartbeat(worker);
         /* 每次只等到下一个服务期限。输入持续到达时也会回到这里检查，避免状态帧被饿死。 */
         uint32_t wait_ms = protocol_service_ != NULL ? protocol_service_() : UINT32_MAX;
-        if (wait_ms > CONSOLE_IDLE_WAIT_MS) {
-            wait_ms = CONSOLE_IDLE_WAIT_MS;
+        if (wait_ms > worker->period_ms) {
+            wait_ms = worker->period_ms;
         }
         const int received = od2_serial_port_read_bytes(&value, 1U, osal_ticks_from_ms(wait_ms));
         if (!started_ || received <= 0) {

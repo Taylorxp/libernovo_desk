@@ -75,6 +75,11 @@ void app_main(void)
     od2_ble_confirm_running_image();
     APP_LOGI(TAG, "OD2 startup complete");
     while (true) {
+        const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
+        for (size_t i = 0U; i < OD2_TASK_COUNT; ++i) {
+            if (osal_worker_check_health(&od2_task_table[i], now_ms))
+                APP_LOGW(TAG, "Task heartbeat expired: %s", od2_task_table[i].name);
+        }
         osal_delay_ticks(osal_ticks_from_ms(1000U));
     }
 }

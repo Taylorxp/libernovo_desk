@@ -124,11 +124,11 @@ int main(void){
     od2_command_t saved=make(OD2_CMD_KEYBOARD_SPEED,60,151),old=make(OD2_CMD_DESK_HEIGHT,61,850),
                   stop=make(OD2_CMD_DESK_EMERGENCY_STOP,62,0),later=make(OD2_CMD_DESK_HEIGHT,63,860);
     assert(execute_command(&saved,true)&&queued);
-    assert(od2_exchange_command(&old)&&od2_exchange_command(&stop)&&od2_exchange_command(&later));service_input();
+    assert(od2_exchange_command(&old)&&od2_exchange_command(&stop)&&od2_exchange_command(&later));service_input(CONTROL_TICK_MS);
     assert(lastid==62 && ackerr==OD2_OK && kinds_dispatched[OD2_CMD_DESK_EMERGENCY_STOP]==1 && !kinds_dispatched[OD2_CMD_DESK_HEIGHT]);
-    complete(-81);assert(!kinds_dispatched[OD2_CMD_DESK_HEIGHT]);service_input();
+    complete(-81);assert(!kinds_dispatched[OD2_CMD_DESK_HEIGHT]);service_input(CONTROL_TICK_MS);
     assert(lastid==61 && last_os==OD2_ERROR_CANCELED_BY_STOP && !kinds_dispatched[OD2_CMD_DESK_HEIGHT]);
-    service_input();assert(lastid==63 && ackerr==OD2_OK && kinds_dispatched[OD2_CMD_DESK_HEIGHT]==1);
+    service_input(CONTROL_TICK_MS);assert(lastid==63 && ackerr==OD2_OK && kinds_dispatched[OD2_CMD_DESK_HEIGHT]==1);
     return 0;
 }
 """

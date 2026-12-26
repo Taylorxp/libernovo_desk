@@ -250,6 +250,23 @@ static void handle_pressure_command(char *line)
     puts("usage: pressure level <1..3> | pressure calibrate a|b");
 }
 
+/** @brief 输出单行任务资源与本代心跳诊断，保留原有资源输出字段。 @param row 静态任务行。 */
+static void print_task_status(const osal_worker_t *row)
+{
+    uint32_t   free_bytes;
+    const bool running = osal_worker_measure(row, &free_bytes);
+    printf(
+        "task.%s: running=%u priority=%u stack_bytes=%lu stack_free_bytes=%lu\r\n", row->name, (unsigned)running,
+        (unsigned)row->priority, (unsigned long)row->stack_bytes, (unsigned long)free_bytes);
+    osal_worker_health_t health;
+    if (osal_worker_read_health(row, &health)) {
+        printf(
+            "task.%s.health: period_ms=%lu timeout_ms=%lu seen=%u last_ms=%lu expired=%u returned=%u\r\n", row->name,
+            (unsigned long)row->period_ms, (unsigned long)row->heartbeat_timeout_ms, (unsigned)health.seen,
+            (unsigned long)health.last_heartbeat_ms, (unsigned)health.expired, (unsigned)health.returned);
+    }
+}
+
 /* 汇总桌面、小桌板、跟随、控制和服务状态。 */
 static void handle_status_command(char *line)
 {
@@ -316,12 +333,7 @@ static void handle_status_command(char *line)
             (unsigned long)member.max_gap_ms);
     }
     for (size_t i = 0; i < task_count_; ++i) {
-        const osal_worker_t *row = &task_rows_[i];
-        uint32_t             free_bytes;
-        const bool           running = osal_worker_measure(row, &free_bytes);
-        printf(
-            "task.%s: running=%u priority=%u stack_bytes=%lu stack_free_bytes=%lu\r\n", row->name, (unsigned)running,
-            (unsigned)row->priority, (unsigned long)row->stack_bytes, (unsigned long)free_bytes);
+        print_task_status(&task_rows_[i]);
     }
     printf("od2_fast.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_fast_stack_free());
     printf("od2_bg.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_stack_free());

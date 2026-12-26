@@ -11,11 +11,6 @@
 #include "app_log.h"
 #include "drv_gp2ap04vt.h"
 
-enum {
-    /* 芯片仍按 100 Hz 测距；20 ms 轮询只降低已生成帧的取数等待。 */
-    TOF_POLL_MS = 20U,
-};
-
 static const char          *TAG = "tof_service";
 static const osal_worker_t *task_;
 static osal_critical_t      lock_ = OSAL_CRITICAL_INITIALIZER;
@@ -25,7 +20,7 @@ static atomic_bool          started_;
 /* 周期读取三个槽位，单槽失败只关闭该槽能力。 */
 void od2_tof_service_run(void *context)
 {
-    (void)context;
+    const osal_worker_t *worker = context;
     while (started_) {
         od2_tof_status_t status;
         osal_critical_enter(&lock_);
@@ -66,7 +61,8 @@ void od2_tof_service_run(void *context)
         osal_critical_enter(&lock_);
         status_ = status;
         osal_critical_exit(&lock_);
-        osal_delay_ticks(osal_ticks_from_ms(TOF_POLL_MS));
+        osal_worker_heartbeat(worker);
+        osal_delay_ticks(osal_ticks_from_ms(worker->period_ms));
     }
     /* 返回统一入口后由它确认退出并自挂起。 */
 }

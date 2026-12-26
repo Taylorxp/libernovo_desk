@@ -44,7 +44,7 @@ od2_status_t od2_console_register_command(const od2_console_command_t *command);
 
 /** 启动 USB Serial/JTAG 调试终端。 */
 od2_status_t od2_console_start(const struct osal_worker *worker);
-/** @brief 产品任务表的执行入口。 @param context 未使用；只能由调度器调用。 */
+/** @brief 产品任务表的执行入口。 @param context 当前只读 osal_worker_t 任务行；只能由调度器调用。 */
 void od2_console_run(void *context);
 /** @brief 串行生命周期调用：从诊断线程之外请求退出并等待当前 USB/命令调用完成，再回收驱动。 */
 void od2_console_stop(void);

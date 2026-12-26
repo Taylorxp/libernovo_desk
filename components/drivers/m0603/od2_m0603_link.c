@@ -14,10 +14,6 @@
 #include "od2_board.h"
 
 enum {
-    LINK_POLL_MS = 10U,
-};
-
-enum {
     /* 母线遇阻只看电流本身，连续 2 个新鲜母线样本超阈值即确认，缩短触发延迟。 */
     BUS_STALL_CONFIRM_SAMPLES = 2U,
     /* 普通定位最后 20 mm 进入减速区，仍需确认位置是否真的停滞。 */
@@ -648,8 +644,8 @@ static void execute_command(const link_command_t *command)
 /* 通信任务按 10 ms 节拍运行旧驱动并处理邮箱。 */
 void od2_m0603_link_run(void *context)
 {
-    (void)context;
-    uint32_t last_resource_ms = 0U;
+    const osal_worker_t *worker           = context;
+    uint32_t             last_resource_ms = 0U;
     while (started_) {
         link_command_t urgent = { 0 };
         link_command_t normal = { 0 };
@@ -689,7 +685,8 @@ void od2_m0603_link_run(void *context)
                 (unsigned long)osal_heap_minimum_bytes(OSAL_HEAP_INTERNAL),
                 (unsigned)osal_task_stack_high_water_mark(NULL));
         }
-        (void)osal_task_notify_take(true, osal_ticks_from_ms(LINK_POLL_MS));
+        osal_worker_heartbeat(worker);
+        (void)osal_task_notify_take(true, osal_ticks_from_ms(worker->period_ms));
     }
     /* 返回统一入口后由它确认退出并自挂起。 */
 }
