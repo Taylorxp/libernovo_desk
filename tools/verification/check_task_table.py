@@ -191,12 +191,13 @@ assert cc, "Install a C11 host compiler"
 with tempfile.TemporaryDirectory(prefix="od2-task-table-") as folder:
     tmp = Path(folder)
     (tmp / "test.c").write_text(SOURCE + "\n" + (ROOT/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp / "app_log.h").write_text("#pragma once\n#define APP_LOGW(...) ((void)0)\n",encoding="utf-8")
     (tmp / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n", encoding="utf-8")
     exe = tmp / "test.exe"
-    incs = [tmp, ROOT / "main", *sorted(COMP.rglob("include"))]
+    incs = [tmp, ROOT / "main", ROOT / "components/application/tasks/src/core", *sorted(COMP.rglob("include"))]
     subprocess.run([cc, "-std=c11", "-pthread", "-Wall", "-Werror", *[f"-I{p}" for p in incs],
-                    str(tmp / "test.c"), str(ROOT / "main/od2_task_table.c"),
-                    str(COMP / "middleware/osal/src/osal_worker.c"), str(COMP/"application/tasks/od2_task_manager.c"), "-o", str(exe)], check=True, timeout=40)
+                    str(tmp / "test.c"), str(ROOT / "components/application/tasks/src/core/od2_task_table.c"),
+                    str(COMP / "middleware/osal/src/osal_worker.c"), str(COMP/"application/tasks/src/core/od2_task_manager.c"), "-o", str(exe)], check=True, timeout=40)
     subprocess.run([str(exe)], check=True, timeout=15)
 
 # Compile the *real* ESP-IDF port with the normal-vs-SMP SDK API split and a controllable core handoff.

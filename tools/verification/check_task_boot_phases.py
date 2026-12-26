@@ -86,14 +86,17 @@ od2_status_t od2_keyboard_start(const od2_keyboard_driver_t *driver){
 }
 void od2_keyboard_stop(void){}
 void od2_m0603_link_release(void){}
+void od2_tasks_print_diagnostics(void){}
+void od2_tasks_supervise_forever(void){od2_tasks_supervise(0);osal_delay_ticks(1000);}
+bool od2_work_pool_attach_access(void){return true;}
 void od2_control_release(void){}
 void od2_tof_service_release(void){}
 void od2_console_release(void){}
 od2_status_t od2_console_register_command(const od2_console_command_t *command){(void)command;return OD2_OK;}
 od2_status_t od2_m0603_driver_adapter_register_console(od2_console_register_fn fn){assert(fn==od2_console_register_command);mark(MOTOR_CONSOLE);return OD2_OK;}
 od2_status_t od2_follow_service_start(void){mark(FOLLOW);return OD2_OK;}
-od2_status_t od2_control_register_console_commands(const od2_task_table_t *table){
-    assert(table==&od2_tasks);mark(CONTROL_CONSOLE);return degraded?OD2_ERR_NO_MEM:OD2_OK;
+od2_status_t od2_control_register_console_commands(void (*diagnostics)(void)){
+    assert(diagnostics==od2_tasks_print_diagnostics);mark(CONTROL_CONSOLE);return degraded?OD2_ERR_NO_MEM:OD2_OK;
 }
 od2_status_t od2_control_task_prepare(const osal_worker_t *w,od2_pressure_read_t read){assert(read==od2_pressure_device_read);return launch(w,OD2_TASK_CONTROL,CONTROL,false)?OD2_OK:OD2_FAIL;}
 void od2_control_request_stop(void){}
@@ -138,11 +141,11 @@ with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
     t = Path(folder)
     (t/"boot.c").write_text(HARNESS,encoding="utf-8")
     (t/"app_log.h").write_text("#pragma once\n"+"".join(f"#define APP_LOG{k}(tag,...) ((void)(tag))\n" for k in "EWID"),encoding="utf-8")
-    inc = [t, ROOT/"main", *sorted(C.rglob("include"))]
+    inc = [t, ROOT/"main", C/"application/tasks/src/core", *sorted(C.rglob("include"))]
     exe = t/"boot.exe"
-    src = [ROOT/"main"/x for x in ("app_main.c","od2_task_table.c","od2_task_owners.c")]
+    src = [ROOT/"main/app_main.c", C/"application/tasks/src/core/od2_task_table.c", C/"application/tasks/src/core/od2_task_owners.c"]
     subprocess.run([cc,"-std=c11","-Wall","-Werror",*[f"-I{x}" for x in inc],str(t/"boot.c"),*[str(x) for x in src],
-                    str(C/"application/tasks/od2_task_manager.c"),"-o",str(exe)],check=True,timeout=40)
+                    str(C/"application/tasks/src/core/od2_task_manager.c"),"-o",str(exe)],check=True,timeout=40)
     for params in ([],["degraded"]):
         subprocess.run([str(exe),*params],check=True,timeout=10)
 print("PASS: real app_main + owner adapters + phase table; original normal and degraded boot order and status recording; no device execution.")

@@ -2,8 +2,8 @@
  * @file od2_ble_mesh.c
  * @brief 在统一 NimBLE Host 上运行 BLE Mesh Node 与档位 Vendor Model。
  */
+#include "od2_access_executor.h"
 #include "od2_ble_internal.h"
-#include "od2_work_pool.h"
 #include "osal_api.h"
 
 #include <stdatomic.h>
@@ -316,7 +316,7 @@ static void prov_callback(mesh_port_event_t event)
         recent_next_ = 0U;
     }
     osal_critical_exit(&reset_lock_);
-    od2_work_pool_kick();
+    od2_access_work_kick(OD2_ACCESS_MESH);
 }
 
 /** @brief 慢执行成员消费事件并更新配网、复位与广播业务状态。 */
@@ -375,7 +375,7 @@ od2_status_t od2_ble_mesh_request_reset(void)
     }
     osal_critical_exit(&reset_lock_);
     if (accepted)
-        od2_work_pool_kick();
+        od2_access_work_kick(OD2_ACCESS_MESH);
     APP_LOGI(TAG, "Mesh leave request queued accepted=%u", (unsigned)accepted);
     return OD2_OK;
 }
@@ -473,7 +473,7 @@ od2_status_t od2_ble_mesh_start(void)
         provisioning_pending_ = prov_error != OD2_OK;
         last_prov_retry_ms_   = (uint32_t)(osal_now_us() / 1000);
     }
-    if (!od2_work_pool_bind(OD2_WORK_MESH, od2_ble_mesh_tick)) {
+    if (!od2_access_work_enable(OD2_ACCESS_MESH)) {
         od2_ble_mesh_stop();
         return OD2_ERR_INVALID_STATE;
     }
@@ -486,7 +486,7 @@ void od2_ble_mesh_stop(void)
         return;
     }
     initialized_ = false;
-    od2_work_pool_unbind(OD2_WORK_MESH);
+    od2_access_work_disable(OD2_ACCESS_MESH);
     mesh_port_stop();
     clear_broadcast_state(false);
     provisioning_pending_ = false;
@@ -530,7 +530,7 @@ void od2_ble_mesh_set_direct_connection(bool connected)
     direct_connection_active_ = connected;
     osal_critical_exit(&reset_lock_);
     if (changed)
-        od2_work_pool_kick();
+        od2_access_work_kick(OD2_ACCESS_MESH);
 }
 
 /** @brief 慢池推进 Direct/Mesh 共存。退网后的静默期不被断连绕过。 */

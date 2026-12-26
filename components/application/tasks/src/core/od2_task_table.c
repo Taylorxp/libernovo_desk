@@ -1,6 +1,7 @@
 /** @file od2_task_table.c @brief 六项任务的唯一产品装配表：资源、阶段、分组、回收顺序及 owner 回调。 */
 #include "od2_task_table.h"
 
+#include "app_log.h"
 #include "od2_console.h"
 #include "od2_control_task.h"
 #include "od2_m0603_link.h"
@@ -67,3 +68,17 @@ const od2_task_descriptor_t od2_task_table[OD2_TASK_COUNT] = { OD2_TASKS(ROW) };
 #undef OD2_TASKS
 
 const od2_task_table_t od2_tasks = { .rows = od2_task_table, .count = OD2_TASK_COUNT, .state = &lifecycle_ };
+
+bool od2_tasks_init(void)
+{
+    return od2_task_table_validate(&od2_tasks) && od2_work_pool_attach_access();
+}
+
+void od2_tasks_supervise(uint32_t now_ms)
+{
+    const uint32_t faults = od2_task_table_check_health(&od2_tasks, now_ms);
+    for (size_t i = 0U; i < od2_tasks.count; ++i) {
+        if (faults & (UINT32_C(1) << i))
+            APP_LOGW("od2_tasks", "Task heartbeat expired: %s", od2_tasks.rows[i].worker.name);
+    }
+}

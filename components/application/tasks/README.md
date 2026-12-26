@@ -1,11 +1,9 @@
-# 执行组与组件监督
+# Tasks：执行与生命周期的唯一所有者
 
-[od2_work_pool.c](od2_work_pool.c) 驱动两个固定执行组：快组负责 Hand / Direct，慢组负责 OTA / Mesh / Prefs。每组内串行，无动态投递或业务状态所有权。各成员的周期、栈和满载语义见[架构](../../../docs/ARCHITECTURE.md)及[资源清单](../../../docs/RESOURCES.md)。
+- [src/core/od2_task_table.c](src/core/od2_task_table.c)：六个固定任务的配置、资源、启动阶段、运行入口和回收顺序。
+- [src/core/od2_task_manager.c](src/core/od2_task_manager.c)：prepare → create → request_stop → join → release，只有这一处创建和回收工作者。
+- [src/core/od2_task_owners.c](src/core/od2_task_owners.c)：装配设备/服务准备与释放回调，真实创建成功与否由管理器报告。
+- [src/control_task/od2_control_task.c](src/control_task/od2_control_task.c)：Control 执行编排，核心业务保持独立。
+- [src/service_pool/od2_work_pool.c](src/service_pool/od2_work_pool.c)：唯一五成员表，固定回调、执行组、间隔、实际调度及统计。
 
-## 组件监督
-
-`od2_supervisor` 保存每个组件的 READY/FAILED 状态、最近一次 ESP-IDF 错误和稳定 OS 错误码。
-
-`od2_supervisor_record()` 更新本组件状态；失败时另经 `od2_exchange_fault()` 尝试将类型化故障交给 Direct。端点关闭/已满不保证立即通知，仍可查监督快照。不停止其他组件启动。
-
-该模块用于定位可降级故障，不承担看门狗重启或组件自动恢复策略。
+Access 仅通过自身的执行请求端口提出启用、停用或唤醒请求，不提供任意函数指针、栈、优先级或任务创建。Tasks 装配该端口，把成员映射到实际静态表；Exchange 持有组件状态快照。Main 只负责固件组合及依赖启动，不管理线程资源。详见[架构](../../../docs/ARCHITECTURE.md)及[资源清单](../../../docs/RESOURCES.md)。

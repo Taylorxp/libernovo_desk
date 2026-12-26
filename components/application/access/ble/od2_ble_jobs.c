@@ -3,8 +3,8 @@
  * @brief OTA 作业与确认在同一后台所有者里串行执行；不复制整个 8 KiB 重组区。
  */
 #include "od2_ble_jobs.h"
+#include "od2_access_executor.h"
 #include "od2_ble_ota_internal.h"
-#include "od2_work_pool.h"
 #include "osal_api.h"
 #include <string.h>
 
@@ -25,7 +25,7 @@ static uint32_t        session_;
 static osal_critical_t lock_ = OSAL_CRITICAL_INITIALIZER;
 
 /** @brief 先处置中止/确认，再于锁外执行一笔已认领作业；轮转时间不用于 Flash 超时。 */
-static void work_step(uint32_t now_ms)
+void od2_ble_jobs_step(uint32_t now_ms)
 {
     (void)now_ms;
     osal_critical_enter(&lock_);
@@ -74,7 +74,7 @@ static void work_step(uint32_t now_ms)
 
 bool od2_ble_jobs_start(void)
 {
-    if (!od2_work_pool_bind(OD2_WORK_OTA, work_step)) {
+    if (!od2_access_work_enable(OD2_ACCESS_OTA)) {
         return false;
     }
     osal_critical_enter(&lock_);
@@ -91,7 +91,7 @@ void od2_ble_jobs_stop(void)
         job_.phase = JOB_IDLE;
     }
     osal_critical_exit(&lock_);
-    od2_work_pool_unbind(OD2_WORK_OTA);
+    od2_access_work_disable(OD2_ACCESS_OTA);
     /* 在途 flash 已返回，此后不再读取借用的输入。 */
     od2_ble_ota_reset();
     osal_critical_enter(&lock_);
@@ -120,7 +120,7 @@ bool od2_ble_jobs_submit(const desk_ble_message_t *message, uint32_t session)
     }
     osal_critical_exit(&lock_);
     if (ok) {
-        od2_work_pool_kick();
+        od2_access_work_kick(OD2_ACCESS_OTA);
     }
     return ok;
 }
@@ -160,7 +160,7 @@ void od2_ble_jobs_session_changed(uint32_t session)
         invalidate();
     }
     osal_critical_exit(&lock_);
-    od2_work_pool_kick();
+    od2_access_work_kick(OD2_ACCESS_OTA);
 }
 
 void od2_ble_jobs_abort(void)
@@ -168,7 +168,7 @@ void od2_ble_jobs_abort(void)
     osal_critical_enter(&lock_);
     invalidate();
     osal_critical_exit(&lock_);
-    od2_work_pool_kick();
+    od2_access_work_kick(OD2_ACCESS_OTA);
 }
 
 bool od2_ble_jobs_confirm(void)
@@ -180,7 +180,7 @@ bool od2_ble_jobs_confirm(void)
     }
     osal_critical_exit(&lock_);
     if (open) {
-        od2_work_pool_kick();
+        od2_access_work_kick(OD2_ACCESS_OTA);
     }
     return open;
 }

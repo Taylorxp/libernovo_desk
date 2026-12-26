@@ -17,3 +17,11 @@ typedef enum od2_task_role {
 extern const od2_task_descriptor_t od2_task_table[OD2_TASK_COUNT];
 /** @brief 统一管理视图；生命周期状态仅由装配上下文访问。 */
 extern const od2_task_table_t od2_tasks;
+
+/** @brief 由任务域装配接入执行端口并验证资源表。 */
+bool od2_tasks_init(void);
+/** @brief 打印真实任务与工作池资源诊断。 */
+void od2_tasks_print_diagnostics(void);
+/** @brief 每次调用检查任务健康并输出首次超时。 */
+void od2_tasks_supervise(uint32_t now_ms);
+void od2_tasks_supervise_forever(void);

@@ -12,9 +12,10 @@ idf_component_register(
         "diagnostics/od2_control_console.c"
         "diagnostics/od2_serial_protocol.c"
         "od2_hand_controller.c"
+        "od2_access_executor.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "ble"
     REQUIRES contracts
-    PRIV_REQUIRES bsp cjson desk_ble_protocol exchange logging network osal storage platform tasks)
+    PRIV_REQUIRES bsp cjson desk_ble_protocol exchange logging network osal storage platform)
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_APP_ENABLE_BLE_MESH=$<BOOL:${CONFIG_APP_ENABLE_BLE_MESH}>)

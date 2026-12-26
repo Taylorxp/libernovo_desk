@@ -52,7 +52,7 @@ static const od2_control_io_t io_ = {
 /** @brief 装配固定 Preferences 成员：先准备执行器，再打开空事务槽。 */
 static bool start_persistence(void)
 {
-    if (!od2_work_pool_bind(OD2_WORK_PREFS, od2_persist_jobs_step))
+    if (!od2_work_pool_enable(OD2_WORK_PREFS))
         return false;
     if (!od2_persist_jobs_start()) {
         od2_work_pool_unbind(OD2_WORK_PREFS);

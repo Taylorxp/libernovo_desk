@@ -60,7 +60,7 @@ HARNESS=r'''
 #include "od2_ble_ota_internal.h"
 #include "od2_exchange.h"
 #include "od2_supervisor.h"
-#include "od2_work_pool.h"
+#include "od2_access_executor.h"
 #include "od2_desk_service.h"
 #include "od2_keyboard.h"
 #include "storage_backend.h"
@@ -71,7 +71,7 @@ static uint32_t now, depth;
 static bool prov,bound=true,opened,gear,admit=true;
 static unsigned starts,stops,enabled,paused,resets,replies,tx,cmd;
 static const mesh_port_callbacks_t *hooks;
-static od2_work_step_t slow;
+static void (*slow)(uint32_t);
 static uint8_t last[7];
 void osal_critical_enter(osal_critical_t *p){assert(p && !depth++);}
 void osal_critical_exit(osal_critical_t *p){assert(p && depth--==1);}
@@ -98,9 +98,10 @@ int mesh_port_broadcast(uint16_t k,uint8_t *p,size_t l){
     assert(!depth && k==42 && l==7 && p[5]==BLE_MESH_GEAR_CMD_SET && p[6]==2);
     if(tx)assert(!memcmp(p,last,7));memcpy(last,p,7);++tx;return -77;
 }
-bool od2_work_pool_bind(od2_work_slot_t id,od2_work_step_t cb){assert(id==OD2_WORK_MESH && !slow);slow=cb;return true;}
-void od2_work_pool_unbind(od2_work_slot_t id){assert(id==OD2_WORK_MESH && slow);slow=NULL;}
-void od2_work_pool_kick(void){assert(!depth);}
+bool od2_access_work_enable(od2_access_member_t id){
+    void (*cb)(uint32_t)=od2_ble_mesh_tick;assert(id==OD2_ACCESS_MESH && !slow);slow=cb;return true;}
+void od2_access_work_disable(od2_access_member_t id){assert(id==OD2_ACCESS_MESH && slow);slow=NULL;}
+void od2_access_work_kick(od2_access_member_t id){assert(id==OD2_ACCESS_MESH&&!depth);}
 void od2_exchange_open(od2_endpoint_t id,bool state){assert(id==OD2_ENDPOINT_MESH);opened=state;}
 bool od2_exchange_take_gear(od2_mesh_gear_event_t *out){if(!gear)return false;gear=false;out->gear=2;return true;}
 bool od2_exchange_command(const od2_command_t *c){

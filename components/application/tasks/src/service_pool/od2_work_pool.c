@@ -3,6 +3,8 @@
  * @brief 两个固定静态线程分别推进快速输入/直连与慢速 SDK 服务。耗时 SDK 调用不持调度锁。
  */
 #include "od2_work_pool.h"
+#include "od2_access_executor.h"
+#include "od2_persist_jobs.h"
 #include "osal_worker.h"
 #include <assert.h>
 #include <limits.h>
@@ -23,14 +25,15 @@ typedef enum work_lane_id {
 typedef struct work_spec {
     work_lane_id_t lane;
     od2_work_member_spec_t public;
+    od2_work_step_t step;
 } work_spec_t;
 
 static const work_spec_t specs_[OD2_WORK_COUNT] = {
-    [OD2_WORK_OTA]    = { WORK_LANE_SLOW, { "ota", "od2_bg", 0U, false }      },
-    [OD2_WORK_MESH]   = { WORK_LANE_SLOW, { "mesh", "od2_bg", 0U, false }     },
-    [OD2_WORK_PREFS]  = { WORK_LANE_SLOW, { "prefs", "od2_bg", 0U, false }    },
-    [OD2_WORK_HAND]   = { WORK_LANE_FAST, { "hand", "od2_fast", 10U, true }   },
-    [OD2_WORK_DIRECT] = { WORK_LANE_FAST, { "direct", "od2_fast", 1U, false } },
+    [OD2_WORK_OTA]    = { WORK_LANE_SLOW, { "ota", "od2_bg", 0U, false },      od2_ble_jobs_step        },
+    [OD2_WORK_MESH]   = { WORK_LANE_SLOW, { "mesh", "od2_bg", 0U, false },     od2_ble_mesh_tick        },
+    [OD2_WORK_PREFS]  = { WORK_LANE_SLOW, { "prefs", "od2_bg", 0U, false },    od2_persist_jobs_step    },
+    [OD2_WORK_HAND]   = { WORK_LANE_FAST, { "hand", "od2_fast", 10U, true },   od2_hand_controller_step },
+    [OD2_WORK_DIRECT] = { WORK_LANE_FAST, { "direct", "od2_fast", 1U, false }, od2_ble_protocol_step    },
 };
 
 /** @copydoc od2_work_pool_member_spec */
@@ -217,7 +220,7 @@ bool od2_work_pool_request_stop(const osal_worker_t *worker)
     return true;
 }
 
-bool od2_work_pool_bind(od2_work_slot_t id, od2_work_step_t step)
+static bool bind_member(od2_work_slot_t id, od2_work_step_t step)
 {
     if ((unsigned)id >= OD2_WORK_COUNT || step == NULL || !osal_worker_running(member_lane(id)->worker)) {
         return false;
@@ -275,4 +278,39 @@ uint32_t od2_work_pool_stack_free(void)
 uint32_t od2_work_pool_fast_stack_free(void)
 {
     return osal_worker_stack_free(lanes_[WORK_LANE_FAST].worker);
+}
+
+bool od2_work_pool_enable(od2_work_slot_t id)
+{
+    return (unsigned)id < OD2_WORK_COUNT && bind_member(id, specs_[id].step);
+}
+
+static const od2_work_slot_t access_slots_[OD2_ACCESS_MEMBER_COUNT] = {
+    [OD2_ACCESS_OTA]    = OD2_WORK_OTA,
+    [OD2_ACCESS_MESH]   = OD2_WORK_MESH,
+    [OD2_ACCESS_HAND]   = OD2_WORK_HAND,
+    [OD2_ACCESS_DIRECT] = OD2_WORK_DIRECT,
+};
+
+static bool access_enable(od2_access_member_t member)
+{
+    return (unsigned)member < OD2_ACCESS_MEMBER_COUNT && od2_work_pool_enable(access_slots_[member]);
+}
+
+static void access_disable(od2_access_member_t member)
+{
+    if ((unsigned)member < OD2_ACCESS_MEMBER_COUNT)
+        od2_work_pool_unbind(access_slots_[member]);
+}
+
+static void access_kick(od2_access_member_t member)
+{
+    if ((unsigned)member < OD2_ACCESS_MEMBER_COUNT)
+        osal_worker_kick(member_lane(access_slots_[member])->worker);
+}
+
+bool od2_work_pool_attach_access(void)
+{
+    static const od2_access_executor_t port = { access_enable, access_disable, access_kick };
+    return od2_access_executor_install(&port);
 }

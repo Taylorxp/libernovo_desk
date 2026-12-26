@@ -4,12 +4,12 @@ import re
 
 # key -> dependency layers which cannot call up into the product/control plane
 FORBIDDEN = {
-    "access": {"core", "domain", "device", "driver"},
+    "access": {"core", "domain", "device", "driver", "runtime"},
     "core": {"access", "driver", "network", "runtime", "device", "exchange", "preferences", "bsp"},
     "device": {"access", "core", "network", "runtime"},
     "domain": {"access", "core", "network", "runtime", "driver", "bsp", "device", "exchange", "preferences"},
     "network": {"access", "core", "device", "domain", "driver", "preferences", "runtime"},
-    "runtime": {"access", "driver", "network"},
+    "runtime": {"network"},
     "bsp": {"driver", "device", "core", "domain", "access", "network", "runtime", "preferences", "exchange"},
     "driver": {"device", "core", "domain", "access", "network", "runtime", "preferences", "exchange"},
     "middleware": {"core", "domain", "device", "driver", "access", "network", "runtime", "preferences", "exchange"},
@@ -77,6 +77,16 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
             all_headers[h.name] = h
     required = set()
     for path in paths:
+        rel = path.relative_to(root).as_posix()
+        if path.suffix == ".c":
+            code = re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(encoding="utf-8"), flags=re.S)
+            if re.search(r"\bosal_worker_(?:start|join)\s*\(", code) and rel not in {
+                "components/application/tasks/src/core/od2_task_manager.c",
+                "components/middleware/osal/src/osal_worker.c",
+            }:
+                errors.append(f"{rel}: task lifecycle outside the sole manager")
+            if re.search(r"\b(?:gpio_config|gpio_set_level|gpio_get_level|uart_driver_install|uart_write_bytes|adc_oneshot_read|i2c_driver_install)\s*\(", code) and not rel.startswith("components/bsp/"):
+                errors.append(f"{rel}: board resource SDK operation outside BSP")
         src = owner(path)
         if not src:
             errors.append(f"Source outside registered component: {path.relative_to(root)}")

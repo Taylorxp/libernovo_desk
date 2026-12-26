@@ -1,0 +1,50 @@
+/** @file od2_task_diagnostics.c @brief 只读任务和共享池诊断，使用实际静态表。 */
+#include "od2_task_table.h"
+#include "od2_work_pool.h"
+
+#include <stdio.h>
+
+/** @brief 输出单行任务资源与本代心跳诊断，保留原有资源输出字段。 @param descriptor 静态任务描述行。 */
+static void print_task_status(const od2_task_descriptor_t *descriptor)
+{
+    const osal_worker_t *row = &descriptor->worker;
+    uint32_t             free_bytes;
+    const bool           running = osal_worker_measure(row, &free_bytes);
+    printf(
+        "task.%s: running=%u priority=%u stack_bytes=%lu stack_free_bytes=%lu\r\n", row->name, (unsigned)running,
+        (unsigned)row->priority, (unsigned long)row->stack_bytes, (unsigned long)free_bytes);
+    printf(
+        "task.%s.manager: id=%u group=%u phase=%u stop_rank=%u\r\n", row->name, (unsigned)descriptor->id,
+        (unsigned)descriptor->group, (unsigned)descriptor->phase, (unsigned)descriptor->stop_rank);
+    osal_worker_health_t health;
+    if (osal_worker_read_health(row, &health)) {
+        printf(
+            "task.%s.health: period_ms=%lu timeout_ms=%lu seen=%u last_ms=%lu expired=%u returned=%u\r\n", row->name,
+            (unsigned long)row->period_ms, (unsigned long)row->heartbeat_timeout_ms, (unsigned)health.seen,
+            (unsigned long)health.last_heartbeat_ms, (unsigned)health.expired, (unsigned)health.returned);
+    }
+}
+
+void od2_tasks_print_diagnostics(void)
+{
+    for (unsigned i = 0U; i < OD2_WORK_COUNT; i++) {
+        const od2_work_member_spec_t *spec = od2_work_pool_member_spec((od2_work_slot_t)i);
+        od2_work_stats_t              member;
+        od2_work_pool_statistics((od2_work_slot_t)i, &member);
+        printf(
+            "%s.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu\r\n", spec->lane_name, spec->name,
+            (unsigned long)member.calls, (unsigned long)member.max_step_us, (unsigned long)member.max_gap_ms);
+    }
+    for (size_t i = 0; i < od2_tasks.count; ++i)
+        print_task_status(&od2_tasks.rows[i]);
+    printf("od2_fast.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_fast_stack_free());
+    printf("od2_bg.stack_free_bytes=%lu\r\n", (unsigned long)od2_work_pool_stack_free());
+}
+
+void od2_tasks_supervise_forever(void)
+{
+    for (;;) {
+        od2_tasks_supervise((uint32_t)(osal_now_us() / 1000));
+        osal_delay_ticks(osal_ticks_from_ms(1000U));
+    }
+}

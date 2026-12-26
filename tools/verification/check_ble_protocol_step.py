@@ -60,10 +60,11 @@ static od2_tx_result_t od2_ble_tx_step(uint32_t n){assert(n==current);++step;ret
 static void finish_tx(od2_tx_result_t r,uint32_t n){assert(r==19 && n==current);++post;}
 static int64_t osal_now_us(void){return (int64_t)current*1000;}
 static unsigned fast_kicks;
-static void od2_work_pool_fast_kick(void){++fast_kicks;}
+enum {OD2_ACCESS_DIRECT};
+static void od2_access_work_kick(int id){assert(id==OD2_ACCESS_DIRECT);++fast_kicks;}
 '''
 POST = r'''
-static void run(void){++current;protocol_step(current);}
+static void run(void){++current;od2_ble_protocol_step(current);}
 static void clear(void){
     rx_reads=rx_events=ota_reads=notice_reads=state_reads=force_full=mtu=logs=step=post=unpair=restart=checks=0;
     tx=create_rx_tx=create_ota_tx=create_notice_tx=create_state_tx=create_unpair_tx=false;
@@ -100,7 +101,7 @@ int main(void){
 root = Path(__file__).resolve().parents[2]
 (source_path,) = (root / "components").rglob("od2_ble_protocol.c")
 source = source_path.read_text(encoding="utf-8")
-code = PRE + actual(source, "protocol_step") + "\n" + actual(source, "od2_ble_protocol_submit_frame") + POST
+code = PRE + actual(source, "od2_ble_protocol_step") + "\n" + actual(source, "od2_ble_protocol_submit_frame") + POST
 cc = shutil.which("gcc") or shutil.which("clang")
 if not cc:
     raise SystemExit("Install a C11 host compiler")

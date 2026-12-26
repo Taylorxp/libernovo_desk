@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "od2_exchange.c"
+        "od2_supervisor.c"
     INCLUDE_DIRS "include"
     REQUIRES contracts
-    PRIV_REQUIRES ipc osal)
+    PRIV_REQUIRES ipc osal logging)

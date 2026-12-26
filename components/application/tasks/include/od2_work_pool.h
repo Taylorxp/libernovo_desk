@@ -48,8 +48,10 @@ bool od2_work_pool_can_stop(const struct osal_worker *worker);
  * @note 仅串行生命周期上下文；不会代替业务模块解绑或强制中断 SDK。
  */
 bool od2_work_pool_request_stop(const struct osal_worker *worker);
-/** @brief 单一生命周期所有者安装一个固定成员；槽位忙、关闭中或执行器缺失则返回 false。 */
-bool od2_work_pool_bind(od2_work_slot_t slot, od2_work_step_t step);
+/** @brief 装配唯一接入执行请求端口。 */
+bool od2_work_pool_attach_access(void);
+/** @brief 仅启用产品静态表中的成员及其固定回调。 */
+bool od2_work_pool_enable(od2_work_slot_t id);
 /** @brief 由生命周期线程解绑并等待该成员退出；不得在后台步骤内自我解绑。 */
 void od2_work_pool_unbind(od2_work_slot_t slot);
 /** @brief 非 ISR 的唤醒提示；合并唤醒，不代表有业务消息被丢弃。 */

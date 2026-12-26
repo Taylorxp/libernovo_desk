@@ -230,11 +230,11 @@ with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
                 sources / "bsp/include", sources / "application/domain_services/include",
                 sources / "hardware/device/include", sources / "common/contracts/include",
                 sources / "application/exchange/include", sources / "middleware/osal/include"]
-    includes += [ROOT / "main", *sorted(sources.rglob("include"))]
+    includes += [ROOT / "main", ROOT / "components/application/tasks/src/core", *sorted(sources.rglob("include"))]
     exe = tmp / "test.exe"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-pthread",
-                    *[f"-I{d}" for d in includes], str(tmp / "test.c"), str(ROOT / "main/od2_task_table.c"),
-                    str(sources / "middleware/osal/src/osal_worker.c"), str(sources / "application/tasks/od2_task_manager.c"),
+                    *[f"-I{d}" for d in includes], str(tmp / "test.c"), str(ROOT / "components/application/tasks/src/core/od2_task_table.c"),
+                    str(sources / "middleware/osal/src/osal_worker.c"), str(sources / "application/tasks/src/core/od2_task_manager.c"),
                     str(sources / "application/access/diagnostics/od2_serial_protocol.c"),
                     str(sources / "common/contracts/od2_contracts.c"), "-o", str(exe)], check=True)
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)

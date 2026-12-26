@@ -19,7 +19,6 @@
 #include "od2_state_model.h"
 #include "od2_supervisor.h"
 #include "od2_task_table.h"
-#include "osal_api.h"
 #include "storage_backend.h"
 
 static const char *TAG = "od2_main";
@@ -27,7 +26,7 @@ static const char *TAG = "od2_main";
 /* 按依赖启动全部模块，任一失败只记录并继续。 */
 void app_main(void)
 {
-    if (!od2_task_table_validate(&od2_tasks)) {
+    if (!od2_tasks_init()) {
         APP_LOGE(TAG, "Invalid static task table; refusing application startup");
         return;
     }
@@ -62,13 +61,5 @@ void app_main(void)
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_USB);
     od2_ble_confirm_running_image();
     APP_LOGI(TAG, "OD2 startup complete");
-    while (true) {
-        const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
-        const uint32_t faults = od2_task_table_check_health(&od2_tasks, now_ms);
-        for (size_t i = 0U; i < od2_tasks.count; ++i) {
-            if (faults & (UINT32_C(1) << i))
-                APP_LOGW(TAG, "Task heartbeat expired: %s", od2_tasks.rows[i].worker.name);
-        }
-        osal_delay_ticks(osal_ticks_from_ms(1000U));
-    }
+    od2_tasks_supervise_forever();
 }

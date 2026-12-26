@@ -44,7 +44,7 @@ od2_status_t od2_task_owner_start_motor(const osal_worker_t *worker)
 /** @copydoc od2_task_owner_start_control */
 od2_status_t od2_task_owner_start_control(const osal_worker_t *worker)
 {
-    const od2_status_t registration = od2_control_register_console_commands(&od2_tasks);
+    const od2_status_t registration = od2_control_register_console_commands(od2_tasks_print_diagnostics);
     const od2_status_t error =
         registration == OD2_OK ? od2_control_task_prepare(worker, od2_pressure_device_read) : registration;
     return error;

@@ -43,11 +43,11 @@ HOST = r'''
 #include <string.h>
 #include "od2_ble_jobs.h"
 #include "od2_ble_ota_internal.h"
-#include "od2_work_pool.h"
+#include "od2_access_executor.h"
 #include "osal_api.h"
 
 _Thread_local unsigned mux_depth;
-static od2_work_step_t worker;
+static void (*worker)(uint32_t);
 static pthread_mutex_t sync_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sync_cv = PTHREAD_COND_INITIALIZER;
 static bool block_sdk, entered, permit, running;
@@ -96,12 +96,13 @@ static void od2_ble_unpair_cancel(uint32_t g){assert(g==77);++unpair_cancels;}
 static void platform_restart(void) {observe_unlocked(); ++restarts;}
 #include "reply.inc"
 
-bool od2_work_pool_bind(od2_work_slot_t id,od2_work_step_t cb) {
-    observe_unlocked(); assert(id==OD2_WORK_OTA && cb); if(worker) return false; worker=cb; return true;
+bool od2_access_work_enable(od2_access_member_t id){
+    void (*cb)(uint32_t)=od2_ble_jobs_step;
+    observe_unlocked(); assert(id==OD2_ACCESS_OTA && cb); if(worker) return false; worker=cb; return true;
 }
-void od2_work_pool_kick(void) { observe_unlocked(); ++kicks; }
-void od2_work_pool_unbind(od2_work_slot_t id) {
-    observe_unlocked(); assert(id==OD2_WORK_OTA);
+void od2_access_work_kick(od2_access_member_t id) { assert(id==OD2_ACCESS_OTA); observe_unlocked(); ++kicks; }
+void od2_access_work_disable(od2_access_member_t id) {
+    observe_unlocked(); assert(id==OD2_ACCESS_OTA);
     pthread_mutex_lock(&sync_m);
     if (block_sdk && running) {
         desk_ble_message_t probe=make_job(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN);
@@ -262,7 +263,7 @@ extern _Thread_local unsigned mux_depth;
     exe = t / "ota_jobs.exe"
     subprocess.run([cc, "-std=c11", "-pthread", "-Wall", "-Wextra", "-Werror", "-I", str(t),
                     "-I", str(jobs.parent), "-I", str(unique("desk_ble_message.h").parent),
-                    "-I", str(unique("od2_work_pool.h").parent), str(jobs), str(t / "test.c"),
+                    "-I", str(unique("od2_access_executor.h").parent), str(jobs), str(t / "test.c"),
                     "-o", str(exe)], check=True, timeout=45)
     subprocess.run([str(exe)], check=True, timeout=20)
 print("PASS: production OTA jobs + reply boundary; queued/active session change + stop/drain; TX outcome gates state baselines, unpair and nonblocking 500ms reboot.")

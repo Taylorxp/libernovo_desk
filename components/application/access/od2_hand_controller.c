@@ -9,12 +9,12 @@
 #include <string.h>
 
 #include "app_log.h"
+#include "od2_access_executor.h"
 #include "od2_ble.h"
 #include "od2_command_contract.h"
 #include "od2_events.h"
 #include "od2_exchange.h"
 #include "od2_state_model.h"
-#include "od2_work_pool.h"
 
 enum {
     HAND_DEBOUNCE_MS              = 35U,
@@ -552,7 +552,7 @@ static void tick_gestures(uint32_t now_ms)
 /* 手控器任务完成按键采样、门限和显示刷新。 */
 static uint32_t resource_logged_ms_;
 /** @brief 手控器单写者步骤；10ms 到期由快池负责，不在成员内睡眠。 */
-static void hand_step(uint32_t now_ms)
+void od2_hand_controller_step(uint32_t now_ms)
 {
     poll_gear_save_result(now_ms);
     uint8_t raw_mask = 0U;
@@ -645,7 +645,7 @@ od2_status_t od2_hand_controller_start(const od2_keypad_port_t *port)
     gear_save_display_gear_ = 0U;
     resource_logged_ms_     = 0U;
 
-    if (!od2_work_pool_bind(OD2_WORK_HAND, hand_step)) {
+    if (!od2_access_work_enable(OD2_ACCESS_HAND)) {
         started_ = false;
         keypad_->stop();
         return OD2_ERR_NO_MEM;
@@ -658,7 +658,7 @@ void od2_hand_controller_stop(void)
     if (!started_) {
         return;
     }
-    od2_work_pool_unbind(OD2_WORK_HAND);
+    od2_access_work_disable(OD2_ACCESS_HAND);
     started_                = false;
     gear_press_key_         = 0U;
     gear_long_handled_      = false;

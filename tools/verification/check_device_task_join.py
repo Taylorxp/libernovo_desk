@@ -111,11 +111,11 @@ with tempfile.TemporaryDirectory(prefix="od2-owner-join-") as td:
     (d/"test.c").write_text(HARNESS+"\n"+(ROOT/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"),encoding="utf-8")
     cc=shutil.which("gcc") or shutil.which("clang")
     assert cc,"Install a C11 host compiler"
-    incs=[d,ROOT/"main",C/"drivers/m0603",*sorted(C.rglob("include"))]
+    incs=[d,ROOT/"main", C/"application/tasks/src/core",C/"drivers/m0603",*sorted(C.rglob("include"))]
     exe=d/"join.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Werror","-Wno-unused-const-variable","-Wno-unused-variable","-pthread",
-                    *[f"-I{i}" for i in incs], str(d/"test.c"),str(ROOT/"main/od2_task_table.c"),
-                    str(C/"application/tasks/od2_task_manager.c"),str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),
+                    *[f"-I{i}" for i in incs], str(d/"test.c"),str(ROOT/"components/application/tasks/src/core/od2_task_table.c"),
+                    str(C/"application/tasks/src/core/od2_task_manager.c"),str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),
                     str(C/"hardware/device/od2_tof_service.c"),"-lm","-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real M0603/TOF owner rollback, idempotence and restart; deinit waits for paused bus/poll and actual worker exit.")

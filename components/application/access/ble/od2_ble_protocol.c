@@ -16,13 +16,13 @@
 #include "desk_ble_identity.h"
 #include "desk_ble_legacy.h"
 #include "desk_ble_message.h"
+#include "od2_access_executor.h"
 #include "od2_ble_jobs.h"
 #include "od2_ble_tx.h"
 #include "od2_events.h"
 #include "od2_exchange.h"
 #include "od2_product_limits.h"
 #include "od2_supervisor.h"
-#include "od2_work_pool.h"
 #include "platform.h"
 #include <stdatomic.h>
 
@@ -1652,7 +1652,7 @@ static void poll_state(void)
 }
 
 /** @brief 一轮最多接收一帧、消费一个通知并尝试一次发送；在途期间不覆盖正文。 */
-static void protocol_step(uint32_t now_ms)
+void od2_ble_protocol_step(uint32_t now_ms)
 {
     if (!started_)
         return;
@@ -1740,7 +1740,7 @@ od2_status_t od2_ble_protocol_start(void)
     rx_leased_ = false;
     od2_exchange_open(OD2_ENDPOINT_DIRECT, true);
     started_ = true;
-    if (!od2_work_pool_bind(OD2_WORK_DIRECT, protocol_step)) {
+    if (!od2_access_work_enable(OD2_ACCESS_DIRECT)) {
         started_ = false;
         osal_queue_delete(rx_queue_);
         rx_queue_ = NULL;
@@ -1760,7 +1760,7 @@ void od2_ble_protocol_stop(void)
     osal_critical_enter(&meta_lock_);
     started_ = false;
     osal_critical_exit(&meta_lock_);
-    od2_work_pool_unbind(OD2_WORK_DIRECT);
+    od2_access_work_disable(OD2_ACCESS_DIRECT);
     /* 等待协议步骤退出以及 Host 的已准入入队写结束，才可以回收静态队列。 */
     for (;;) {
         osal_critical_enter(&meta_lock_);
@@ -1814,6 +1814,6 @@ od2_status_t od2_ble_protocol_submit_frame(const uint8_t *frame, size_t length)
     --submit_active_;
     osal_critical_exit(&meta_lock_);
     if (accepted)
-        od2_work_pool_fast_kick();
+        od2_access_work_kick(OD2_ACCESS_DIRECT);
     return accepted ? OD2_OK : OD2_ERR_NO_MEM;
 }
