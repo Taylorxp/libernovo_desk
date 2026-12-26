@@ -229,3 +229,16 @@ od2_status_t od2_tray_device_register_console(od2_console_register_fn register_c
 {
     return od2_m0603_driver_adapter_register_console(register_command);
 }
+
+void od2_tray_device_rx_statistics(od2_tray_rx_stats_t *out)
+{
+    if (!out)
+        return;
+    od2_m0603_rx_stats_t rx;
+    od2_m0603_link_rx_statistics(&rx);
+    *out = (od2_tray_rx_stats_t){ .valid_frames    = rx.valid_frames,
+                                  .discarded_bytes = rx.discarded_bytes,
+                                  .resync_events   = rx.resync_events,
+                                  .read_errors     = rx.read_errors,
+                                  .last_valid_ms   = rx.last_valid_ms };
+}

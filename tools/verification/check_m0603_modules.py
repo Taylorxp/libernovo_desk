@@ -48,6 +48,10 @@ HARNESS=r"""
 #include <stdint.h>
 #include "m0603_assist.h"
 #include "m0603_transport.h"
+#include "od2_m0603_link.h"
+#include "osal_api.h"
+void osal_critical_enter(osal_critical_t *p){assert(!p->state);p->state=1;}
+void osal_critical_exit(osal_critical_t *p){assert(p->state);p->state=0;}
 void reference_step(motor_assist_t*,const od2_m0603_config_t*,drv_m0603b223_telemetry_t*,bool,bool,uint32_t,m0603_assist_output_fn);
 static unsigned sends,refs,rx_count,source_count,source_pos;
 static int16_t sent,ref;
@@ -76,9 +80,14 @@ int main(void){
     /* Feedback with arbitrary prefix bytes and partial frames is parsed using the real CRC codec. */
     uint8_t frame[10]={1,0x75,0,1};frame[9]=m0603b223_proto_crc8_maxim(frame,9);
     m0603b223_proto_telemetry_t t;assert(m0603b223_proto_parse(frame,1,&t)!=M0603B223_PROTO_PARSE_INVALID);
-    source[0]=0xee;source[1]=0xff;memcpy(source+2,frame,10);memcpy(source+12,frame,10);source_count=22;
+    memset(source,0xff,13); memcpy(source+13,frame,10);
+    source[23]=0xee;memcpy(source+24,frame,10);source_count=34;
     m0603_rx_stream_t stream={0};while(source_pos<source_count)assert(m0603_rx_read(&stream,1,123,got));
-    assert(rx_count==2&&!stream.size&&!memcmp(captured,frame,10));read_fail=true;assert(!m0603_rx_read(&stream,1,123,got));
+    assert(rx_count==2&&!stream.size&&!memcmp(captured,frame,10));
+    assert(m0603_rx_read(&stream,1,124,got)); /* Empty read is not an error nor a new frame. */
+    read_fail=true;assert(!m0603_rx_read(&stream,1,125,got));
+    od2_m0603_rx_stats_t rx;od2_m0603_link_rx_statistics(&rx);
+    assert(rx.valid_frames==2 && rx.discarded_bytes==14 && rx.resync_events==2 && rx.read_errors==1 && rx.last_valid_ms==123);
     /* Deterministic motion-feedback sequences compare all assist context fields and outputs against pre-split code. */
     motor_assist_t a={0},b={0};
     drv_m0603b223_telemetry_t ta={0},tb={0};
@@ -105,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix="od2-m0603-modules-") as folder:
     cc=shutil.which("gcc") or shutil.which("clang")
     assert cc
     exe=t/"test.exe"
-    inc=[t,D,D/"include",R/"components/common/contracts/include",R/"components/bsp/include"]
+    inc=[t,D,D/"include",R/"components/common/contracts/include",R/"components/bsp/include",R/"components/middleware/osal/include"]
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-misleading-indentation",*[f"-I{i}" for i in inc],str(t/"h.c"),str(t/"reference.c"),*[str(D/n) for n in ("m0603_assist.c","m0603_transport.c","m0603b223_proto.c")],"-o",str(exe)],check=True,timeout=40)
     subprocess.run([str(exe)],check=True,timeout=10)
 print("PASS: actual M0603 FIFO/merge/interval wrap and RX resync; 3500 assist ticks match pre-split output and state.")

@@ -24,6 +24,10 @@ static _Thread_local bool on_worker;
 static atomic_bool in_io, blocked, suspended, observed_active;
 static unsigned init_calls, deinit_calls, create_calls, deletes, notifies;
 static bool fail_create, fail_init;
+static bool diagnostics_mode;
+static int64_t clock_us;
+static unsigned sample_case,motor_steps,motor_waits;
+static uint32_t run_lengths[]={100,300,35}, inter_start[]={2500,35400,7000};
 static osal_task_entry_t run;
 static void *entry(void *ctx){on_worker=true;run(ctx);return NULL;}
 osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
@@ -34,7 +38,10 @@ osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
 }
 osal_task_handle_t osal_task_current(void){return on_worker?&target:NULL;}
 void osal_task_notify_give(osal_task_handle_t h){assert(h==&target);++notifies;}
-uint32_t osal_task_notify_take(bool clear,osal_ticks_t timeout){assert(on_worker && clear && timeout==10);return 1;}
+uint32_t osal_task_notify_take(bool clear,osal_ticks_t timeout){if(diagnostics_mode){
+    assert(clear && timeout==10 && motor_waits < 3);
+    clock_us+=inter_start[motor_waits]-run_lengths[motor_waits];++motor_waits;return 1;}
+    assert(on_worker && clear && timeout==10);return 1;}
 void osal_task_suspend(osal_task_handle_t h){assert(on_worker && !h);atomic_store(&suspended,true);}
 bool osal_task_is_suspended(osal_task_handle_t h){
     assert(!on_worker && h==&target);bool v=atomic_load(&suspended);if(!v)atomic_store(&observed_active,true);return v || atomic_load(&in_io); /* Some backends report a driver wait as suspended. */
@@ -46,7 +53,7 @@ void osal_delay_ticks(osal_ticks_t t){assert((on_worker && t==20)||(!on_worker &
 void osal_critical_enter(osal_critical_t *p){(void)p;extern pthread_mutex_t guard;assert(!pthread_mutex_lock(&guard));}
 void osal_critical_exit(osal_critical_t *p){(void)p;extern pthread_mutex_t guard;assert(!pthread_mutex_unlock(&guard));}
 pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
-int64_t osal_now_us(void){return 29000;}
+int64_t osal_now_us(void){return diagnostics_mode?clock_us:29000;}
 osal_ticks_t osal_ticks_from_ms(uint32_t t){return t;}
 const char *od2_status_name(od2_status_t s){(void)s;return "test";}
 static void hold_io(void){
@@ -57,8 +64,14 @@ bool drv_m0603b223_motor_init(void){++init_calls;return !fail_init;}
 static void deinit(void){assert(!atomic_load(&in_io));++deinit_calls;}
 void drv_gp2ap04vt_deinit(void){deinit();}
 void drv_m0603b223_motor_deinit(void){deinit();}
-bool drv_gp2ap04vt_read_slot(size_t slot,drv_gp2ap04vt_samp_t *s){assert(!slot&&s);hold_io();return false;}
-size_t drv_gp2ap04vt_sensor_cnt(void){return 1;}
+bool drv_gp2ap04vt_read_slot(size_t slot,drv_gp2ap04vt_samp_t *s){if(diagnostics_mode){
+    assert(slot<2&&s);
+    if(slot==1) return false;
+    if(sample_case==0||sample_case==7)return false;
+    *s=(drv_gp2ap04vt_samp_t){.rdy=sample_case!=1,.new_frm=sample_case==3||sample_case==4||sample_case==6,.distance_valid=sample_case==4||sample_case==5};
+    return true;}
+    assert(!slot&&s);hold_io();return false;}
+size_t drv_gp2ap04vt_sensor_cnt(void){return diagnostics_mode?2:1;}
 void drv_m0603b223_motor_poll(void){hold_io();}
 bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *v){(void)v;return false;}
 bool drv_m0603b223_motor_get_config(od2_m0603_config_t *v){(void)v;return false;}
@@ -71,7 +84,13 @@ UNUSED_BOOL(get_uart_log_enabled,(void)) UNUSED_BOOL(set_speed_pi,(uint8_t s,boo
 UNUSED_BOOL(reset_speed_pi,(void)) UNUSED_BOOL(set_config_param,(od2_m0603_config_param_t p,int32_t v))
 UNUSED_BOOL(reset_config,(void)) UNUSED_BOOL(save_snapshot,(od2_m0603_config_t *s))
 od2_status_t od2_m0603_config_save(const od2_m0603_config_t *c){(void)c;assert(0);return OD2_FAIL;}
-bool od2_tray_device_step(void){return od2_m0603_link_step();}
+bool od2_tray_device_step(void){
+    if(diagnostics_mode){
+        if(motor_steps==3)return false;
+        clock_us+=run_lengths[motor_steps++];return true;
+    }
+    return od2_m0603_link_step();
+}
 static const od2_task_descriptor_t *owner_row;
 static od2_status_t (*prepare_owner)(void);
 static void (*stop_owner)(void),(*release_owner)(void);
@@ -102,11 +121,39 @@ static void test_owner(od2_task_role_t id, od2_status_t (*start)(void), void (*s
     }
 }
 static od2_status_t prepare_motor(void){return od2_m0603_link_prepare(od2_motor_task_wake);}
+static void test_data_diagnostics(void){
+    diagnostics_mode=true;
+    const uint64_t rollover_ms=(uint64_t)UINT32_MAX+1U;
+    od2_tof_slot_health_t h;
+    assert(!od2_tof_service_slot_health(0,&h));
+    assert(od2_tof_service_prepare()==OD2_OK);
+    assert(od2_tof_service_slot_health(0,&h)&&!h.attempts);
+    assert(!od2_tof_service_slot_health(2,&h)&&!od2_tof_service_slot_health(0,NULL));
+    for(sample_case=0;sample_case<=7;sample_case++){
+        clock_us=(int64_t)(rollover_ms-3+sample_case)*1000;
+        assert(od2_tof_service_step());
+    }
+    assert(od2_tof_service_slot_health(0,&h)&&h.attempts==8&&h.read_failures==2&&h.not_ready==1&&
+           h.no_new_frame==2&&h.new_frames==3&&h.valid_ranges==1&&h.last_attempt_ms==4&&h.last_frame_ms==3&&h.last_valid_ms==1);
+    assert(od2_tof_service_slot_health(1,&h)&&h.attempts==8&&h.read_failures==8&&!h.new_frames&&!h.valid_ranges);
+    od2_tof_service_request_stop();od2_tof_service_release();
+    assert(!od2_tof_service_slot_health(0,&h));
+    assert(od2_tof_service_prepare()==OD2_OK&&od2_tof_service_slot_health(0,&h)&&!h.attempts&&!h.valid_ranges);
+    od2_tof_service_request_stop();od2_tof_service_release();
+    od2_motor_cycle_stats_t m;
+    for(unsigned generation=0;generation<2;generation++){
+        clock_us=1000000000LL*generation;motor_steps=motor_waits=0;
+        od2_motor_task_run((void*)&od2_task_table[OD2_TASK_MOTOR].worker);
+        od2_motor_task_statistics(&m);
+        assert(motor_waits==3&&m.steps==3&&m.max_step_us==300&&m.max_gap_us==35400&&m.missed_intervals==2);
+    }
+    diagnostics_mode=false;
+}
 int main(void){
     assert(od2_m0603_link_prepare(NULL)==OD2_ERR_INVALID_ARG);
     test_owner(OD2_TASK_MOTOR,prepare_motor,od2_m0603_link_request_stop,od2_m0603_link_release);
     test_owner(OD2_TASK_TOF,od2_tof_service_prepare,od2_tof_service_request_stop,od2_tof_service_release);
-    assert(notifies==2 && deletes==4);return 0;
+    assert(notifies==2 && deletes==4);test_data_diagnostics();return 0;
 }
 """
 with tempfile.TemporaryDirectory(prefix="od2-owner-join-") as td:
@@ -123,4 +170,4 @@ with tempfile.TemporaryDirectory(prefix="od2-owner-join-") as td:
                     str(C/"application/tasks/src/core/od2_task_manager.c"),str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),str(C/"drivers/m0603/m0603_link_mailbox.c"),str(C/"drivers/m0603/m0603_config_jobs.c"),str(C/"drivers/m0603/m0603_monitor.c"),
                     str(C/"hardware/device/od2_tof_service.c"),str(C/"application/tasks/src/io_tasks/od2_motor_task.c"),str(C/"application/tasks/src/io_tasks/od2_tof_task.c"),"-lm","-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
-print("PASS: real M0603/TOF owner rollback, idempotence and restart; deinit waits for paused bus/poll and actual worker exit.")
+print("PASS: real M0603/TOF owner rollback, idempotence and restart; deinit waits for paused bus/poll and actual worker exit; relative P7 timing and two-slot data freshness across timestamp rollover/restart.")

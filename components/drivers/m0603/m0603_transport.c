@@ -5,9 +5,52 @@
 
 #include "app_log.h"
 #include "bsp_tray.h"
+#include "od2_m0603_link.h"
+#include "osal_api.h"
 
 #define FRAME_INTERVAL_MS 10U
 static const char *TAG = "m0603b223";
+
+static osal_critical_t      rx_lock_ = OSAL_CRITICAL_INITIALIZER;
+static od2_m0603_rx_stats_t rx_stats_;
+
+void od2_m0603_link_rx_statistics(od2_m0603_rx_stats_t *out)
+{
+    if (!out)
+        return;
+    osal_critical_enter(&rx_lock_);
+    *out = rx_stats_;
+    osal_critical_exit(&rx_lock_);
+}
+
+static uint32_t add_count(uint32_t previous, uint32_t delta)
+{
+    return delta > UINT32_MAX - previous ? UINT32_MAX : previous + delta;
+}
+
+/** 每批最多加锁一次；只有实际消费帧、丢弃字节或遇到读错才更新。 */
+static void publish_rx(const od2_m0603_rx_stats_t *delta, uint32_t now_ms)
+{
+    if (!(delta->valid_frames || delta->discarded_bytes || delta->read_errors))
+        return;
+    osal_critical_enter(&rx_lock_);
+    rx_stats_.valid_frames    = add_count(rx_stats_.valid_frames, delta->valid_frames);
+    rx_stats_.discarded_bytes = add_count(rx_stats_.discarded_bytes, delta->discarded_bytes);
+    rx_stats_.resync_events   = add_count(rx_stats_.resync_events, delta->resync_events);
+    rx_stats_.read_errors     = add_count(rx_stats_.read_errors, delta->read_errors);
+    if (delta->valid_frames)
+        rx_stats_.last_valid_ms = now_ms;
+    osal_critical_exit(&rx_lock_);
+}
+
+static void record_discard(m0603_rx_stream_t *rx, od2_m0603_rx_stats_t *delta, uint8_t bytes)
+{
+    delta->discarded_bytes += bytes;
+    if (!rx->resyncing) {
+        rx->resyncing = true;
+        ++delta->resync_events;
+    }
+}
 
 bool m0603_tx_enqueue(motor_tx_queue_t *queue, const uint8_t *frame)
 {
@@ -86,25 +129,35 @@ void m0603_tx_complete(motor_tx_queue_t *queue, uint32_t finished_ms)
 
 bool m0603_rx_read(m0603_rx_stream_t *rx, uint8_t motor_id, uint32_t now_ms, m0603_frame_fn receive)
 {
-    uint8_t data[32];
-    size_t  received = 0U;
-    if (!bsp_tray_m0603b223_read(data, sizeof(data), &received))
+    uint8_t              data[32];
+    size_t               received = 0U;
+    od2_m0603_rx_stats_t delta    = { 0 };
+    if (!bsp_tray_m0603b223_read(data, sizeof(data), &received)) {
+        delta.read_errors = 1U;
+        publish_rx(&delta, now_ms);
         return false;
+    }
     for (size_t index = 0U; index < received; ++index) {
-        if (rx->size >= RX_BUFFER_CAPACITY)
+        if (rx->size >= RX_BUFFER_CAPACITY) {
+            record_discard(rx, &delta, rx->size);
             rx->size = 0U;
+        }
         rx->bytes[rx->size++] = data[index];
     }
     while (rx->size >= M0603B223_PROTO_FRAME_SIZE) {
         m0603b223_proto_telemetry_t feedback;
         if (m0603b223_proto_parse(rx->bytes, motor_id, &feedback) != M0603B223_PROTO_PARSE_INVALID) {
+            rx->resyncing = false;
+            ++delta.valid_frames;
             receive(rx->bytes, &feedback, now_ms);
             rx->size -= M0603B223_PROTO_FRAME_SIZE;
             memmove(rx->bytes, rx->bytes + M0603B223_PROTO_FRAME_SIZE, (size_t)rx->size);
         } else {
+            record_discard(rx, &delta, 1U);
             --rx->size;
             memmove(rx->bytes, rx->bytes + 1U, (size_t)rx->size);
         }
     }
+    publish_rx(&delta, now_ms);
     return true;
 }

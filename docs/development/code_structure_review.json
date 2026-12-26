@@ -54,9 +54,9 @@
       }
     },
     "components/hardware/device/od2_m0603_driver_adapter.c": {
-      "sha256": "a75c78aa30db3bcdd9a8ae8f7dcee81b36e70f48958774d1d98086d159826479",
+      "sha256": "436c09940ec347fb5fd38601784d6474a45ddcc545614290e0271be75989d403",
       "findings": {
-        "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。 复核：目标换算、快照翻译和硬件操作表不变；状态类型与原整数 ABI 相同。 仅把机械常量的 include 改为 od2_mechanics.h，数值和函数不变。 启动仅准备通信资源，停机只关闭通信入口，统一 Tasks 等待退出后释放；反馈转换不变。 仅以不带任务身份的唤醒回调替换 worker 指针，全部机械和反馈转换保持。 真实遥测映射未改；新增通用小桌板执行和后台存储端口，Tasks 只见 Device 接口。"
+        "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。 复核：目标换算、快照翻译和硬件操作表不变；状态类型与原整数 ABI 相同。 仅把机械常量的 include 改为 od2_mechanics.h，数值和函数不变。 启动仅准备通信资源，停机只关闭通信入口，统一 Tasks 等待退出后释放；反馈转换不变。 仅以不带任务身份的唤醒回调替换 worker 指针，全部机械和反馈转换保持。 真实遥测映射未改；新增通用小桌板执行和后台存储端口，Tasks 只见 Device 接口。 独立 RX 统计只读投影不更改业务快照。"
       }
     },
     "components/hardware/device/od2_tof_service.c": {
