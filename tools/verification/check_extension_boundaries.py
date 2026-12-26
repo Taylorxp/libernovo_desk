@@ -200,11 +200,11 @@ int main(void){
     assert(extension_rule()&&consume()&&height==850&&height_outputs==2);
     tick(530);assert(completions==2&&od2_exchange_read_view(&view)&&view.desk.height_mm==850&&!view.desk.moving);
     assert(rejected_results==1&&accepted_results==2);
-    assert(od2_control_maintenance_safe(530));
+    assert(od2_control_maintenance_reason(530)==OD2_MAINT_REASON_NONE);
     tray.idle_mode_verified=false;tray.current_loop_active=true;
-    od2_keyboard_tick(530);assert(!od2_control_maintenance_safe(530));
+    od2_keyboard_tick(530);assert(od2_control_maintenance_reason(530)!=OD2_MAINT_REASON_NONE);
     tray.idle_mode_verified=true;tray.current_loop_active=false;od2_keyboard_tick(530);
-    assert(od2_control_maintenance_safe(530));
+    assert(od2_control_maintenance_reason(530)==OD2_MAINT_REASON_NONE);
     /* Actual desk service honors the alternate device timing; no 200 ms hard-coded refresh remains. */
     assert(od2_desk_service_handle(&(od2_command_t){.type=OD2_CMD_DESK_UP,.bool_value=true})==OD2_OK);
     assert(direction_outputs==1);

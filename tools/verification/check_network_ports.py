@@ -168,7 +168,7 @@ int psa_hash_abort(psa_hash_operation_t *op){assert(op);++hashabort;return 0;}
 static uint32_t lease_token;
 static od2_maintenance_phase_t lease_phase;
 uint32_t od2_maintenance_request(void){assert(lease_phase==OD2_MAINTENANCE_IDLE);++lease_token;lease_phase=moving?OD2_MAINTENANCE_DENIED:OD2_MAINTENANCE_GRANTED;return lease_token;}
-od2_maintenance_view_t od2_maintenance_read(void){return (od2_maintenance_view_t){lease_token,lease_phase};}
+od2_maintenance_view_t od2_maintenance_read(void){return (od2_maintenance_view_t){.token=lease_token,.phase=lease_phase};}
 bool od2_maintenance_granted(uint32_t t){return t&&t==lease_token&&lease_phase==OD2_MAINTENANCE_GRANTED;}
 void od2_maintenance_release(uint32_t t){if(t&&t==lease_token)lease_phase=OD2_MAINTENANCE_IDLE;}
 static bool ota, confirming;static int missing;static size_t blob_len=6;

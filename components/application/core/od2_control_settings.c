@@ -65,12 +65,49 @@ void od2_control_settings_fill(const od2_control_settings_t *settings, od2_contr
     snapshot->desk_run_speed_valid   = speed->applied_valid || speed->durable_valid;
 }
 
+_Static_assert(OD2_SCALAR_COUNT - 1U == OD2_SETTING_DIAG_COUNT, "setting diagnostic coverage");
+
+/** @brief 诊断仅由 Control 发布到观察值；固定索引与标量所有权一致。 */
+void od2_control_settings_fill_diag(
+    const od2_control_settings_t *settings, od2_setting_diag_t entries[OD2_SETTING_DIAG_COUNT])
+{
+    static const od2_command_type_t types[OD2_SETTING_DIAG_COUNT] = {
+        [OD2_SCALAR_TRAY_SPEED - 1U]      = OD2_CMD_KEYBOARD_SPEED,
+        [OD2_SCALAR_FOLLOW_DISTANCE - 1U] = OD2_CMD_FOLLOW_SAFE_DISTANCE,
+        [OD2_SCALAR_FOLLOW_DELTA - 1U]    = OD2_CMD_FOLLOW_HEIGHT_DELTA,
+        [OD2_SCALAR_DESK_LIMIT - 1U]      = OD2_CMD_DESK_SPEED_LIMIT,
+        [OD2_SCALAR_DESK_SPEED - 1U]      = OD2_CMD_DESK_RUN_SPEED,
+    };
+    for (unsigned i = 0U; i < OD2_SETTING_DIAG_COUNT; ++i) {
+        const od2_scalar_value_t *value   = &settings->scalars[i];
+        const bool                pending = settings->pending && settings->write.command.type == types[i];
+        entries[i]                        = (od2_setting_diag_t){ .type                   = types[i],
+                                                                  .requested              = value->requested,
+                                                                  .save_error             = value->save_error,
+                                                                  .applied                = value->applied,
+                                                                  .restart_value          = value->durable,
+                                                                  .applied_known          = value->applied_valid,
+                                                                  .restart_baseline_known = value->durable_valid,
+                                                                  .pending                = pending,
+                                                                  .dirty                  = value->applied_valid &&
+                                                                           (!value->durable_valid || value->applied != value->durable),
+                                                                  .save_attempted  = value->save_attempted,
+                                                                  .saved_this_boot = value->saved_this_boot };
+    }
+}
+
 bool od2_control_settings_submit(
     od2_control_settings_t *settings, const od2_setting_write_t *write, const od2_persist_request_t *request)
 {
     if (!settings->online || settings->pending || !settings->submit || write->command.type != request->type ||
-        !settings->submit(request))
+        !settings->submit(request)) {
+        od2_scalar_value_t *value = scalar(settings, write->command.type);
+        if (value) {
+            value->save_attempted = true;
+            value->save_error     = OD2_ERR_INVALID_STATE;
+        }
         return false;
+    }
     settings->write         = *write;
     settings->pending_value = request->value;
     settings->pending       = true;
@@ -87,6 +124,9 @@ const od2_setting_write_t *od2_control_settings_complete(
     settings->pending         = false;
     od2_scalar_value_t *value = scalar(settings, request->type);
     if (value) {
+        value->save_attempted  = true;
+        value->save_error      = error;
+        value->saved_this_boot = error == OD2_OK;
         if (error == OD2_OK)
             value->durable = request->value;
         /* 写入或 commit 失败时不能再声称当前值在重启后确定有效。 */

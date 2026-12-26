@@ -83,6 +83,25 @@ typedef struct od2_tof_status {
     od2_tof_slot_t slots[3];
 } od2_tof_status_t;
 
+/** @brief 五项配置的内部诊断，不属于产品线上协议。 */
+enum {
+    OD2_SETTING_DIAG_COUNT = 5U
+};
+
+typedef struct od2_setting_diag {
+    od2_command_type_t type;
+    int32_t            requested;
+    od2_status_t       save_error; /**< 仅 save_attempted=true 时表示最近结算的保存结果。 */
+    uint16_t           applied;    /**< 领域 API 受理值，不代表机电完成。 */
+    uint16_t           restart_value;
+    bool               applied_known;
+    bool               restart_baseline_known; /**< 本次恢复或实际保存的有效基线；默认值不证明 NVS 中有键。 */
+    bool               pending;
+    bool               dirty;
+    bool               save_attempted;  /**< 已结算保存尝试，包括入场失败；在途另见 pending。 */
+    bool               saved_this_boot; /**< restart_value 来自本次启动后成功保存。 */
+} od2_setting_diag_t;
+
 /** 一次控制发布，设备样本实际时刻不等同发布时刻。 */
 typedef struct od2_observation {
     od2_desk_snapshot_t           desk;
@@ -90,6 +109,7 @@ typedef struct od2_observation {
     od2_follow_status_t           follow;
     od2_tof_status_t              tof;
     od2_control_snapshot_t        control;
+    od2_setting_diag_t            config[OD2_SETTING_DIAG_COUNT];
     od2_pressure_guard_snapshot_t pressure;
     uint32_t                      published_ms;
     uint32_t                      hand_save_sequence;

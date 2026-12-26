@@ -190,6 +190,7 @@ static void publish_view(void)
     (void)io_->read_tof(&view.tof);
     od2_pressure_guard_snapshot(&view.pressure);
     fill_control_snapshot(&view.control);
+    od2_control_settings_fill_diag(&settings_, view.config);
     view.hand_saved_gear    = last_hand_saved_gear_;
     view.hand_save_sequence = hand_gear_save_sequence_;
     view.keyboard_max_mm    = od2_keyboard_command_max_mm();
@@ -779,22 +780,64 @@ static bool pressure_controls_are_idle(void)
     return !gear_active && !gear_operation_.active && !desk_operation_.active && !keyboard_operation_.active;
 }
 
-/** @brief 当前控制拍可进入或继续维护的条件；软件门禁不能证明外力不会推动机械。 */
-bool od2_control_maintenance_safe(uint32_t now_ms)
+/** @brief 当前控制拍首个阻止维护的原因；保持原判定及短路顺序。 */
+od2_maintenance_reason_t od2_control_maintenance_reason(uint32_t now_ms)
 {
     od2_desk_snapshot_t     desk     = { 0 };
     od2_keyboard_snapshot_t keyboard = { 0 };
     od2_follow_status_t     follow   = { 0 };
-    /* 桌面静止查询 1 s；小桌板位置/速度按短周期反馈。超过窗口拒绝维护。 */
-    return !od2_control_settings_pending(&settings_) && pressure_controls_are_idle() && !od2_keyboard_is_homing() &&
-           od2_pressure_guard_maintenance_safe() && od2_desk_service_snapshot(&desk) && desk.online &&
-           desk.height_valid && !desk.moving && (!desk.error_valid || desk.error_code == 0U) &&
-           now_ms - desk.sampled_ms <= 1500U && od2_keyboard_snapshot(&keyboard) && keyboard.online &&
-           keyboard.origin_valid && keyboard.position_valid && !keyboard.fault && !keyboard.moving &&
-           keyboard.idle_mode_verified && keyboard.velocity_sampled_ms != 0U &&
-           now_ms - keyboard.velocity_sampled_ms <= 500U && keyboard.position_sampled_ms != 0U &&
-           now_ms - keyboard.position_sampled_ms <= 500U && fabsf(keyboard.velocity_rpm) <= 0.01F &&
-           od2_follow_service_get_status(&follow) && !follow.cycle_active;
+
+    if (od2_control_settings_pending(&settings_))
+        return OD2_MAINT_REASON_PERSISTENCE_PENDING;
+    if (!pressure_controls_are_idle())
+        return OD2_MAINT_REASON_CONTROL_BUSY;
+    if (od2_keyboard_is_homing())
+        return OD2_MAINT_REASON_TRAY_HOMING;
+    if (!od2_pressure_guard_maintenance_safe())
+        return OD2_MAINT_REASON_PRESSURE_GUARD;
+    if (!od2_desk_service_snapshot(&desk))
+        return OD2_MAINT_REASON_DESK_SNAPSHOT;
+    if (!desk.online)
+        return OD2_MAINT_REASON_DESK_OFFLINE;
+    if (!desk.height_valid)
+        return OD2_MAINT_REASON_DESK_HEIGHT;
+    if (desk.moving)
+        return OD2_MAINT_REASON_DESK_MOVING;
+    if (desk.error_valid && desk.error_code != 0U)
+        return OD2_MAINT_REASON_DESK_FAULT;
+    /* 桌面静止查询 1 s；小桌板位置/速度按短周期反馈，超过原窗口拒绝维护。 */
+    if (now_ms - desk.sampled_ms > 1500U)
+        return OD2_MAINT_REASON_DESK_STALE;
+    if (!od2_keyboard_snapshot(&keyboard))
+        return OD2_MAINT_REASON_TRAY_SNAPSHOT;
+    if (!keyboard.online)
+        return OD2_MAINT_REASON_TRAY_OFFLINE;
+    if (!keyboard.origin_valid)
+        return OD2_MAINT_REASON_TRAY_ORIGIN;
+    if (!keyboard.position_valid)
+        return OD2_MAINT_REASON_TRAY_POSITION;
+    if (keyboard.fault)
+        return OD2_MAINT_REASON_TRAY_FAULT;
+    if (keyboard.moving)
+        return OD2_MAINT_REASON_TRAY_MOVING;
+    if (!keyboard.idle_mode_verified)
+        return OD2_MAINT_REASON_TRAY_IDLE_MODE;
+    if (keyboard.velocity_sampled_ms == 0U)
+        return OD2_MAINT_REASON_TRAY_VELOCITY_MISSING;
+    if (now_ms - keyboard.velocity_sampled_ms > 500U)
+        return OD2_MAINT_REASON_TRAY_VELOCITY_STALE;
+    if (keyboard.position_sampled_ms == 0U)
+        return OD2_MAINT_REASON_TRAY_POSITION_MISSING;
+    if (now_ms - keyboard.position_sampled_ms > 500U)
+        return OD2_MAINT_REASON_TRAY_POSITION_STALE;
+    /* 反向比较不得把 NaN 当作已经停稳。 */
+    if (!(fabsf(keyboard.velocity_rpm) <= 0.01F))
+        return OD2_MAINT_REASON_TRAY_NOT_STOPPED;
+    if (!od2_follow_service_get_status(&follow))
+        return OD2_MAINT_REASON_FOLLOW_SNAPSHOT;
+    if (follow.cycle_active)
+        return OD2_MAINT_REASON_FOLLOW_ACTIVE;
+    return OD2_MAINT_REASON_NONE;
 }
 
 void od2_control_maintenance_set(bool active)

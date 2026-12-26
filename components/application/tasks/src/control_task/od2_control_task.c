@@ -115,13 +115,16 @@ static void service_maintenance(uint32_t now)
 {
     const od2_maintenance_view_t view = od2_maintenance_read();
     if (view.phase == OD2_MAINTENANCE_REQUESTED) {
-        const bool allow = od2_control_maintenance_safe(now);
-        od2_control_maintenance_set(allow);
-        (void)od2_maintenance_decide(view.token, allow);
+        const od2_maintenance_reason_t reason = od2_control_maintenance_reason(now);
+        od2_control_maintenance_set(reason == OD2_MAINT_REASON_NONE);
+        (void)od2_maintenance_decide_reason(view.token, reason);
     } else if (view.phase == OD2_MAINTENANCE_GRANTED || view.phase == OD2_MAINTENANCE_REVOKED) {
         od2_control_maintenance_set(true);
-        if (view.phase == OD2_MAINTENANCE_GRANTED && !od2_control_maintenance_safe(now))
-            od2_maintenance_revoke(view.token);
+        if (view.phase == OD2_MAINTENANCE_GRANTED) {
+            const od2_maintenance_reason_t reason = od2_control_maintenance_reason(now);
+            if (reason != OD2_MAINT_REASON_NONE)
+                od2_maintenance_revoke_reason(view.token, reason);
+        }
     } else {
         od2_control_maintenance_set(false);
     }
@@ -249,8 +252,8 @@ void od2_control_close_ingress(void)
     closing_ = true;
     od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
     const od2_maintenance_view_t view = od2_maintenance_read();
-    od2_maintenance_revoke(view.token);
-    (void)od2_maintenance_decide(view.token, false);
+    od2_maintenance_revoke_reason(view.token, OD2_MAINT_REASON_SHUTDOWN);
+    (void)od2_maintenance_decide_reason(view.token, OD2_MAINT_REASON_SHUTDOWN);
 }
 
 /** @copydoc od2_control_request_stop */

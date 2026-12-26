@@ -4,11 +4,14 @@
 #include "od2_control.h"
 
 typedef struct od2_scalar_value {
-    int32_t  requested; /**< 最近一次准入后的设置请求。 */
-    uint16_t applied;   /**< 领域设备 API 已接受的值，不代表物理设备已执行。 */
-    uint16_t durable;   /**< 恢复的有效值或成功写入的值；不保证默认值已占据 NVS 键。 */
-    bool     applied_valid;
-    bool     durable_valid;
+    int32_t      requested; /**< 最近一次准入后的设置请求。 */
+    uint16_t     applied;   /**< 领域设备 API 已接受的值，不代表物理设备已执行。 */
+    uint16_t     durable;   /**< 恢复的有效值或成功写入的值；不保证默认值已占据 NVS 键。 */
+    od2_status_t save_error;
+    bool         save_attempted;
+    bool         saved_this_boot;
+    bool         applied_valid;
+    bool         durable_valid;
 } od2_scalar_value_t;
 
 typedef enum od2_setting_plan {
@@ -44,6 +47,9 @@ od2_setting_plan_t od2_control_settings_plan(od2_control_settings_t *settings, c
 void od2_control_settings_applied(od2_control_settings_t *settings, od2_command_type_t type, uint16_t value);
 /** @brief 填充旧公开快照字段；未受理的启动恢复值仅作配置基线。 */
 void od2_control_settings_fill(const od2_control_settings_t *settings, od2_control_snapshot_t *snapshot);
+/** @brief 仅 Control 生成诊断值副本；不暴露可写状态。 */
+void od2_control_settings_fill_diag(
+    const od2_control_settings_t *settings, od2_setting_diag_t entries[OD2_SETTING_DIAG_COUNT]);
 /** @brief 唯一持久化事务入场；失败不会覆盖仍在途事务。 */
 bool od2_control_settings_submit(
     od2_control_settings_t *settings, const od2_setting_write_t *write, const od2_persist_request_t *request);

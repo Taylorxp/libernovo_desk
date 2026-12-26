@@ -103,6 +103,14 @@ static uint32_t now_ms(void){return (uint32_t)(osal_now_us()/1000);}
 static const od2_control_io_t fake_io={.now_ms=now_ms,.persist=od2_persist_jobs_submit,.gear=od2_exchange_gear};
 static const od2_control_io_t *io_=&fake_io;
 #include "control.inc"
+static od2_setting_diag_t read_diag(od2_command_type_t type){
+    od2_setting_diag_t entries[OD2_SETTING_DIAG_COUNT]={0};
+    od2_control_settings_fill_diag(&settings_,entries);
+    for(unsigned i=0;i<OD2_SETTING_DIAG_COUNT;i++){
+        assert(od2_command_traits(entries[i].type)->scalar==i+1);
+        if(entries[i].type==type)return entries[i];}
+    assert(0);return entries[0];
+}
 static void complete(int result){assert(queued);done=true;store_result=result;service_persistence();assert(!od2_control_pending());}
 static od2_command_t make(od2_command_type_t t,unsigned id,int v){
     od2_command_t c={.type=t,.source=OD2_SOURCE_HAND_CONTROLLER,.int_value=v,.request_id=id};
@@ -146,6 +154,9 @@ int main(void){
     od2_control_settings_init(&settings_,&boot,od2_persist_jobs_submit);
     od2_control_snapshot_t baseline={0};od2_control_settings_fill(&settings_,&baseline);
     assert(baseline.keyboard_speed_rpm==40 && baseline.desk_speed_limit_valid && !baseline.desk_run_speed_valid);
+    od2_setting_diag_t restored_diag=read_diag(OD2_CMD_KEYBOARD_SPEED);
+    assert(restored_diag.restart_baseline_known&&restored_diag.restart_value==40&&!restored_diag.applied_known&&!restored_diag.saved_this_boot&&!restored_diag.save_attempted);
+    assert(!read_diag(OD2_CMD_DESK_RUN_SPEED).restart_baseline_known);
     /* Restored value alone is not an accepted device state; it must dispatch. */
     od2_command_t restored=make(OD2_CMD_KEYBOARD_SPEED,10,40);
     assert(od2_control_settings_plan(&settings_,&restored)==OD2_SETTING_APPLY);
@@ -180,6 +191,8 @@ int main(void){
         assert(ac==a+1 && dc==d+1 && ackerr==OD2_OK && fc==f && queued && od2_control_pending());
         const od2_scalar_value_t *v=&settings_.scalars[od2_command_traits(c.type)->scalar-1U];
         assert(v->requested==c.int_value && v->applied_valid && v->applied==c.int_value);
+        od2_setting_diag_t diag=read_diag(c.type);
+        assert(diag.requested==c.int_value && diag.applied_known && diag.applied==c.int_value && diag.pending && diag.dirty && !diag.save_attempted && !diag.saved_this_boot);
         assert(v->durable!=v->applied || !v->durable_valid);
         od2_persist_request_t mismatch=job; ++mismatch.value;
         od2_control_complete_persistence(&mismatch,OD2_OK);
@@ -189,6 +202,9 @@ int main(void){
         /* Repeat an associated ID; after durable failure the stored first outcome is not false success. */
         (void)execute_command(&c,true);assert(ac==a+2 && ackerr==result && dc==d+1 && !queued);
         assert(v->durable_valid==(result==OD2_OK));
+        diag=read_diag(c.type);
+        assert(diag.save_attempted&&diag.save_error==result&&!diag.pending&&diag.dirty==(result!=OD2_OK));
+        assert(diag.restart_baseline_known==(result==OD2_OK)&&diag.saved_this_boot==(result==OD2_OK));
         /* A genuinely new action ID must retry a failed durable write of the same applied value,
            without repeating the device operation. A successful prior write remains idempotent. */
         od2_command_t newer=make(c.type,70+i,c.int_value);
@@ -197,17 +213,23 @@ int main(void){
             complete(OD2_OK); assert(fc==f+2 && terminal==OD2_OK);}
         else assert(!queued && fc==f+1);
         assert(v->durable_valid && v->durable==v->applied);
+        diag=read_diag(c.type);
+        assert(diag.save_attempted&&diag.save_error==OD2_OK&&!diag.pending&&!diag.dirty&&diag.saved_this_boot&&diag.restart_value==c.int_value);
     }
     /* Failed submit is not a durable success; a new action can retry without reapplying. */
     od2_command_t refused=make(OD2_CMD_KEYBOARD_SPEED,80,127),retry=make(refused.type,81,127);
     unsigned calls=dc;
     deny_submit=true;assert(execute_command(&refused,true)&&!queued&&terminal==OD2_ERR_INVALID_STATE);
+    od2_setting_diag_t diag=read_diag(refused.type);
+    assert(diag.dirty && !diag.pending && diag.save_attempted && diag.save_error==OD2_ERR_INVALID_STATE);
+    assert(diag.restart_baseline_known && diag.saved_this_boot && diag.restart_value!=diag.applied); /* previous save still known */
     deny_submit=false;assert(!execute_command(&retry,true)&&queued&&dc==calls+1);
     complete(OD2_OK);assert(terminal==OD2_OK);
     /* Rejecting the domain API must not update the runtime value or submit persistence. */
     od2_command_t reject=make(OD2_CMD_KEYBOARD_SPEED,82,128);
     dispatch_error=OD2_ERR_INVALID_ARG;assert(!execute_command(&reject,true)&&!queued&&ackerr==OD2_ERR_INVALID_ARG);
     assert(settings_.scalars[OD2_SCALAR_TRAY_SPEED-1U].applied==127);
+    diag=read_diag(reject.type);assert(diag.requested==128&&diag.applied==127&&diag.restart_value==127&&!diag.dirty);
     dispatch_error=OD2_OK;
     od2_command_t again=make(reject.type,83,128);
     assert(execute_command(&again,true)&&queued);complete(OD2_OK);
