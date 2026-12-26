@@ -1,0 +1,101 @@
+/** @file od2_control_settings.c @brief 运行值与持久化依据分离，单槽事务结算。 */
+#include "od2_control_settings.h"
+#include <stddef.h>
+
+static od2_scalar_value_t *scalar(od2_control_settings_t *settings, od2_command_type_t type)
+{
+    const od2_scalar_setting_t id = od2_command_traits(type)->scalar;
+    return id != OD2_SCALAR_NONE ? &settings->scalars[id - 1U] : NULL;
+}
+
+/** @brief 恢复值是重启基线，并非本次设备受理证据。 */
+static od2_scalar_value_t recovered(uint16_t value, bool valid)
+{
+    return (od2_scalar_value_t){ .requested = value, .applied = value, .durable = value, .durable_valid = valid };
+}
+
+void od2_control_settings_init(
+    od2_control_settings_t *settings, const od2_control_config_t *config,
+    bool (*submit)(const od2_persist_request_t *request))
+{
+    *settings = (od2_control_settings_t){ .submit = submit, .scalars = {
+        [OD2_SCALAR_TRAY_SPEED - 1U] = recovered(config->keyboard_speed_rpm, true),
+        [OD2_SCALAR_FOLLOW_DISTANCE - 1U] = recovered(config->keyboard_follow_safe_distance_mm, true),
+        [OD2_SCALAR_FOLLOW_DELTA - 1U] = recovered(config->keyboard_follow_height_delta_mm, true),
+        [OD2_SCALAR_DESK_LIMIT - 1U] = recovered(config->desk_speed_limit, config->desk_speed_limit_valid),
+        [OD2_SCALAR_DESK_SPEED - 1U] = recovered(config->desk_run_speed, config->desk_run_speed_valid),
+    }};
+}
+
+void od2_control_settings_online(od2_control_settings_t *settings, bool online)
+{
+    settings->online = online;
+}
+
+od2_setting_plan_t od2_control_settings_plan(od2_control_settings_t *settings, const od2_command_t *command)
+{
+    od2_scalar_value_t *value = scalar(settings, command->type);
+    if (!value)
+        return OD2_SETTING_OTHER;
+    value->requested = command->int_value;
+    if (!value->applied_valid || value->applied != command->int_value)
+        return OD2_SETTING_APPLY;
+    if (!value->durable_valid || value->durable != value->applied)
+        return OD2_SETTING_SAVE_ONLY;
+    return OD2_SETTING_CURRENT;
+}
+
+void od2_control_settings_applied(od2_control_settings_t *settings, od2_command_type_t type, uint16_t value)
+{
+    od2_scalar_value_t *entry = scalar(settings, type);
+    if (entry) {
+        entry->applied       = value;
+        entry->applied_valid = true;
+    }
+}
+
+void od2_control_settings_fill(const od2_control_settings_t *settings, od2_control_snapshot_t *snapshot)
+{
+    snapshot->keyboard_speed_rpm     = settings->scalars[OD2_SCALAR_TRAY_SPEED - 1U].applied;
+    const od2_scalar_value_t *limit  = &settings->scalars[OD2_SCALAR_DESK_LIMIT - 1U];
+    const od2_scalar_value_t *speed  = &settings->scalars[OD2_SCALAR_DESK_SPEED - 1U];
+    snapshot->desk_speed_limit       = (uint8_t)limit->applied;
+    snapshot->desk_run_speed         = (uint8_t)speed->applied;
+    snapshot->desk_speed_limit_valid = limit->applied_valid || limit->durable_valid;
+    snapshot->desk_run_speed_valid   = speed->applied_valid || speed->durable_valid;
+}
+
+bool od2_control_settings_submit(
+    od2_control_settings_t *settings, const od2_setting_write_t *write, const od2_persist_request_t *request)
+{
+    if (!settings->online || settings->pending || !settings->submit || write->command.type != request->type ||
+        !settings->submit(request))
+        return false;
+    settings->write         = *write;
+    settings->pending_value = request->value;
+    settings->pending       = true;
+    return true;
+}
+
+const od2_setting_write_t *od2_control_settings_complete(
+    od2_control_settings_t *settings, const od2_persist_request_t *request, od2_status_t error)
+{
+    if (!settings->pending || !request || request->type != settings->write.command.type ||
+        request->value != settings->pending_value)
+        return NULL;
+
+    settings->pending         = false;
+    od2_scalar_value_t *value = scalar(settings, request->type);
+    if (value) {
+        if (error == OD2_OK)
+            value->durable = request->value;
+        /* 写入或 commit 失败时不能再声称当前值在重启后确定有效。 */
+        value->durable_valid = error == OD2_OK;
+    }
+    return &settings->write;
+}
+
+bool od2_control_settings_pending(const od2_control_settings_t *settings)
+{
+    return settings->pending;
+}

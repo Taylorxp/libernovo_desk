@@ -4,6 +4,8 @@
  */
 #include "od2_control.h"
 #include "od2_command_history.h"
+#include "od2_command_traits.h"
+#include "od2_control_settings.h"
 #include "od2_gear.h"
 #include "od2_motion_rules.h"
 #include "od2_operation.h"
@@ -32,18 +34,14 @@ enum {
 static const char             *TAG = "od2_control";
 static const od2_control_io_t *io_;
 /* 以下状态只由 Control 读写，worker 永不访问业务命令或设备。 */
-static struct {
-    bool          pending, prewrite, publish, online;
-    od2_command_t command;
-} persistence_;
-static bool motion_ready_logged_;
-static bool pressure_protection_suppressed_;
-static bool maintenance_active_; /**< Control 独占软件运动准入，撤销后仍等后台释放。 */
+static od2_control_settings_t settings_;
+static bool                   motion_ready_logged_;
+static bool                   pressure_protection_suppressed_;
+static bool                   maintenance_active_; /**< Control 独占软件运动准入，撤销后仍等后台释放。 */
 
-static od2_control_config_t app_stored_;
-static control_operation_t  desk_operation_;
-static control_operation_t  keyboard_operation_;
-static control_operation_t  gear_operation_;
+static control_operation_t desk_operation_;
+static control_operation_t keyboard_operation_;
+static control_operation_t gear_operation_;
 /* 保留开启请求到首轮终态，后续自动周期使用内部请求标识。 */
 static control_operation_t follow_operation_;
 static uint32_t            follow_completion_sequence_;
@@ -74,8 +72,6 @@ static void publish_view(void);
 static bool execute_command(const od2_command_t *command, bool publish);
 static void after_dispatch(control_step_t step, bool publish, od2_status_t error);
 static void finish_effects(control_step_t step, od2_status_t error, uint32_t os_error);
-static bool is_tracked_desk_command(od2_command_type_t type);
-static bool is_tracked_keyboard_command(od2_command_type_t type);
 
 /* 取消路径消费随动终态，声明必须早于取消辅助函数。 */
 static void prv_service_follow_outcome(void);
@@ -148,34 +144,6 @@ static bool is_reserved_gear_command(const od2_command_t *command)
            command->int_value == 4;
 }
 
-/* 把已受理的配置命令映射为统一状态变化位。 */
-static uint32_t prv_state_change_mask(od2_command_type_t type)
-{
-    switch (type) {
-    case OD2_CMD_FOLLOW_SET:
-        return OD2_STATE_CHANGE_FOLLOW_ENABLED;
-    case OD2_CMD_FOLLOW_SAFE_DISTANCE:
-        return OD2_STATE_CHANGE_FOLLOW_SAFE_DISTANCE;
-    case OD2_CMD_FOLLOW_HEIGHT_DELTA:
-        return OD2_STATE_CHANGE_FOLLOW_HEIGHT_DELTA;
-    case OD2_CMD_KEYBOARD_SPEED:
-        return OD2_STATE_CHANGE_KEYBOARD_SPEED;
-    case OD2_CMD_KEYBOARD_ACCELERATION:
-        return OD2_STATE_CHANGE_KEYBOARD_ACCELERATION;
-    case OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT:
-    case OD2_CMD_KEYBOARD_STALL_LEVEL:
-        return OD2_STATE_CHANGE_KEYBOARD_STALL_CURRENT;
-    case OD2_CMD_DESK_SPEED_LIMIT:
-        return OD2_STATE_CHANGE_DESK_SPEED_LIMIT;
-    case OD2_CMD_DESK_RUN_SPEED:
-        return OD2_STATE_CHANGE_DESK_RUN_SPEED;
-    case OD2_CMD_DESK_GEAR_SAVE:
-        return OD2_STATE_CHANGE_GEAR_SETTINGS;
-    default:
-        return 0U;
-    }
-}
-
 /* 广播已统一写入服务层的状态变化，供 BLE 和 adapter 立即刷新。 */
 static void publish_state_changed(uint32_t changed_mask)
 {
@@ -193,11 +161,7 @@ static void publish_state_changed(uint32_t changed_mask)
 /* 将控制任务内的档位和速度配置复制为 BLE 可安全读取的快照。 */
 static void fill_control_snapshot(od2_control_snapshot_t *next)
 {
-    next->keyboard_speed_rpm     = app_stored_.keyboard_speed_rpm;
-    next->desk_speed_limit       = app_stored_.desk_speed_limit;
-    next->desk_run_speed         = app_stored_.desk_run_speed;
-    next->desk_speed_limit_valid = app_stored_.desk_speed_limit_valid;
-    next->desk_run_speed_valid   = app_stored_.desk_run_speed_valid;
+    od2_control_settings_fill(&settings_, next);
     od2_gear_fill(next);
     next->gear_action.status   = gear_operation_.active ? OD2_GEAR_ACTION_RUNNING : gear_operation_.result;
     next->gear_action.os_error = gear_operation_.os_error;
@@ -257,8 +221,8 @@ static void publish_result_value(const od2_command_t *command, od2_command_resul
     if (error != OD2_OK) {
         last_command_outcome_ = OD2_COMMAND_OUTCOME_REJECTED;
     } else if (
-        !is_tracked_desk_command(command->type) && !is_tracked_keyboard_command(command->type) &&
-        command->type != OD2_CMD_DESK_GEAR_RUN && command->type != OD2_CMD_FOLLOW_SET) {
+        od2_command_traits(command->type)->operation == OD2_OPERATION_IMMEDIATE &&
+        (!result.terminal_expected || od2_command_traits(command->type)->scalar == OD2_SCALAR_NONE)) {
         last_command_outcome_ = OD2_COMMAND_OUTCOME_COMPLETED;
     } else {
         last_command_outcome_ = OD2_COMMAND_OUTCOME_NONE;
@@ -419,20 +383,6 @@ static void abandon_follow_after_replacement(od2_command_type_t replacement)
     finish_operation(&follow_operation_, OD2_OK, canceled_by_stop ? OD2_ERROR_CANCELED_BY_STOP : OD2_ERROR_SUPERSEDED);
 }
 
-/* 判断桌面命令是否需要等待执行终态。 */
-static bool is_tracked_desk_command(od2_command_type_t type)
-{
-    return type == OD2_CMD_DESK_UP || type == OD2_CMD_DESK_DOWN || type == OD2_CMD_DESK_HEIGHT ||
-           type == OD2_CMD_DESK_MEMORY_RUN || type == OD2_CMD_DESK_STOP || type == OD2_CMD_DESK_EMERGENCY_STOP;
-}
-
-/* 判断键盘命令是否需要等待执行终态。 */
-static bool is_tracked_keyboard_command(od2_command_type_t type)
-{
-    return type == OD2_CMD_KEYBOARD_POSITION || type == OD2_CMD_KEYBOARD_HOME || type == OD2_CMD_KEYBOARD_STOP ||
-           type == OD2_CMD_KEYBOARD_EMERGENCY_STOP;
-}
-
 /* 根据桌面反馈完成目标、故障或超时判定。 */
 static void service_desk_operation(uint32_t now_ms, const od2_desk_snapshot_t *desk)
 {
@@ -502,20 +452,6 @@ static void prv_guard_tof_outward(const od2_keyboard_snapshot_t *keyboard, uint3
     }
 }
 
-/* 判断命令是否属于桌面模块处理范围。 */
-static bool is_desk_command(od2_command_type_t type)
-{
-    return type >= OD2_CMD_DESK_UP && type <= OD2_CMD_DESK_OBSTACLE_RETRACT;
-}
-
-/* 判断命令是否会抢占档位流程或待执行桌面动作。 */
-static bool is_manual_motion(od2_command_type_t type)
-{
-    return is_desk_motion(type) || type == OD2_CMD_DESK_STOP || type == OD2_CMD_DESK_EMERGENCY_STOP ||
-           type == OD2_CMD_KEYBOARD_POSITION || type == OD2_CMD_KEYBOARD_HOME || type == OD2_CMD_KEYBOARD_STOP ||
-           type == OD2_CMD_KEYBOARD_EMERGENCY_STOP;
-}
-
 /* 取消当前活动档位，并把最近终态档位的延迟取消按幂等成功处理。 */
 static od2_status_t cancel_gear_request(const char *action_id)
 {
@@ -542,12 +478,6 @@ static od2_status_t cancel_gear_request(const char *action_id)
     return OD2_OK;
 }
 
-/* 转发桌面动作；通用升降联动已删除。 */
-static od2_status_t execute_desk_command(const od2_command_t *command)
-{
-    return od2_desk_service_handle(command);
-}
-
 /* 处理持续随动模式命令。 */
 static od2_status_t execute_follow_command(const od2_command_t *command)
 {
@@ -567,65 +497,50 @@ static od2_status_t execute_follow_command(const od2_command_t *command)
     return OD2_ERR_INVALID_ARG;
 }
 
-/* 判断命令是否改变跟随控制输出。 */
-static bool is_follow_command(od2_command_type_t type)
-{
-    return type == OD2_CMD_FOLLOW_SET;
-}
-
-/* 分发命令到对应应用状态机。 */
+/** @brief 显式业务归属，持久化先写类在准入事务处准备。 */
 static od2_status_t dispatch_command(const od2_command_t *command)
 {
-    if (is_desk_command(command->type)) {
-        return execute_desk_command(command);
-    }
-    if (is_follow_command(command->type)) {
-        return execute_follow_command(command);
-    }
-    if (command->type == OD2_CMD_FOLLOW_SAFE_DISTANCE) {
-        if (command->int_value < 0 || command->int_value > UINT8_MAX) {
-            return OD2_ERR_INVALID_ARG;
-        }
-        return od2_follow_service_set_safe_distance((uint8_t)command->int_value);
-    }
-    if (command->type == OD2_CMD_FOLLOW_HEIGHT_DELTA) {
-        if (command->int_value < (int32_t)OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM ||
-            command->int_value > (int32_t)OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM) {
-            return OD2_ERR_INVALID_ARG;
-        }
-        return od2_follow_service_set_height_delta((uint16_t)command->int_value);
-    }
-    /* 压力膜档位由保护组件自行换算偏差并写入 NVS，不进入应用参数表。 */
-    /* 压力膜空载校准由保护组件在控制任务上下文推进，基准只在内存中生效。 */
-    if (command->type == OD2_CMD_PRESSURE_CALIBRATE_A) {
-        return od2_pressure_guard_calibrate(0U);
-    }
-    if (command->type == OD2_CMD_PRESSURE_CALIBRATE_B) {
-        return od2_pressure_guard_calibrate(1U);
-    }
-    if (command->type == OD2_CMD_DESK_GEAR_RUN) {
-        return od2_gear_start((uint8_t)command->int_value);
-    }
-    if (command->type == OD2_CMD_DESK_GEAR_CANCEL) {
-        return cancel_gear_request(command->request_text);
-    }
-    switch (command->type) {
-    case OD2_CMD_KEYBOARD_POSITION:
-    case OD2_CMD_KEYBOARD_SPEED:
-    case OD2_CMD_KEYBOARD_STOP:
-    case OD2_CMD_KEYBOARD_EMERGENCY_STOP:
-    case OD2_CMD_KEYBOARD_HOME:
-    case OD2_CMD_KEYBOARD_ACCELERATION:
-    case OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT:
-    case OD2_CMD_KEYBOARD_STALL_LEVEL:
-    case OD2_CMD_KEYBOARD_CLEAR_FAULT:
+    switch (od2_command_traits(command->type)->owner) {
+    case OD2_OWNER_DESK:
+        return od2_desk_service_handle(command);
+    case OD2_OWNER_TRAY:
         return od2_keyboard_handle(command);
+    case OD2_OWNER_FOLLOW:
+        switch (command->type) {
+        case OD2_CMD_FOLLOW_SET:
+            return execute_follow_command(command);
+        case OD2_CMD_FOLLOW_SAFE_DISTANCE:
+            return command->int_value < 0 || command->int_value > UINT8_MAX
+                       ? OD2_ERR_INVALID_ARG
+                       : od2_follow_service_set_safe_distance((uint8_t)command->int_value);
+        case OD2_CMD_FOLLOW_HEIGHT_DELTA:
+            return command->int_value < (int32_t)OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM ||
+                           command->int_value > (int32_t)OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM
+                       ? OD2_ERR_INVALID_ARG
+                       : od2_follow_service_set_height_delta((uint16_t)command->int_value);
+        default:
+            break;
+        }
+        break;
+    case OD2_OWNER_PRESSURE:
+        if (command->type == OD2_CMD_PRESSURE_CALIBRATE_A)
+            return od2_pressure_guard_calibrate(0U);
+        if (command->type == OD2_CMD_PRESSURE_CALIBRATE_B)
+            return od2_pressure_guard_calibrate(1U);
+        break;
+    case OD2_OWNER_GEAR:
+        if (command->type == OD2_CMD_DESK_GEAR_RUN)
+            return od2_gear_start((uint8_t)command->int_value);
+        if (command->type == OD2_CMD_DESK_GEAR_CANCEL)
+            return cancel_gear_request(command->request_text);
+        break;
     default:
-        return OD2_ERR_NOT_SUPPORTED;
+        break;
     }
+    return OD2_ERR_NOT_SUPPORTED;
 }
 
-/* 执行命令并完成状态变化、持久化、广播和统一回执。 */
+/* 统一准入、幂等和输出续接。 */
 static bool execute_command(const od2_command_t *command, bool publish)
 {
     if (command == NULL) {
@@ -663,18 +578,8 @@ static bool execute_command(const od2_command_t *command, bool publish)
         APP_LOGW(TAG, "Command rejected during homing calibration type=%u", (unsigned)command->type);
         return false;
     }
-    const bool same_keyboard_speed =
-        command->type == OD2_CMD_KEYBOARD_SPEED && command->int_value == (int32_t)app_stored_.keyboard_speed_rpm;
-    const bool same_follow_safe_distance = command->type == OD2_CMD_FOLLOW_SAFE_DISTANCE &&
-                                           command->int_value == (int32_t)app_stored_.keyboard_follow_safe_distance_mm;
-    const bool same_follow_height_delta = command->type == OD2_CMD_FOLLOW_HEIGHT_DELTA &&
-                                          command->int_value == (int32_t)app_stored_.keyboard_follow_height_delta_mm;
-    const bool same_desk_speed = command->type == OD2_CMD_DESK_SPEED_LIMIT && app_stored_.desk_speed_limit_valid &&
-                                 command->int_value == (int32_t)app_stored_.desk_speed_limit;
-    const bool same_desk_run_speed = command->type == OD2_CMD_DESK_RUN_SPEED && app_stored_.desk_run_speed_valid &&
-                                     command->int_value == (int32_t)app_stored_.desk_run_speed;
-    if (same_keyboard_speed || same_follow_safe_distance || same_follow_height_delta || same_desk_speed ||
-        same_desk_run_speed) {
+    const od2_setting_plan_t setting_plan = od2_control_settings_plan(&settings_, command);
+    if (setting_plan == OD2_SETTING_CURRENT) {
         if (publish) {
             publish_result_only(command, OD2_OK, OD2_ERROR_NONE);
         }
@@ -699,8 +604,8 @@ static bool execute_command(const od2_command_t *command, bool publish)
         APP_LOGW(TAG, "Command blocked by pressure protection type=%u", (unsigned)command->type);
         return false;
     }
-    const bool is_guarded_motion = is_desk_motion(command->type) || command->type == OD2_CMD_DESK_GEAR_RUN ||
-                                   command->type == OD2_CMD_KEYBOARD_POSITION || command->type == OD2_CMD_KEYBOARD_HOME;
+    const od2_command_traits_t *traits            = od2_command_traits(command->type);
+    const bool                  is_guarded_motion = (traits->flags & OD2_TRAIT_DESK_READY) != 0U;
     if (is_guarded_motion && !desk_motion_ready()) {
         if (publish) {
             publish_result(command, OD2_ERR_INVALID_STATE, OD2_ERROR_BUSY);
@@ -708,7 +613,7 @@ static bool execute_command(const od2_command_t *command, bool publish)
         return false;
     }
     /* 桌面服务首次可受理时记录一次就绪日志，便于核对显示与按键同步。 */
-    if (is_desk_motion(command->type) && !motion_ready_logged_) {
+    if ((traits->flags & OD2_TRAIT_DESK_MOTION) && !motion_ready_logged_) {
         motion_ready_logged_ = true;
         APP_LOGI(TAG, "Desk motion input ready");
     }
@@ -731,21 +636,22 @@ static bool execute_command(const od2_command_t *command, bool publish)
             return false;
         }
     }
-    if (command->type == OD2_CMD_PRESSURE_LEVEL || command->type == OD2_CMD_DESK_GEAR_SAVE) {
-        od2_persist_request_t request = { .type = command->type };
-        od2_status_t          error   = command->type == OD2_CMD_PRESSURE_LEVEL
-                                            ? od2_pressure_guard_prepare_level((uint8_t)command->int_value, &request.value)
-                                            : od2_gear_prepare_save((uint8_t)command->int_value, &request);
-        if (error == OD2_OK && persistence_.online && io_->persist(&request)) {
-            persistence_.pending  = true;
-            persistence_.prewrite = true;
-            persistence_.publish  = publish;
-            persistence_.command  = *command;
-        } else {
+    if (traits->flags & OD2_TRAIT_PREWRITE) {
+        od2_persist_request_t     request = { .type = command->type };
+        od2_status_t              error   = command->type == OD2_CMD_PRESSURE_LEVEL
+                                                ? od2_pressure_guard_prepare_level((uint8_t)command->int_value, &request.value)
+                                                : od2_gear_prepare_save((uint8_t)command->int_value, &request);
+        const od2_setting_write_t write   = { .command = *command, .publish = publish };
+        if (!(error == OD2_OK && od2_control_settings_submit(&settings_, &write, &request))) {
             after_dispatch(
                 (control_step_t){ .command = command, .now_ms = now_ms }, publish,
                 error == OD2_OK ? OD2_ERR_INVALID_STATE : error);
         }
+        return false;
+    }
+    if (setting_plan == OD2_SETTING_SAVE_ONLY) {
+        /* 新动作标识且设备已受理同值，但上次未确定落盘。只补写，无需再次驱动。 */
+        after_dispatch((control_step_t){ .command = command, .now_ms = now_ms }, publish, OD2_OK);
         return false;
     }
     const od2_status_t error = dispatch_command(command);
@@ -761,7 +667,7 @@ static void after_dispatch(control_step_t step, bool publish, od2_status_t error
     uint32_t             os_error = error == OD2_OK                 ? OD2_ERROR_NONE
                                     : error == OD2_ERR_NOT_FINISHED ? OD2_ERROR_BUSY
                                                                     : OD2_ERROR_UNSUPPORTED;
-    if (is_follow_command(command->type) && error != OD2_OK) {
+    if (command->type == OD2_CMD_FOLLOW_SET && error != OD2_OK) {
         os_error = OD2_ERROR_BUSY;
     }
     if (publish) {
@@ -777,12 +683,9 @@ static void after_dispatch(control_step_t step, bool publish, od2_status_t error
         }
         return;
     }
-    if (is_manual_motion(command->type)) {
-        const bool keyboard_owned = command->type == OD2_CMD_KEYBOARD_POSITION ||
-                                    command->type == OD2_CMD_KEYBOARD_HOME || command->type == OD2_CMD_KEYBOARD_STOP ||
-                                    command->type == OD2_CMD_KEYBOARD_EMERGENCY_STOP;
-        const bool cancels_automatic_cycle = command->type == OD2_CMD_DESK_EMERGENCY_STOP || keyboard_owned;
-
+    const od2_command_traits_t *traits = od2_command_traits(command->type);
+    if (traits->flags & OD2_TRAIT_MANUAL_TAKEOVER) {
+        const bool cancels_automatic_cycle = (traits->flags & OD2_TRAIT_CANCEL_FOLLOW) != 0U;
         od2_gear_abandon(command->type);
         if (cancels_automatic_cycle) {
             abandon_follow_after_replacement(command->type);
@@ -794,29 +697,11 @@ static void after_dispatch(control_step_t step, bool publish, od2_status_t error
         finish_operation(&desk_operation_, OD2_OK, OD2_ERROR_SUPERSEDED);
         finish_operation(&keyboard_operation_, OD2_OK, OD2_ERROR_SUPERSEDED);
     }
-    if (is_tracked_desk_command(command->type) || command->type == OD2_CMD_DESK_STOP ||
-        command->type == OD2_CMD_DESK_EMERGENCY_STOP) {
+    if (traits->operation == OD2_OPERATION_DESK) {
         finish_operation(&desk_operation_, OD2_OK, finish_error);
     }
-    if (is_tracked_keyboard_command(command->type) || command->type == OD2_CMD_KEYBOARD_STOP ||
-        command->type == OD2_CMD_KEYBOARD_EMERGENCY_STOP) {
+    if (traits->operation == OD2_OPERATION_TRAY) {
         finish_operation(&keyboard_operation_, OD2_OK, finish_error);
-    }
-    bool scalar = true;
-    if (command->type == OD2_CMD_KEYBOARD_SPEED) {
-        app_stored_.keyboard_speed_rpm = (uint16_t)command->int_value;
-    } else if (command->type == OD2_CMD_FOLLOW_SAFE_DISTANCE) {
-        app_stored_.keyboard_follow_safe_distance_mm = (uint8_t)command->int_value;
-    } else if (command->type == OD2_CMD_FOLLOW_HEIGHT_DELTA) {
-        app_stored_.keyboard_follow_height_delta_mm = (uint16_t)command->int_value;
-    } else if (command->type == OD2_CMD_DESK_SPEED_LIMIT) {
-        app_stored_.desk_speed_limit       = (uint8_t)command->int_value;
-        app_stored_.desk_speed_limit_valid = true;
-    } else if (command->type == OD2_CMD_DESK_RUN_SPEED) {
-        app_stored_.desk_run_speed       = (uint8_t)command->int_value;
-        app_stored_.desk_run_speed_valid = true;
-    } else {
-        scalar = false;
     }
     if (command->type == OD2_CMD_DESK_GEAR_RUN) {
         APP_LOGI(
@@ -827,14 +712,12 @@ static void after_dispatch(control_step_t step, bool publish, od2_status_t error
             (void)io_->gear(&gear_event);
         }
     }
-    if (scalar) {
+    if (traits->scalar != OD2_SCALAR_NONE) {
+        od2_control_settings_applied(&settings_, command->type, (uint16_t)command->int_value);
+        const od2_setting_write_t   write   = { .command = *command, .publish = publish };
         const od2_persist_request_t request = { .type = command->type, .value = (uint16_t)command->int_value };
-        if (persistence_.online && io_->persist(&request)) {
-            persistence_.pending  = true;
-            persistence_.prewrite = false;
-            persistence_.command  = *command;
+        if (od2_control_settings_submit(&settings_, &write, &request))
             return;
-        }
         error = OD2_ERR_INVALID_STATE;
     }
     finish_effects(step, error, os_error);
@@ -843,9 +726,10 @@ static void after_dispatch(control_step_t step, bool publish, od2_status_t error
 /** 单写者消费实际结果；后台不会操作运动、保护或客户端 ACK。 */
 static void finish_effects(control_step_t step, od2_status_t error, uint32_t os_error)
 {
-    const od2_command_t *command           = step.command;
-    const uint32_t       now_ms            = step.now_ms;
-    const uint32_t       state_change_mask = prv_state_change_mask(command->type);
+    const od2_command_t        *command           = step.command;
+    const uint32_t              now_ms            = step.now_ms;
+    const od2_command_traits_t *traits            = od2_command_traits(command->type);
+    const uint32_t              state_change_mask = traits->changed_mask;
     publish_view();
     if (state_change_mask != 0U) {
         publish_state_changed(state_change_mask);
@@ -864,18 +748,18 @@ static void finish_effects(control_step_t step, od2_status_t error, uint32_t os_
     od2_desk_snapshot_t pressure_desk = { 0 };
     (void)od2_desk_service_snapshot(&pressure_desk);
     od2_pressure_guard_note_motion(command, &pressure_desk);
-    if (is_tracked_desk_command(command->type)) {
+    if (traits->operation == OD2_OPERATION_DESK) {
         begin_operation(&desk_operation_, command, now_ms);
-    } else if (is_tracked_keyboard_command(command->type)) {
+    } else if (traits->operation == OD2_OPERATION_TRAY) {
         begin_operation(&keyboard_operation_, command, now_ms);
         if (command->type == OD2_CMD_KEYBOARD_HOME) {
             keyboard_operation_.target_mm = 0.0F;
         } else {
             keyboard_operation_.target_mm = fminf(command->float_value, od2_keyboard_command_max_mm());
         }
-    } else if (command->type == OD2_CMD_DESK_GEAR_RUN) {
+    } else if (traits->operation == OD2_OPERATION_GEAR) {
         begin_operation(&gear_operation_, command, now_ms);
-    } else if (command->type == OD2_CMD_FOLLOW_SET && command->bool_value) {
+    } else if (traits->operation == OD2_OPERATION_FOLLOW && command->bool_value) {
         /* 先发布受理结果，再等待本轮完成，不能立即成功并丢失原请求标识。 */
         finish_operation(&follow_operation_, OD2_OK, OD2_ERROR_SUPERSEDED);
         begin_operation(&follow_operation_, command, now_ms);
@@ -902,7 +786,7 @@ bool od2_control_maintenance_safe(uint32_t now_ms)
     od2_keyboard_snapshot_t keyboard = { 0 };
     od2_follow_status_t     follow   = { 0 };
     /* 桌面静止查询 1 s；小桌板位置/速度按短周期反馈。超过窗口拒绝维护。 */
-    return !persistence_.pending && pressure_controls_are_idle() && !od2_keyboard_is_homing() &&
+    return !od2_control_settings_pending(&settings_) && pressure_controls_are_idle() && !od2_keyboard_is_homing() &&
            od2_pressure_guard_maintenance_safe() && od2_desk_service_snapshot(&desk) && desk.online &&
            desk.height_valid && !desk.moving && (!desk.error_valid || desk.error_code == 0U) &&
            now_ms - desk.sampled_ms <= 1500U && od2_keyboard_snapshot(&keyboard) && keyboard.online &&
@@ -989,29 +873,27 @@ static void prv_sync_pressure_protection(const od2_desk_snapshot_t *desk, uint32
 /** 取走唯一完成结果，事务令牌未回收前不消费新的普通命令。 */
 void od2_control_complete_persistence(const od2_persist_request_t *request, od2_status_t error)
 {
-    if (!persistence_.pending || !request || request->type != persistence_.command.type) {
+    const od2_setting_write_t *write = od2_control_settings_complete(&settings_, request, error);
+    if (!write)
         return;
-    }
-    persistence_.pending = false;
-    const uint32_t now   = io_->now_ms();
-    if (persistence_.prewrite) {
+    const uint32_t now = io_->now_ms();
+    if (od2_command_traits(write->command.type)->flags & OD2_TRAIT_PREWRITE) {
         if (error == OD2_OK && request->type == OD2_CMD_DESK_GEAR_SAVE) {
             od2_gear_apply_saved(request);
-            APP_LOGI(TAG, "Gear persisted gear=%u", (unsigned)persistence_.command.int_value);
+            APP_LOGI(TAG, "Gear persisted gear=%u", (unsigned)write->command.int_value);
         } else if (error == OD2_OK && request->type == OD2_CMD_PRESSURE_LEVEL) {
             od2_pressure_guard_apply_saved_level(request->value);
         }
-        after_dispatch(
-            (control_step_t){ .command = &persistence_.command, .now_ms = now }, persistence_.publish, error);
+        after_dispatch((control_step_t){ .command = &write->command, .now_ms = now }, write->publish, error);
     } else {
-        finish_effects((control_step_t){ .command = &persistence_.command, .now_ms = now }, error, OD2_ERROR_NONE);
+        finish_effects((control_step_t){ .command = &write->command, .now_ms = now }, error, OD2_ERROR_NONE);
     }
 }
 
 /** @copydoc od2_control_pending */
 bool od2_control_pending(void)
 {
-    return persistence_.pending;
+    return od2_control_settings_pending(&settings_);
 }
 
 /** @copydoc od2_control_process */
@@ -1130,37 +1012,43 @@ bool od2_control_prepare(const od2_control_config_t *config, const od2_control_i
         return false;
     io_              = io;
     command_history_ = (od2_command_history_t){ 0 };
-    app_stored_      = *config;
+    od2_control_settings_init(&settings_, config, io->persist);
     const od2_status_t pressure_error =
         od2_pressure_guard_start(config->pressure_read, config->pressure_delta_raw, config->pressure_restore_error);
     if (pressure_error != OD2_OK) {
         APP_LOGW(TAG, "Pressure guard start failed: %s", od2_status_name(pressure_error));
     }
-    (void)od2_follow_service_set_safe_distance(app_stored_.keyboard_follow_safe_distance_mm);
-    (void)od2_follow_service_set_height_delta(app_stored_.keyboard_follow_height_delta_mm);
-    od2_gear_configure(app_stored_.gear_height_mm, app_stored_.gear_keyboard_tenth_mm, &gear_io_);
+    if (od2_follow_service_set_safe_distance(config->keyboard_follow_safe_distance_mm) == OD2_OK)
+        od2_control_settings_applied(
+            &settings_, OD2_CMD_FOLLOW_SAFE_DISTANCE, config->keyboard_follow_safe_distance_mm);
+    if (od2_follow_service_set_height_delta(config->keyboard_follow_height_delta_mm) == OD2_OK)
+        od2_control_settings_applied(&settings_, OD2_CMD_FOLLOW_HEIGHT_DELTA, config->keyboard_follow_height_delta_mm);
+    od2_gear_configure(config->gear_height_mm, config->gear_keyboard_tenth_mm, &gear_io_);
     hand_child_lock_                  = false;
     const od2_command_t speed_command = {
         .type      = OD2_CMD_KEYBOARD_SPEED,
         .source    = OD2_SOURCE_UNKNOWN,
-        .int_value = app_stored_.keyboard_speed_rpm,
+        .int_value = config->keyboard_speed_rpm,
     };
-    (void)od2_keyboard_handle(&speed_command);
-    if (app_stored_.desk_speed_limit_valid) {
+    if (od2_keyboard_handle(&speed_command) == OD2_OK)
+        od2_control_settings_applied(&settings_, speed_command.type, config->keyboard_speed_rpm);
+    if (config->desk_speed_limit_valid) {
         const od2_command_t limit_command = {
             .type      = OD2_CMD_DESK_SPEED_LIMIT,
             .source    = OD2_SOURCE_UNKNOWN,
-            .int_value = app_stored_.desk_speed_limit,
+            .int_value = config->desk_speed_limit,
         };
-        (void)od2_desk_service_handle(&limit_command);
+        if (od2_desk_service_handle(&limit_command) == OD2_OK)
+            od2_control_settings_applied(&settings_, limit_command.type, config->desk_speed_limit);
     }
-    if (app_stored_.desk_run_speed_valid) {
+    if (config->desk_run_speed_valid) {
         const od2_command_t run_command = {
             .type      = OD2_CMD_DESK_RUN_SPEED,
             .source    = OD2_SOURCE_UNKNOWN,
-            .int_value = app_stored_.desk_run_speed,
+            .int_value = config->desk_run_speed,
         };
-        (void)od2_desk_service_handle(&run_command);
+        if (od2_desk_service_handle(&run_command) == OD2_OK)
+            od2_control_settings_applied(&settings_, run_command.type, config->desk_run_speed);
     }
     return true;
 }
@@ -1168,9 +1056,8 @@ bool od2_control_prepare(const od2_control_config_t *config, const od2_control_i
 /** @copydoc od2_control_activate */
 void od2_control_activate(bool persistence_online)
 {
-    maintenance_active_             = false;
-    persistence_.online             = persistence_online;
-    persistence_.pending            = false;
+    maintenance_active_ = false;
+    od2_control_settings_online(&settings_, persistence_online);
     motion_ready_logged_            = false;
     pressure_protection_suppressed_ = false;
     /* 复位非随动 TOF 避障历史和触发锁存，重复启动不继承旧状态。 */
@@ -1193,7 +1080,7 @@ void od2_control_activate(bool persistence_online)
 void od2_control_deactivate(void)
 {
     maintenance_active_ = false;
-    persistence_.online = false;
+    od2_control_settings_online(&settings_, false);
     od2_pressure_guard_stop();
     pressure_protection_suppressed_ = false;
     /* 停止控制组件时清除非随动 TOF 避障状态，避免下次启动误用旧样本。 */
