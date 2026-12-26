@@ -106,6 +106,51 @@ static void overlap_guard(void){
     keyboard.position_mm=80;keyboard.moving=false;keyboard.position_sampled_ms=++now;
     od2_gear_tick();assert(!od2_gear_active()&&terminal==1&&result==OD2_OK);
 }
+static void directional_overlap(void){
+    prepare(18000,650,20,false);
+    assert(od2_gear_start(2)==OD2_OK);active=true;
+    /* Fresh position, but tray moves AWAY from zero: |15mm/50ms| would imply 117ms ETA. */
+    now=18050;keyboard.position_mm=35;keyboard.position_sampled_ms=now;keyboard.moving=true;desk.sampled_ms=now;
+    expect_hold(1,0,1);
+    now=18100;keyboard.position_mm=10;keyboard.position_sampled_ms=now;desk.sampled_ms=now;
+    od2_gear_tick();assert(state().gear_phase==1&&desk_outputs==1&&key_outputs==1); /* now genuinely closing */
+    od2_gear_cancel();
+
+    /* Both upward and downward desk trajectories must approach the commanded target. */
+    for(unsigned i=0;i<2;i++){
+        prepare(19000+i*1000,i?1060:1000,0,false);
+        assert(od2_gear_start(2)==OD2_OK);active=true;
+        keyboard.moving=false;keyboard.position_sampled_ms=++now;
+        od2_gear_tick();assert(state().gear_phase==2&&desk_outputs==1&&key_outputs==1);
+        now+=50;desk.height_mm=i?1070:990;desk.moving=true;desk.sampled_ms=now;keyboard.position_sampled_ms=now;
+        expect_hold(2,1,1); /* old abs rate would calculate exactly 200ms, despite moving away */
+        now+=50;desk.height_mm=i?1050:1010;desk.sampled_ms=now;keyboard.position_sampled_ms=now;
+        od2_gear_tick();assert(state().gear_phase==3&&key_outputs==2&&last_target==80);
+        od2_gear_cancel();
+    }
+
+    prepare(21000,650,50,false);assert(od2_gear_start(2)==OD2_OK);active=true;
+    now=21100;keyboard.position_mm=40;keyboard.position_sampled_ms=now;desk.sampled_ms=now;
+    expect_hold(1,0,1); /* approaching at 100mm/s, remaining ETA 400ms */
+    now=21110;keyboard.position_mm=10;keyboard.position_sampled_ms=21090;desk.sampled_ms=now;
+    expect_hold(1,0,1); /* timestamp goes backward, old velocity must not enable overlap */
+    now=21140;keyboard.position_mm=9;keyboard.position_sampled_ms=now;desk.sampled_ms=now;
+    expect_hold(1,0,1); /* reseed */
+    now=21160;keyboard.position_mm=8;keyboard.position_sampled_ms=now;desk.sampled_ms=now;
+    od2_gear_tick();assert(state().gear_phase==1&&desk_outputs==1);
+    od2_gear_cancel();
+
+    prepare(22000,650,50,false);assert(od2_gear_start(2)==OD2_OK);active=true;
+    now=22100;keyboard.position_mm=40;keyboard.position_sampled_ms=now;desk.sampled_ms=now;
+    expect_hold(1,0,1);
+    now=22110;keyboard.position_valid=false;keyboard.position_sampled_ms=now;desk.sampled_ms=now;
+    expect_hold(1,0,1);
+    now=22150;keyboard.position_valid=true;keyboard.position_mm=10;keyboard.position_sampled_ms=now;desk.sampled_ms=now;
+    expect_hold(1,0,1); /* never estimate over invalid interval */
+    now=22170;keyboard.position_mm=9;keyboard.position_sampled_ms=now;desk.sampled_ms=now;
+    od2_gear_tick();assert(state().gear_phase==1&&desk_outputs==1);
+    od2_gear_cancel();
+}
 static void deadline_and_follow(void){
     prepare(8000,650,50,true);
     /* Follow owns the tray, so missing tray feedback does not veto a desk-only gear. */
@@ -158,7 +203,7 @@ int main(void){
     assert(state().gear_heights_mm[1]==799&&state().gear_keyboard_mm[1]==23.5f&&changed>0);
     /* Restore the original target for subsequent tests. */
     od2_gear_configure(h,v,&io);
-    feedback_guard();overlap_guard();deadline_and_follow();
+    feedback_guard();overlap_guard();directional_overlap();deadline_and_follow();
     return 0;
 }
 """
@@ -169,4 +214,4 @@ with tempfile.TemporaryDirectory(prefix="od2-gear-") as d:
     inc=[t,C/'application/core',*C.rglob('include')]
     subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable',*[f'-I{x}' for x in inc],str(t/'h.c'),str(C/'application/core/od2_gear.c'),'-lm','-o',str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=10)
-print('PASS: production gear owner, retract/desk/extend overlaps, stale/invalid/offline/post-command feedback gates, 1s retry, wrap/timeout, follow ownership, cancellation/fault and durable table.')
+print('PASS: production gear owner, retract/desk/extend overlaps, stale/invalid/offline/post-command feedback gates, signed direction and invalid/backward ETA resets, 1s retry, wrap/timeout, follow ownership, cancellation/fault and durable table.')

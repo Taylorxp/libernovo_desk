@@ -38,7 +38,7 @@ typedef enum gear_phase {
 typedef struct gear_velocity_tracker {
     uint32_t sampled_ms;
     float    position_mm;
-    float    velocity_mm_s;
+    float    velocity_mm_s; /**< 有符号位置速度，朝目标才有有效 ETA。 */
 } gear_velocity_tracker_t;
 
 typedef struct gear_motion_state {
@@ -144,10 +144,13 @@ static void note_keyboard_target(const od2_keyboard_snapshot_t *keyboard)
         (gear_velocity_tracker_t){ .sampled_ms = keyboard->position_sampled_ms, .position_mm = keyboard->position_mm };
 }
 
-/** @brief 只累计实际更新的位置；相同或倒退的样本不更新速度。 */
+/** @brief 只累计实际更新的位置；无效、倒退或不足采样间隔不得借旧速度放行。 */
 static void track_gear_velocity(gear_velocity_tracker_t *tracker, uint32_t sampled_ms, float position_mm)
 {
-    if (tracker == NULL || sampled_ms == 0U) {
+    if (tracker == NULL)
+        return;
+    if (sampled_ms == 0U || !isfinite(position_mm)) {
+        *tracker = (gear_velocity_tracker_t){ 0 };
         return;
     }
     if (tracker->sampled_ms == 0U) {
@@ -155,15 +158,26 @@ static void track_gear_velocity(gear_velocity_tracker_t *tracker, uint32_t sampl
         tracker->position_mm = position_mm;
         return;
     }
+    if (sampled_ms == tracker->sampled_ms) {
+        /* 同一时刻不得用不同位置和旧速度合成 ETA。 */
+        if (position_mm != tracker->position_mm) {
+            tracker->position_mm   = position_mm;
+            tracker->velocity_mm_s = 0.0F;
+        }
+        return;
+    }
     if (!after_command(sampled_ms, tracker->sampled_ms)) {
+        *tracker = (gear_velocity_tracker_t){ 0 };
         return;
     }
     const uint32_t elapsed_ms = sampled_ms - tracker->sampled_ms;
     if (elapsed_ms < CONTROL_GEAR_VELOCITY_MIN_SAMPLE_MS) {
+        /* 保留参考点以累积到最小采样间隔，但新样本未建立新速度，不沿用估计。 */
+        tracker->velocity_mm_s = 0.0F;
         return;
     }
     if (elapsed_ms <= CONTROL_GEAR_VELOCITY_MAX_SAMPLE_MS) {
-        tracker->velocity_mm_s = fabsf(position_mm - tracker->position_mm) * 1000.0F / (float)elapsed_ms;
+        tracker->velocity_mm_s = (position_mm - tracker->position_mm) * 1000.0F / (float)elapsed_ms;
     } else {
         tracker->velocity_mm_s = 0.0F;
     }
@@ -171,18 +185,21 @@ static void track_gear_velocity(gear_velocity_tracker_t *tracker, uint32_t sampl
     tracker->position_mm = position_mm;
 }
 
+/** @brief 用目标减当前位置的有符号距离投影速度；远离目标时 ETA 无效。 */
 static uint32_t
-estimate_gear_time_to_target_ms(const gear_velocity_tracker_t *tracker, float remaining_mm, uint32_t now_ms)
+estimate_gear_time_to_target_ms(const gear_velocity_tracker_t *tracker, float signed_remaining_mm, uint32_t now_ms)
 {
-    if (tracker == NULL || remaining_mm <= 0.0F) {
+    if (tracker == NULL || signed_remaining_mm == 0.0F) {
         return 0U;
     }
     const int32_t sample_age_ms = (int32_t)(now_ms - tracker->sampled_ms);
+    const float   closing_mm_s  = signed_remaining_mm > 0.0F ? tracker->velocity_mm_s : -tracker->velocity_mm_s;
     if (tracker->sampled_ms == 0U || sample_age_ms < 0 ||
-        (uint32_t)sample_age_ms > CONTROL_GEAR_VELOCITY_MAX_SAMPLE_MS || tracker->velocity_mm_s < 0.05F) {
+        (uint32_t)sample_age_ms > CONTROL_GEAR_VELOCITY_MAX_SAMPLE_MS || !isfinite(closing_mm_s) ||
+        closing_mm_s < 0.05F) {
         return UINT32_MAX;
     }
-    const float remaining_ms = remaining_mm * 1000.0F / tracker->velocity_mm_s;
+    const float remaining_ms = fabsf(signed_remaining_mm) * 1000.0F / closing_mm_s;
     if (!isfinite(remaining_ms) || remaining_ms >= (float)UINT32_MAX) {
         return UINT32_MAX;
     }
@@ -334,8 +351,12 @@ void od2_gear_tick(void)
     if (!gear_follow_owns_keyboard_) {
         if (keyboard_after_target)
             track_gear_velocity(&gear_motion_.keyboard_velocity, keyboard.position_sampled_ms, keyboard.position_mm);
+        else if (!feedback_ready || !keyboard_fresh)
+            gear_motion_.keyboard_velocity = (gear_velocity_tracker_t){ 0 };
         if (desk_after_target)
             track_gear_velocity(&gear_motion_.desk_velocity, desk.sampled_ms, (float)desk.height_mm);
+        else if (!feedback_ready || !desk_fresh)
+            gear_motion_.desk_velocity = (gear_velocity_tracker_t){ 0 };
     }
     const bool keyboard_at_zero = keyboard_after_target && keyboard_reached_target(&keyboard, 0.0F);
     const bool keyboard_at_target =
@@ -395,7 +416,7 @@ void od2_gear_tick(void)
     } else if (gear_phase_ == GEAR_KEYBOARD_FIRST) {
         const float    keyboard_remaining_mm = fmaxf(keyboard.position_mm, 0.0F);
         const uint32_t keyboard_remaining_ms =
-            estimate_gear_time_to_target_ms(&gear_motion_.keyboard_velocity, keyboard_remaining_mm, now_ms);
+            estimate_gear_time_to_target_ms(&gear_motion_.keyboard_velocity, -keyboard_remaining_mm, now_ms);
         const bool keyboard_near_zero =
             keyboard_after_target &&
             (keyboard_remaining_mm <= 2.0F || keyboard_remaining_ms <= CONTROL_GEAR_OVERLAP_LEAD_MS);
@@ -439,9 +460,10 @@ void od2_gear_tick(void)
             gear_phase_started_ms_ = now_ms;
         }
     } else if (gear_phase_ == GEAR_DESK_MOVE) {
-        const float    desk_remaining_mm = fabsf((float)target_height_mm - (float)desk.height_mm);
+        const float    signed_remaining_mm = (float)target_height_mm - (float)desk.height_mm;
+        const float    desk_remaining_mm   = fabsf(signed_remaining_mm);
         const uint32_t desk_remaining_ms =
-            estimate_gear_time_to_target_ms(&gear_motion_.desk_velocity, desk_remaining_mm, now_ms);
+            estimate_gear_time_to_target_ms(&gear_motion_.desk_velocity, signed_remaining_mm, now_ms);
         const bool desk_near_target =
             desk_after_target && (desk_remaining_mm <= 3.0F || desk_remaining_ms <= CONTROL_GEAR_OVERLAP_LEAD_MS);
         if (gear_motion_.keyboard_extend_required && !gear_motion_.keyboard_extend_started && keyboard_at_zero &&
