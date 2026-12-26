@@ -725,7 +725,7 @@ static bool execute_command(const od2_command_t *command, bool publish)
         prv_record_command_history(command, OD2_OK, OD2_ERROR_NONE);
     }
     const uint32_t now_ms = io_->now_ms();
-    if (command->type != OD2_CMD_STATE_QUERY && od2_keyboard_is_homing()) {
+    if (command->type != OD2_CMD_STATE_QUERY && !od2_command_is_stop(command) && od2_keyboard_is_homing()) {
         if (publish) {
             publish_result(command, OD2_ERR_INVALID_STATE, OD2_ERROR_HOMING_IN_PROGRESS);
         }

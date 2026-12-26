@@ -3,6 +3,7 @@
  * @brief 用独立任务串行访问旧 M0603B223 驱动并维护高频遥测快照。
  */
 #include "od2_m0603_link.h"
+#include "m0603_link_mailbox.h"
 #include "osal_api.h"
 #include <stdatomic.h>
 
@@ -29,37 +30,10 @@ enum {
     OUTER_LIMIT_REPORT_LOG_INTERVAL_MS = 1000U,
 };
 
-typedef enum link_command_type {
-    LINK_COMMAND_NONE = 0,
-    LINK_COMMAND_TARGET,
-    LINK_COMMAND_MOTION,
-    LINK_COMMAND_SPEED,
-    LINK_COMMAND_HOME,
-    LINK_COMMAND_STOP,
-    LINK_COMMAND_EMERGENCY_STOP,
-    LINK_COMMAND_CLEAR_FAULT,
-    LINK_COMMAND_SPEED_PI_SET,
-    LINK_COMMAND_SPEED_PI_RESET,
-    LINK_COMMAND_CONFIG_SET,
-    LINK_COMMAND_CONFIG_RESET,
-    LINK_COMMAND_CONFIG_SAVE,
-} link_command_type_t;
-
-typedef struct link_command {
-    link_command_type_t        type;
-    float                      value;
-    uint32_t                   unsigned_value;
-    int32_t                    signed_value;
-    uint8_t                    index;
-    bool                       flag;
-    od2_m0603_motion_request_t motion; /**< 目标和减速曲线整体复制，生命周期属于邮箱。 */
-} link_command_t;
-
 static const char *TAG = "m0603_link";
 static void (*wake_)(void);
 static osal_critical_t      lock_ = OSAL_CRITICAL_INITIALIZER;
-static link_command_t       pending_command_;
-static link_command_t       urgent_command_;
+static m0603_link_mailbox_t mailbox_;
 static od2_m0603_snapshot_t snapshot_;
 static od2_m0603_config_t   config_snapshot_;
 static atomic_bool          started_;
@@ -646,26 +620,27 @@ bool od2_m0603_link_step(void)
 {
     if (!started_)
         return false;
-    link_command_t urgent = { 0 };
-    link_command_t normal = { 0 };
-    /* 在同一临界区取出查询标志，不覆盖普通或紧急运动命令。 */
-    bool status_query_pending = false;
+    /* 命令领取在线性化锁内进行；同一轮先停后轮询，不执行后续普通命令。 */
     osal_critical_enter(&lock_);
-    urgent                = urgent_command_;
-    urgent_command_       = (link_command_t){ 0 };
-    normal                = pending_command_;
-    pending_command_      = (link_command_t){ 0 };
-    status_query_pending  = status_query_pending_;
-    status_query_pending_ = false;
+    const link_command_t command              = m0603_link_mailbox_take(&mailbox_, false);
+    const bool           status_query_pending = status_query_pending_;
+    status_query_pending_                     = false;
     osal_critical_exit(&lock_);
 
-    execute_command(&urgent);
-    execute_command(&normal);
+    execute_command(&command);
+    /* 普通命令处理期间到达的 STOP 必须在本轮 UART poll 前再次检查。 */
+    osal_critical_enter(&lock_);
+    const link_command_t stop = m0603_link_mailbox_take(&mailbox_, true);
+    osal_critical_exit(&lock_);
+    execute_command(&stop);
     if (status_query_pending) {
         (void)drv_m0603b223_motor_query_status();
     }
     drv_m0603b223_motor_poll();
     update_snapshot();
+    osal_critical_enter(&lock_);
+    m0603_link_mailbox_finish_stop(&mailbox_);
+    osal_critical_exit(&lock_);
     if (config_save_pending_ && drv_m0603b223_motor_save_config()) {
         config_save_pending_ = false;
     }
@@ -678,22 +653,18 @@ bool od2_m0603_link_step(void)
     return true;
 }
 
-/* 提交最新普通命令，停止类命令覆盖普通邮箱。 */
+/** @brief 只确认邮箱准入，满载或停止屏障显式拒绝；不宣称设备已经执行。 */
 static od2_status_t submit_command(const link_command_t *command, bool urgent)
 {
-    if (!started_ || command == NULL) {
-        return OD2_ERR_INVALID_STATE;
-    }
+    if (command == NULL)
+        return OD2_ERR_INVALID_ARG;
     osal_critical_enter(&lock_);
-    if (urgent) {
-        urgent_command_  = *command;
-        pending_command_ = (link_command_t){ 0 };
-    } else {
-        pending_command_ = *command;
-    }
+    const od2_status_t result =
+        started_ ? m0603_link_mailbox_submit(&mailbox_, command, urgent) : OD2_ERR_INVALID_STATE;
     osal_critical_exit(&lock_);
-    wake_();
-    return OD2_OK;
+    if (result == OD2_OK)
+        wake_();
+    return result;
 }
 
 od2_status_t od2_m0603_link_prepare(void (*wake)(void))
@@ -713,8 +684,7 @@ od2_status_t od2_m0603_link_prepare(void (*wake)(void))
     /* 每次启动从空查询标志开始，初始化失败时不留下待处理请求。 */
     osal_critical_enter(&lock_);
     status_query_pending_ = false;
-    pending_command_      = (link_command_t){ 0 };
-    urgent_command_       = (link_command_t){ 0 };
+    mailbox_              = (m0603_link_mailbox_t){ 0 };
     snapshot_             = (od2_m0603_snapshot_t){ .position_mm = -1.0F };
     osal_critical_exit(&lock_);
     reset_progress_tracking();
@@ -741,8 +711,7 @@ void od2_m0603_link_release(void)
     /* 通信任务已退出，丢弃尚未发送的查询，避免下次启动误发。 */
     osal_critical_enter(&lock_);
     status_query_pending_     = false;
-    pending_command_          = (link_command_t){ 0 };
-    urgent_command_           = (link_command_t){ 0 };
+    mailbox_                  = (m0603_link_mailbox_t){ 0 };
     snapshot_.motion_cycle_id = 0U;
     snapshot_.motion_failure  = OD2_M0603_MOTION_OK;
     osal_critical_exit(&lock_);
@@ -820,7 +789,7 @@ od2_status_t od2_m0603_link_emergency_stop(void)
 od2_status_t od2_m0603_link_clear_fault(void)
 {
     const link_command_t command = { .type = LINK_COMMAND_CLEAR_FAULT };
-    return submit_command(&command, true);
+    return submit_command(&command, false);
 }
 
 /* 仅提交独立查询标志，UART 队列仍只由通信任务访问。 */

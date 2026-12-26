@@ -111,6 +111,10 @@ int main(void) {
     x.type=OD2_CMD_KEYBOARD_STOP;assert(od2_exchange_command(&x));
     x.type=OD2_CMD_DESK_EMERGENCY_STOP;assert(od2_exchange_command(&x));
     x.type=OD2_CMD_KEYBOARD_EMERGENCY_STOP;assert(od2_exchange_command(&x));
+    assert(od2_exchange_take_stop(&y)&&y.type==OD2_CMD_DESK_EMERGENCY_STOP);
+    od2_exchange_finish_stop(true);
+    assert(od2_exchange_take_stop(&y)&&y.type==OD2_CMD_KEYBOARD_EMERGENCY_STOP);
+    od2_exchange_finish_stop(true);
     assert(od2_exchange_take_stop(&y)&&y.type==OD2_CMD_DESK_DOWN&&!y.bool_value);
     od2_exchange_finish_stop(true);
     od2_exchange_statistics(OD2_ENDPOINT_CONTROL,&stats);assert(stats.peak==12);

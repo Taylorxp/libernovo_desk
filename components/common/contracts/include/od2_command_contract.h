@@ -64,6 +64,25 @@ typedef struct od2_command {
     uint32_t             request_id;
     char                 request_text[OD2_REQUEST_ID_BYTES];
 } od2_command_t;
+/** @brief 只识别停止/取消意图；不得受回零等普通运动准入门控制。 */
+static inline bool od2_command_is_stop(const od2_command_t *command)
+{
+    switch (command->type) {
+    case OD2_CMD_DESK_STOP:
+    case OD2_CMD_DESK_EMERGENCY_STOP:
+    case OD2_CMD_KEYBOARD_STOP:
+    case OD2_CMD_KEYBOARD_EMERGENCY_STOP:
+    case OD2_CMD_DESK_GEAR_CANCEL:
+        return true;
+    case OD2_CMD_DESK_UP:
+    case OD2_CMD_DESK_DOWN:
+    case OD2_CMD_FOLLOW_SET:
+        return !command->bool_value;
+    default:
+        return false;
+    }
+}
+
 /** 命令终态分类。 */
 typedef enum od2_command_outcome {
     OD2_COMMAND_OUTCOME_NONE = 0,

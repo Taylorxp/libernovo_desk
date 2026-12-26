@@ -16,6 +16,7 @@ typedef enum keyboard_app_state {
     KEYBOARD_APP_STOPPED = 0,
     KEYBOARD_APP_WAIT_READY,
     KEYBOARD_APP_HOMING,
+    KEYBOARD_APP_HOME_CANCELED,
     KEYBOARD_APP_READY,
     KEYBOARD_APP_MOVING,
     KEYBOARD_APP_OUTER_LIMIT,
@@ -31,6 +32,7 @@ static uint32_t                     last_home_request_ms_;
 static uint32_t                     startup_guard_until_ms_;
 static bool                         manual_limit_recovery_required_;
 static bool                         started_;
+static bool                         homing_canceled_; /**< 停止后禁止自动重启回零。 */
 static osal_critical_t              snapshot_lock_ = OSAL_CRITICAL_INITIALIZER;
 
 /* 用当前应用状态补齐正交公共事实，避免调用方从单一故障或运动枚举反推。 */
@@ -112,6 +114,18 @@ static void refresh_snapshot(uint32_t now_ms)
         osal_critical_exit(&snapshot_lock_);
         return;
     }
+    if (homing_canceled_ && !next.origin_valid) {
+        state_ = KEYBOARD_APP_HOME_CANCELED;
+        prv_fill_public_state(&next);
+        osal_critical_enter(&snapshot_lock_);
+        snapshot_ = next;
+        osal_critical_exit(&snapshot_lock_);
+        return;
+    }
+    if (homing_canceled_ && next.origin_valid && next.current_loop_active && !next.moving) {
+        homing_canceled_ = false;
+        state_           = KEYBOARD_APP_READY;
+    }
     if (state_ == KEYBOARD_APP_FAULT) {
         state_ = next.origin_valid ? KEYBOARD_APP_READY : KEYBOARD_APP_HOMING;
     }
@@ -165,6 +179,7 @@ od2_status_t od2_keyboard_start(const od2_keyboard_driver_t *driver)
     state_                          = KEYBOARD_APP_WAIT_READY;
     manual_limit_recovery_required_ = false;
     startup_guard_until_ms_         = (uint32_t)(osal_ticks_to_ms(osal_tick_count())) + KEYBOARD_STARTUP_GUARD_MS;
+    homing_canceled_                = false;
     started_                        = true;
     return OD2_OK;
 }
@@ -184,6 +199,7 @@ void od2_keyboard_stop(void)
     snapshot_.online = false;
     snapshot_.moving = false;
     osal_critical_exit(&snapshot_lock_);
+    homing_canceled_                = false;
     started_                        = false;
     state_                          = KEYBOARD_APP_STOPPED;
     manual_limit_recovery_required_ = false;
@@ -195,7 +211,7 @@ od2_status_t od2_keyboard_handle(const od2_command_t *command)
     if (command == NULL || !started_) {
         return OD2_ERR_INVALID_STATE;
     }
-    if (od2_keyboard_is_homing()) {
+    if (od2_keyboard_is_homing() && !od2_command_is_stop(command)) {
         APP_LOGW(TAG, "Keyboard command rejected: homing calibration in progress type=%u", (unsigned int)command->type);
         return OD2_ERR_INVALID_STATE;
     }
@@ -216,7 +232,8 @@ od2_status_t od2_keyboard_handle(const od2_command_t *command)
             const od2_status_t error =
                 driver_->ops->home != NULL ? driver_->ops->home(driver_->context) : OD2_ERR_NOT_SUPPORTED;
             if (error == OD2_OK) {
-                state_ = KEYBOARD_APP_HOMING;
+                homing_canceled_ = false;
+                state_           = KEYBOARD_APP_HOMING;
             }
             return error;
         }
@@ -326,7 +343,7 @@ void od2_keyboard_tick(uint32_t now_ms)
     }
     refresh_snapshot(now_ms);
     /* 原点未建立前持续请求回零，单次驱动拒绝不会锁死启动流程。 */
-    if ((state_ == KEYBOARD_APP_WAIT_READY || state_ == KEYBOARD_APP_HOMING) &&
+    if (!homing_canceled_ && (state_ == KEYBOARD_APP_WAIT_READY || state_ == KEYBOARD_APP_HOMING) &&
         (int32_t)(now_ms - startup_guard_until_ms_) >= 0 && now_ms - last_home_request_ms_ >= 1000U) {
         od2_keyboard_snapshot_t current = { 0 };
         osal_critical_enter(&snapshot_lock_);
@@ -384,8 +401,8 @@ float od2_keyboard_structural_max_mm(void)
 
 od2_status_t od2_keyboard_set_target_mm(float target_mm)
 {
-    if (od2_keyboard_is_homing() || driver_ == NULL || driver_->ops->set_target_um == NULL || target_mm < 0.0F ||
-        manual_limit_recovery_required_) {
+    if (homing_canceled_ || od2_keyboard_is_homing() || driver_ == NULL || driver_->ops->set_target_um == NULL ||
+        target_mm < 0.0F || manual_limit_recovery_required_) {
         return OD2_ERR_INVALID_STATE;
     }
     const float        clamped_mm = fminf(target_mm, driver_->command_max_mm);
@@ -399,8 +416,8 @@ od2_status_t od2_keyboard_set_target_mm(float target_mm)
 /* 随动请求使用驱动注册接口，正常行程限制与具体驱动型号无关。 */
 od2_status_t od2_keyboard_set_motion(const od2_keyboard_motion_request_t *request)
 {
-    if (!started_ || od2_keyboard_is_homing() || driver_ == NULL || driver_->ops->set_motion == NULL ||
-        manual_limit_recovery_required_) {
+    if (!started_ || homing_canceled_ || od2_keyboard_is_homing() || driver_ == NULL ||
+        driver_->ops->set_motion == NULL || manual_limit_recovery_required_) {
         return OD2_ERR_INVALID_STATE;
     }
     if (request == NULL || request->cycle_id == 0U || request->target_um < 0 ||
@@ -415,22 +432,30 @@ od2_status_t od2_keyboard_set_motion(const od2_keyboard_motion_request_t *reques
     return error;
 }
 
+/** @brief 停止提交成功后锁住自动回零；不伪造物理停止反馈。 */
+static od2_status_t request_motion_stop(bool emergency)
+{
+    if (!started_ || driver_ == NULL)
+        return OD2_ERR_INVALID_STATE;
+    const bool         homing = od2_keyboard_is_homing();
+    const od2_status_t error  = emergency && driver_->ops->emergency_stop != NULL
+                                    ? driver_->ops->emergency_stop(driver_->context)
+                                    : driver_->ops->stop_motion(driver_->context);
+    if (homing && error == OD2_OK) {
+        homing_canceled_ = true;
+        state_           = KEYBOARD_APP_HOME_CANCELED;
+    }
+    return error;
+}
+
 od2_status_t od2_keyboard_stop_motion(void)
 {
-    return !od2_keyboard_is_homing() && driver_ != NULL && driver_->ops->stop_motion != NULL
-               ? driver_->ops->stop_motion(driver_->context)
-               : OD2_ERR_INVALID_STATE;
+    return request_motion_stop(false);
 }
 
 od2_status_t od2_keyboard_emergency_stop(void)
 {
-    if (od2_keyboard_is_homing() || driver_ == NULL) {
-        return OD2_ERR_INVALID_STATE;
-    }
-    if (driver_->ops->emergency_stop != NULL) {
-        return driver_->ops->emergency_stop(driver_->context);
-    }
-    return od2_keyboard_stop_motion();
+    return request_motion_stop(true);
 }
 
 od2_status_t od2_keyboard_clear_fault(void)

@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix="od2-owner-join-") as td:
     exe=d/"join.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Werror","-Wno-unused-const-variable","-Wno-unused-variable","-pthread",
                     *[f"-I{i}" for i in incs], str(d/"test.c"),str(ROOT/"components/application/tasks/src/core/od2_task_table.c"),
-                    str(C/"application/tasks/src/core/od2_task_manager.c"),str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),
+                    str(C/"application/tasks/src/core/od2_task_manager.c"),str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),str(C/"drivers/m0603/m0603_link_mailbox.c"),
                     str(C/"hardware/device/od2_tof_service.c"),str(C/"application/tasks/src/io_tasks/od2_motor_task.c"),str(C/"application/tasks/src/io_tasks/od2_tof_task.c"),"-lm","-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real M0603/TOF owner rollback, idempotence and restart; deinit waits for paused bus/poll and actual worker exit.")

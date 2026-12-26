@@ -300,7 +300,7 @@ bool od2_exchange_take_stop(od2_command_t *stop)
         return false;
     const osal_ticks_t now = osal_tick_count();
     app_ipc_lock_enter(&bus_.lock);
-    const bool found = take_stop_locked(stop, now, false);
+    const bool found = take_stop_locked(stop, now, true) || take_stop_locked(stop, now, false);
     app_ipc_lock_exit(&bus_.lock);
     return found;
 }

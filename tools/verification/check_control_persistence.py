@@ -115,6 +115,13 @@ static void test_tof(void){
 }
 int main(void){
     test_tof();
+    /* During homing only cancellation/query, never new movement, may pass the gate. */
+    homing=true;
+    od2_command_t blocked=make(OD2_CMD_DESK_HEIGHT,101,800);
+    assert(!execute_command(&blocked,true)&&last_os==OD2_ERROR_HOMING_IN_PROGRESS);
+    od2_command_t urgent_home=make(OD2_CMD_KEYBOARD_EMERGENCY_STOP,102,0);
+    assert(execute_command(&urgent_home,true)&&kinds_dispatched[OD2_CMD_KEYBOARD_EMERGENCY_STOP]==1);
+    homing=false;
     osal_delay_ticks(osal_ticks_from_ms(10));
     assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);persistence_.online=true;
     const od2_command_type_t scalars[]={OD2_CMD_KEYBOARD_SPEED,OD2_CMD_FOLLOW_SAFE_DISTANCE,
