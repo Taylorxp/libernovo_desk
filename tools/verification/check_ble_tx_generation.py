@@ -62,6 +62,10 @@ static uint64_t message_id;
 static bool reconnected;
 static void change(void){++generation;connection_=8;reconnected=true;}
 uint32_t od2_ble_session_generation(void){return generation;}
+static uint16_t od2_ble_session_connection(void){return connection_;}
+static bool od2_ble_session_subscribed(void){return response_subscribed_;}
+static uint16_t od2_ble_session_claim_connection(uint32_t g){assert(!session_lock_);return g==generation?connection_:BLE_HS_CONN_HANDLE_NONE;}
+static bool od2_ble_session_set_subscription(uint16_t h,bool v){assert(h==connection_);response_subscribed_=v;return true;}
 uint16_t od2_ble_negotiated_mtu(void){return mtu;}
 static uint16_t prv_sync_negotiated_mtu(uint16_t h){
     assert(!session_lock_ && h==7);
@@ -376,6 +380,7 @@ MTU = r"""
 static const char *TAG="mtu";
 static int unpair_lock_;
 static uint16_t connection_=7,mtu_=23,host_mtu=23;
+static uint16_t od2_ble_session_connection(void){return connection_;}
 static bool mtu_retry_pending_,mtu_exchange_requested_,encrypt=true,log_enabled=true;
 static uint32_t mtu_retry_due_ms_;
 static unsigned reads,requests;

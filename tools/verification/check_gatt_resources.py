@@ -79,7 +79,7 @@ H=r"""
 #include "host/ble_gatt.h"
 #include "host/ble_hs_adv.h"
 static const struct ble_gatt_svc_def *service;
-static bool subscribed,fail,active,adv_config,fail_start;
+static bool subscribed,fail,active,adv_config,fail_start,fail_fields,fail_data,fail_remove;
 static uint16_t mtu=23;
 static unsigned reads,writes,starts,configs,stops,frees,adv_data;
 static struct os_mbuf allocated;
@@ -98,7 +98,7 @@ void os_mbuf_free_chain(struct os_mbuf *m){assert(m==&allocated&&owns);owns=fals
 int ble_hs_adv_set_fields_mbuf(const struct ble_hs_adv_fields *f,struct os_mbuf *m){
     assert(m==&allocated&&owns);if(f->name){assert(f->name_len==5&&!memcmp(f->name,"OD_AB",5)&&f->name_is_complete);}
     else{assert(f->uuids128==od2_ble_gatt_service_uuid()&&f->num_uuids128==1&&f->uuids128_is_complete);}
-    ++adv_data;return 0;
+    ++adv_data;return fail_fields?-6:0;
 }
 bool ble_gap_ext_adv_active(uint8_t id){assert(id==2);return active;}
 static int event(struct ble_gap_event *e,void *a){(void)e;(void)a;return 0;}
@@ -106,11 +106,11 @@ int ble_gap_ext_adv_configure(uint8_t id,const struct ble_gap_ext_adv_params *p,
     assert(id==2&&!adv_config&&p->tx_power==12&&p->itvl_min==96&&p->itvl_max==160&&p->connectable&&p->scannable&&p->legacy_pdu&&fn==event&&!arg);
     ++configs;adv_config=true;*selected=9;return 0;
 }
-int ble_gap_ext_adv_set_data(uint8_t id,struct os_mbuf *m){assert(id==2&&m==&allocated&&owns&&adv_config);owns=false;return 0;}
+int ble_gap_ext_adv_set_data(uint8_t id,struct os_mbuf *m){assert(id==2&&m==&allocated&&owns&&adv_config);owns=false;return fail_data?-7:0;}
 int ble_gap_ext_adv_rsp_set_data(uint8_t id,struct os_mbuf *m){return ble_gap_ext_adv_set_data(id,m);}
 int ble_gap_ext_adv_start(uint8_t id,int a,int b){assert(id==2&&!a&&!b&&adv_config&&!active);++starts;if(fail_start)return -1;active=true;return 0;}
 int ble_gap_ext_adv_stop(uint8_t id){assert(id==2&&active);++stops;active=false;return 0;}
-int ble_gap_ext_adv_remove(uint8_t id){assert(id==2&&adv_config&&!active);adv_config=false;return 0;}
+int ble_gap_ext_adv_remove(uint8_t id){assert(id==2&&adv_config&&!active);if(fail_remove)return -8;adv_config=false;return 0;}
 int main(void){
     const od2_ble_gatt_port_t port={connected,is_subscribed,get_mtu,identity,receive};
     assert(!od2_ble_gatt_register(NULL)&&od2_ble_gatt_register(&port)&&od2_ble_gatt_response_handle()==4);
@@ -137,6 +137,11 @@ int main(void){
     assert(!od2_ble_adv_start("OD_AB",event)&&configs==2&&adv_data==4);
     assert(!od2_ble_adv_stop());od2_ble_adv_reset();adv_config=false;
     assert(!od2_ble_adv_start("OD_AB",event)&&configs==3&&!owns&&!frees);
+    assert(!od2_ble_adv_stop());od2_ble_adv_reset();adv_config=false;
+    fail_fields=true;assert(od2_ble_adv_start("OD_AB",event)!=0&&!adv_config&&!owns&&frees==1);fail_fields=false;
+    fail_data=true;fail_remove=true;assert(od2_ble_adv_start("OD_AB",event)!=0&&adv_config&&!owns&&frees==1);
+    unsigned cfgs=configs;assert(od2_ble_adv_start("OD_AB",event)!=0&&configs==cfgs); /* no reconfigure until cleanup */
+    fail_remove=false;fail_data=false;assert(!od2_ble_adv_start("OD_AB",event)&&active&&configs==cfgs+1&&!owns);
     return 0;
 }
 """

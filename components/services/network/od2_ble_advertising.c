@@ -32,7 +32,12 @@ _Static_assert(
     "OD2 direct advertising instance conflicts with BLE Mesh");
 
 static const char *TAG = "od2_ble";
-static bool        advertising_configured_;
+typedef enum adv_resource_state {
+    ADV_IDLE,
+    ADV_READY,
+    ADV_CLEANUP_PENDING
+} adv_resource_state_t;
+static adv_resource_state_t advertising_state_;
 
 /* 主广播携带完整设备名，扫描响应携带服务 UUID。 */
 static int set_advertising_data(bool scan_response, const char *device_name)
@@ -52,24 +57,32 @@ static int set_advertising_data(bool scan_response, const char *device_name)
     if (data == NULL) {
         return BLE_HS_ENOMEM;
     }
-    int result = ble_hs_adv_set_fields_mbuf(&fields, data);
-    if (result == 0) {
-        result = scan_response ? ble_gap_ext_adv_rsp_set_data(BLE_ADV_INSTANCE, data)
-                               : ble_gap_ext_adv_set_data(BLE_ADV_INSTANCE, data);
-    }
+    const int result = ble_hs_adv_set_fields_mbuf(&fields, data);
     if (result != 0) {
         os_mbuf_free_chain(data);
+        return result;
     }
+    /* ESP-IDF 6.0.3 的两个 SDK set_data 入口在所有返回值上均消费 mbuf。 */
+    return scan_response ? ble_gap_ext_adv_rsp_set_data(BLE_ADV_INSTANCE, data)
+                         : ble_gap_ext_adv_set_data(BLE_ADV_INSTANCE, data);
+}
+
+/** @brief 回收真实已配置实例；失败保留状态，下次先清理，不能假装资源已释放。 */
+static int remove_instance(void)
+{
+    const int result   = ble_gap_ext_adv_remove(BLE_ADV_INSTANCE);
+    advertising_state_ = result == 0 ? ADV_IDLE : ADV_CLEANUP_PENDING;
     return result;
 }
 
 int od2_ble_adv_start(const char *device_name, ble_gap_event_fn *gap_event)
 {
-    if (ble_gap_ext_adv_active(BLE_ADV_INSTANCE)) {
-        return 0;
-    }
     int result = 0;
-    if (!advertising_configured_) {
+    if (advertising_state_ == ADV_CLEANUP_PENDING && (result = remove_instance()) != 0)
+        return result;
+    if (ble_gap_ext_adv_active(BLE_ADV_INSTANCE))
+        return 0;
+    if (advertising_state_ == ADV_IDLE) {
         int8_t                              selected_tx_power = 0;
         const struct ble_gap_ext_adv_params params            = {
                        .legacy_pdu    = 1,
@@ -85,6 +98,7 @@ int od2_ble_adv_start(const char *device_name, ble_gap_event_fn *gap_event)
         };
         result = ble_gap_ext_adv_configure(BLE_ADV_INSTANCE, &params, &selected_tx_power, gap_event, NULL);
         if (result == 0) {
+            advertising_state_ = ADV_CLEANUP_PENDING; /* configure 成功即拥有实例。 */
             APP_LOGI(
                 TAG, "BLE direct advertising power requested=%d selected=%d", BLE_DIRECT_ADV_TX_POWER_DBM,
                 (int)selected_tx_power);
@@ -93,15 +107,14 @@ int od2_ble_adv_start(const char *device_name, ble_gap_event_fn *gap_event)
         if (result == 0) {
             result = set_advertising_data(true, device_name);
         }
-        advertising_configured_ = result == 0;
+        if (result == 0)
+            advertising_state_ = ADV_READY;
     }
     if (result == 0) {
         result = ble_gap_ext_adv_start(BLE_ADV_INSTANCE, 0, 0);
     }
-    if (result != 0 && advertising_configured_) {
-        (void)ble_gap_ext_adv_remove(BLE_ADV_INSTANCE);
-        advertising_configured_ = false;
-    }
+    if (result != 0 && advertising_state_ != ADV_IDLE)
+        (void)remove_instance();
     if (result != 0) {
         APP_LOGW(TAG, "BLE advertising start failed result=%d", result);
     }
@@ -115,5 +128,5 @@ int od2_ble_adv_stop(void)
 
 void od2_ble_adv_reset(void)
 {
-    advertising_configured_ = false;
+    advertising_state_ = ADV_IDLE;
 }

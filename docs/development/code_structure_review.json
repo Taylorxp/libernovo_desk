@@ -166,12 +166,12 @@
       }
     },
     "components/services/network/od2_ble_host.c": {
-      "sha256": "fe91162f81c67cd292d9c7db181ccc2f10a3444082fd5fa2293f62edd3c4adb4",
+      "sha256": "6fed4901444323f6c6574c279ff201cbc04957fa36f9f666cec21c65fa68907c",
       "findings": {
-        "function:gap_event": "NimBLE 平台回调按事件类型更新链路/订阅、MTU/重连和退网门控；平台执行上下文不是业务单写者。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。",
-        "function:od2_ble_host_start": "SDK 生命周期统一串行，静态事件初始化后才开放 Direct；回滚等 SDK 停机确认才释放，失败保留并禁止复用。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。",
-        "state": "NimBLE 持有 BLE 句柄、维护阶段和一帧固定信箱。原子槽在 Host 真正完成后再归还，关闭等 Host 退出，不在快组等待 NPL 内锁。 MTU 重新同步显式独立于日志级别，仍在原回调上下文；缓存与重试锁未改变。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。",
-        "file": "保留 A NimBLE Direct 与 Mesh 共 Host 的接入回调及生命周期；按协议拆分后仍须验证连接顺序与解绑。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。"
+        "function:gap_event": "NimBLE 平台回调按事件类型更新链路/订阅、MTU/重连和退网门控；平台执行上下文不是业务单写者。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。 会话连接/订阅/代次由独立会话 owner 验证，安全操作使用专有后端；保留 GAP 事件顺序、MTU 和业务 hook。",
+        "function:od2_ble_host_start": "SDK 生命周期统一串行，静态事件初始化后才开放 Direct；回滚等 SDK 停机确认才释放，失败保留并禁止复用。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。 保留统一 SDK 生命周期及 Direct/Mesh 共存启动顺序，广播资源回收由独立状态机处理。",
+        "state": "NimBLE 持有 BLE 句柄、维护阶段和一帧固定信箱。原子槽在 Host 真正完成后再归还，关闭等 Host 退出，不在快组等待 NPL 内锁。 MTU 重新同步显式独立于日志级别，仍在原回调上下文；缓存与重试锁未改变。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。 连接和订阅身份不再散布 Host 全局，由独立短锁 session owner 持有；Host 负责 NPL 执行与维护。",
+        "file": "保留 A NimBLE Direct 与 Mesh 共 Host 的接入回调及生命周期；按协议拆分后仍须验证连接顺序与解绑。 GATT UUID/权限/静态收发缓冲和 Direct 广播实例状态已独立，Host 仅保留会话、订阅、MTU、维护与 TX 归属以及开启广告的资格决策；SDK Host 生命周期原顺序保持。 安全 bond 操作、会话身份及广播资源已独立，保留唯一 NimBLE Host 事件编排/MTU及 TX，禁止另开 BLE Host。"
       }
     },
     "components/application/preferences/od2_app_stored.c": {
