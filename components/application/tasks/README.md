@@ -12,3 +12,5 @@ Access 仅通过自身的执行请求端口提出启用、停用或唤醒请求�
 行政分组回收在预检成功后先关闭 Control 业务入场，随后按原 USB、Control、TOF、Motor 顺序 join，后台组仍须最后释放。业务 STOP 和机电安全不是任务删除；本接口要求调用者独立确认机电安全。
 
 快/慢成员预算为 5000/10000 微秒软诊断目标，实际最长步耗时及超预算次数由 USB status 输出，不强行打断 SDK。六个工作者总栈仍为 34816 B。
+
+diag timing 还显示P7相对启动间隔和额外完整周期、池成员enabled/active/closing及在途年龄。任务health.running与可借用handle独立。软预算及读取诊断不触发删除/业务停止，见 [现场排障索引](../../../docs/FLOW_INDEX.md)。

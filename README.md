@@ -2,7 +2,7 @@
 
 面向 OD2 新板的 ESP32-S3 / ESP-IDF **6.0.3** C 固件。产品来自 `od2_ble`：保留 JCB35N 升降、M0603 小桌板独立通信、双轴档位/随动、GN1650 手控器、GP2AP04VT、双路压力膜、BLE Direct/Mesh/OTA 和 USB 诊断。架构采用单写者、事件驱动的分层控制；**不是另一款桌控 B 的固件或 OTA 兼容包**。
 
-默认六个应用工作者：M0603 link、Control、TOF、USB 诊断独立，快共享池 `od2_fast` 推进手控和 BLE Direct，慢共享池 `od2_bg` 推进 OTA/Mesh/偏好。没有通用 broker 中转线程：固定类型路由和独立 owner 保留命令、受理、终态与通知语义。NimBLE Host 仍是 SDK 自有线程；D2 开启不额外创建线程。六个应用任务的名字、入口、优先级、静态栈/TCB 和句柄由 [Tasks 单表](components/application/tasks/src/core/od2_task_table.c)定义；Tasks 是实际创建、循环、唤醒、健康检查和回收的唯一所有者，设备与接入只提供资源生命周期和单步业务。
+默认六个应用工作者：M0603 link、Control、TOF、USB 诊断独立，快共享池 `od2_fast` 推进手控和 BLE Direct，慢共享池 `od2_bg` 推进 OTA/Mesh/偏好/电机配置写。没有通用 broker 中转线程：固定类型路由和独立 owner 保留命令、受理、终态与通知语义。NimBLE Host 仍是 SDK 自有线程；D2 开启不额外创建线程。六个应用任务的名字、入口、优先级、静态栈/TCB 和句柄由 [Tasks 单表](components/application/tasks/src/core/od2_task_table.c)定义；Tasks 是实际创建、循环、唤醒、健康检查和回收的唯一所有者，设备与接入只提供资源生命周期和单步业务。
 
 底层吸收 B 的可移植接口：[Platform](components/middleware/platform/)、[OSAL](components/middleware/osal/)、[IPC](components/middleware/ipc/)、[日志](components/middleware/logging/)、[存储](components/middleware/storage/)和[网络端口](components/services/network/)。它们隔离平台机制，但不改 OD2 产品命令或迁移已有 NVS 值；硬件驱动和 SDK 后端仍需针对目标芯片实现。
 
@@ -11,6 +11,7 @@
 | 文档 | 回答的问题 |
 |---|---|
 | [架构与通信契约](docs/ARCHITECTURE.md) | 哪一层/线程拥有数据，命令、受理与实际完成怎样区分 |
+| [功能流与现场排障索引](docs/FLOW_INDEX.md) | 新增/修改功能、症状定位、五类诊断及Host验收 |
 | [详细功能目录](docs/FUNCTIONS.md) | 每项功能的入口、条件、结果与兼容边界 |
 | [资源登记表](docs/RESOURCES.md) | 芯片、引脚、分区/NVS、任务栈、缓冲与队列分别由谁使用 |
 | [文档来源与硬件资料索引](docs/DOCUMENTATION.md) | A/B 哪些资料仍适用，哪些是旧构型、重复手册或待确认料号 |

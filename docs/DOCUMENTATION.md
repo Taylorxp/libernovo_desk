@@ -11,6 +11,7 @@
 | 谁写状态、命令在哪里被受理、为何保留电机线程、快慢作业如何隔离 | [架构与通信契约](ARCHITECTURE.md) |
 | 怎样在目标目录实际编译、格式化、核对产物 | [Windows 开发与交付门禁](development/BUILD.md)；使用本仓入口，不在 A 或 B 工作树构建 |
 | 一条功能从哪里触发，何时返回，失败如何表现 | [逐项功能目录](FUNCTIONS.md) |
+| 遇到故障先查哪个文件、哪些证据能定位责任、增加功能该改哪一层 | [功能流与现场排障索引](FLOW_INDEX.md) |
 | 一个引脚/总线/任务/缓冲区/Flash 分区归谁 | [资源登记表](RESOURCES.md) |
 | 修改后用什么证据证明行为没有倒退 | [验收矩阵与测量口径](VERIFICATION.md) |
 | BLE 线上字段与兼容性 | [DeskMessage schema](../proto/desk_ble_v1.proto)；同时核对生产编解码和产品接入映射。不把 schema 所有字段当成产品功能 |

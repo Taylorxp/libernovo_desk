@@ -2,7 +2,7 @@
 
 **原则：沿用 A 的产品，吸收 B 的单写者、事件驱动分层控制。** “单写者”是每类权威状态只有一个有权决定它的执行上下文，而不是全部代码放一个线程；“事件驱动”不等于让所有消息广播；“分层”限制依赖和所有权，不要求每个函数调用必经所有层。M0603 的实际反馈和串口状态属于设备驱动，不能为了统一而挪给 BLE 或 Control。
 
-[文档导航与出处](DOCUMENTATION.md) · [逐项功能](FUNCTIONS.md) · [资源清单](RESOURCES.md) · [验收矩阵](VERIFICATION.md)
+[文档导航与出处](DOCUMENTATION.md) · [功能流与现场排障索引](FLOW_INDEX.md) · [逐项功能](FUNCTIONS.md) · [资源清单](RESOURCES.md) · [验收矩阵](VERIFICATION.md)
 
 ## 1. 两个基线与实现边界
 
@@ -207,3 +207,19 @@ TOF 服务和板级输入提供采样值与时间；Control 在业务节拍内�
 ### 保留明确的不确定性
 
 Control 的系统业务单写者保留；M0603 跨模式/回零/反馈的物理协调仍需要中央 owner，Host 的 MTU、TX、维护/解绑也仍需要 SDK 生命周期协调。并非所有长文件都已变成独立组件。未承诺全部设备配置的异步执行完成回执、真实 10 ms WCET 或任意网络条件下的急停时限。Flash cache 暂停、SDK/锁争用、实际堆低水位和栈高水位只能由现场数据证实。P5 实机验收保留为下一阶段，不做合并线程或缩栈。
+
+## 五次维护性专项（a93fa9e → 0d0078c）
+
+在现有单写者、固定三路、两池六工作者内收敛真实状态修改者、失败证据和扩展契约。同一 owner 发布只读短锁快照或Control按值观察，不让USB/Access反向访问具体设备或可变Core。没有增加构建组件、目录深度或线程。
+
+| 窄职责 | 实际 owner 和边界 |
+|---|---|
+| Core 命令归属 | [od2_command_traits.c](../components/application/core/od2_command_traits.c) 显式枚举命令，不按编号区间分发；来源用于关联与诊断，Hand/Mesh携显式业务提示/禁止再广播意图。|
+| 配置事务 | [od2_control_settings.c](../components/application/core/od2_control_settings.c) 唯一持有请求、API受理、重启基线、保存和恢复。同值新请求失败后可补写；同ID原受理和实际终态独立回放。启动速度等待设备实际准备后尝试，绝不绕过回零/维护/保护或额外写NVS。|
+| 动作证据 | [od2_gear.c](../components/application/core/od2_gear.c) 每轴受理后的新鲜有效反馈才允许正向推进，ETA需要接近目标，原邻近距离、提前量、超时及停止策略保留。Device声明JCB35N时序并规范化电机静止模式。|
+| M0603 | [m0603_homing.c](../components/drivers/m0603/m0603_homing.c) 唯一持有phase、计时计数和原因，协调器执行原硬件效果顺序。真实七阶段供只读诊断，旧协议1/2投影保留。UART有效帧/丢字节/重同步/读错独立计数，Iq与母线独立有效。|
+| BLE | [od2_ble_unpair.c](../components/services/network/od2_ble_unpair.c) 解绑事务代次、阶段、期限归一，Host执行SDK效果、Access编码通知。断链事实和代次取消同锁线性化，hook/SDK/唤醒在锁外。OTA冷启动确认仅更新旧confirmed键，升级身份不覆盖；元数据失败与SDK确认区分，旧降级启动确认策略保留。|
+| Exchange/诊断 | [od2_trace.c](../components/application/exchange/od2_trace.c) 固定32阶段条目和类型化准入，request_id+trace_id+命令类别校验避免晚到污染；不是无线送达确认。Supervisor、压力/维护许可保留首因。USB诊断独立为 [总入口](../components/application/access/diagnostics/od2_diagnostic_console.c)、[trace](../components/application/access/diagnostics/od2_trace_console.c)、[Control事务](../components/application/access/diagnostics/od2_control_diagnostic_console.c)。|
+| 扩展性 | Host实际Core/Domain/Exchange测试替代相同能力端口、新单向入口、业务复用与直连trace。新增独立轴或可靠新双向回执要合理扩展契约/Exchange容量，不承诺任意新增能力不需配套装配。|
+
+详见 [FLOW_INDEX](FLOW_INDEX.md) 症状、首查文件/函数、字段、下一跳及Host用例。物理安全、P6/P7/快慢池/Flash/射频并发时延须台架；不为追求目录或行数继续搬移有明确责任的协调器。
