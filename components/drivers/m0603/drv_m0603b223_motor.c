@@ -40,9 +40,6 @@
 #define NORMAL_MAX_SPEED_RPM       210U
 #define HOMING_MIN_TIMEOUT_MS      25000U
 #define HOMING_TIMEOUT_MARGIN_MS   5000U
-#define HOMING_SETTLE_TOUT_MS      2000U
-#define HOMING_BRAKE_RETRY_MS      100U
-#define HOMING_SETTLE_RETRY_MAX    2U
 #define M0603_STALL_FAULT_CODE     0x08U
 
 #define SPEED_PI_SEGMENT_COUNT  8U
@@ -94,12 +91,6 @@ typedef struct motor_tuning {
     bool     active;
     bool     logged;
 } motor_tuning_t;
-
-/** M0603B223 回零阶段。 */
-
-/** M0603B223 回零进度与稳定确认状态。 */
-
-/** M0603B223 原始位置与机械零点坐标。 */
 
 typedef struct motor_state {
     bool                      initialized;
@@ -258,13 +249,6 @@ static bool stop_motion_safely(void)
         return false;
     }
     return true;
-}
-
-/* 判断当前回零流程是否仍占用电机控制。 */
-static bool homing_phase_active(motor_homing_phase_t phase)
-{
-    return phase == MOTOR_HOMING_WAITING || phase == MOTOR_HOMING_SEEKING || phase == MOTOR_HOMING_LIMIT_SETTLING ||
-           phase == MOTOR_HOMING_RECOVERING;
 }
 
 /** @brief 判断速度环、使能与反馈是否同时就绪。 */
@@ -486,28 +470,24 @@ static void fail_homing(const char *reason)
     if (motor_.homing.phase == MOTOR_HOMING_FAILED) {
         return;
     }
-    const uint32_t now_ms              = (uint32_t)(osal_now_us() / 1000);
-    motor_.homing.phase                = MOTOR_HOMING_FAILED;
-    motor_.homing.stable_samples       = 0U;
-    motor_.homing.settle_retry_count   = 0U;
-    motor_.motion.fault_latched        = true;
-    motor_.telemetry.homing_failed     = true;
-    motor_.motion.target_um            = 0;
-    motor_.motion.moving               = false;
-    motor_.motion.settling             = false;
-    motor_.motion.zero_sent            = false;
-    motor_.motion.settle_since_ms      = 0U;
-    motor_.position.origin_valid       = false;
-    motor_.telemetry.origin_valid      = false;
-    motor_.telemetry.position_um       = -1;
-    motor_.telemetry.mode_ready        = false;
-    motor_.control.desired_mode        = MOTOR_LOOP_MODE_UNKNOWN;
-    motor_.control.confirmed_mode      = MOTOR_LOOP_MODE_UNKNOWN;
-    motor_.homing.recovery_limit_armed = !motor_.homing.limit_candidate_active;
-    motor_.homing.position_retract     = false;
+    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
+    m0603_homing_fail(&motor_.homing, reason);
+    motor_.motion.fault_latched    = true;
+    motor_.telemetry.homing_failed = true;
+    motor_.motion.target_um        = 0;
+    motor_.motion.moving           = false;
+    motor_.motion.settling         = false;
+    motor_.motion.zero_sent        = false;
+    motor_.motion.settle_since_ms  = 0U;
+    motor_.position.origin_valid   = false;
+    motor_.telemetry.origin_valid  = false;
+    motor_.telemetry.position_um   = -1;
+    motor_.telemetry.mode_ready    = false;
+    motor_.control.desired_mode    = MOTOR_LOOP_MODE_UNKNOWN;
+    motor_.control.confirmed_mode  = MOTOR_LOOP_MODE_UNKNOWN;
     reset_assist_tracking();
     prv_disable_homing_motor(now_ms);
-    APP_LOGE(TAG, "Homing failed: %s; motor disabled pending GPIO41", reason);
+    APP_LOGE(TAG, "Homing failed: %s; motor disabled pending GPIO41", motor_.homing.last_reason);
 }
 
 /** @brief 用当前原始位置建立机械零点并完成回零。 */
@@ -521,22 +501,18 @@ static void confirm_origin(uint32_t now_ms)
         fail_homing("limit or stopped feedback unavailable");
         return;
     }
-    motor_.position.origin_ticks         = motor_.position.raw_ticks;
-    motor_.position.origin_valid         = true;
-    motor_.telemetry.origin_valid        = true;
-    motor_.telemetry.position_um         = 0;
-    motor_.telemetry.homing_failed       = false;
-    motor_.motion.target_um              = 0;
-    motor_.motion.moving                 = false;
-    motor_.motion.settling               = false;
-    motor_.motion.settle_since_ms        = 0U;
-    motor_.motion.zero_sent              = true;
-    motor_.homing.phase                  = MOTOR_HOMING_DONE;
-    motor_.homing.stable_samples         = 0U;
-    motor_.homing.settle_retry_count     = 0U;
-    motor_.homing.confirm_existing_limit = false;
-    motor_.homing.position_retract       = false;
-    motor_.comm.last_zero_control_ms     = now_ms;
+    motor_.position.origin_ticks   = motor_.position.raw_ticks;
+    motor_.position.origin_valid   = true;
+    motor_.telemetry.origin_valid  = true;
+    motor_.telemetry.position_um   = 0;
+    motor_.telemetry.homing_failed = false;
+    motor_.motion.target_um        = 0;
+    motor_.motion.moving           = false;
+    motor_.motion.settling         = false;
+    motor_.motion.settle_since_ms  = 0U;
+    motor_.motion.zero_sent        = true;
+    m0603_homing_confirm_origin(&motor_.homing);
+    motor_.comm.last_zero_control_ms = now_ms;
     APP_LOGI(TAG, "Mechanical origin confirmed at raw_ticks=%lld", (long long)motor_.position.origin_ticks);
     request_loop_mode(MOTOR_LOOP_MODE_CURRENT, "homing complete", now_ms);
 }
@@ -544,10 +520,7 @@ static void confirm_origin(uint32_t now_ms)
 /* 失败后持续观察限位；仅在确认失能及真实限位触发后重新初始化电机控制。 */
 static void prv_process_failed_homing(uint32_t now_ms)
 {
-    if (!motor_.homing.limit_read_failed && !motor_.homing.limit_candidate_active &&
-        !motor_.homing.limit_stable_active) {
-        motor_.homing.recovery_limit_armed = true;
-    }
+    m0603_homing_observe_release(&motor_.homing);
     const bool disabled = motor_.telemetry.online && !motor_.telemetry.motor_enabled &&
                           motor_.control.mode_switch_phase == MODE_SWITCH_IDLE;
     if (!disabled && elapsed(now_ms, motor_.control.last_mode_command_ms + MODE_COMMAND_RETRY_MS)) {
@@ -558,16 +531,15 @@ static void prv_process_failed_homing(uint32_t now_ms)
         return;
     }
     /* 保留本次上电 ID 和 UART/GPIO 资源，只重新执行模式、参数与反馈握手。 */
-    motor_.homing.phase                 = MOTOR_HOMING_RECOVERING;
-    motor_.homing.deadline_ms           = now_ms + homing_timeout_ms();
-    motor_.homing.stable_samples        = 0U;
-    motor_.homing.last_stop_feedback_ms = motor_.comm.last_control_feedback_ms;
-    motor_.homing.last_brake_ms         = now_ms - HOMING_BRAKE_RETRY_MS;
-    motor_.motion.fault_latched         = false;
-    motor_.telemetry.control_valid      = false;
-    motor_.position.has_last_position   = false;
-    motor_.position.raw_valid           = false;
-    motor_.control.mode_switch_phase    = MODE_SWITCH_IDLE;
+    m0603_homing_begin_recovery(
+        &motor_.homing, &(m0603_homing_clock_t){ .now_ms      = now_ms,
+                                                 .deadline_ms = now_ms + homing_timeout_ms(),
+                                                 .feedback_ms = motor_.comm.last_control_feedback_ms });
+    motor_.motion.fault_latched       = false;
+    motor_.telemetry.control_valid    = false;
+    motor_.position.has_last_position = false;
+    motor_.position.raw_valid         = false;
+    motor_.control.mode_switch_phase  = MODE_SWITCH_IDLE;
     reset_config_sync_state();
     request_loop_mode(MOTOR_LOOP_MODE_CURRENT, "GPIO41 homing recovery", now_ms);
     APP_LOGI(TAG, "Homing recovery initialized: GPIO41 active; waiting for current mode and parameters");
@@ -586,15 +558,13 @@ static void prv_process_homing_recovery(uint32_t now_ms)
         now_ms - motor_.comm.last_position_ms >= POSITION_TIMEOUT_MS) {
         return;
     }
-    if (elapsed(now_ms, motor_.homing.last_brake_ms + HOMING_BRAKE_RETRY_MS) && enqueue_control(0, false)) {
-        motor_.homing.last_brake_ms = now_ms;
+    if (m0603_homing_brake_due(&motor_.homing, now_ms) && enqueue_control(0, false)) {
+        m0603_homing_brake_sent(&motor_.homing, now_ms);
     }
-    if (motor_.telemetry.control_valid && motor_.comm.last_control_feedback_ms != motor_.homing.last_stop_feedback_ms) {
-        motor_.homing.last_stop_feedback_ms = motor_.comm.last_control_feedback_ms;
-        motor_.homing.stable_samples =
-            motor_.telemetry.speed_raw == 0 ? (uint8_t)(motor_.homing.stable_samples + 1U) : 0U;
-    }
-    if (motor_.homing.stable_samples >= HOMING_SETTLE_SAMPLES) {
+    if (m0603_homing_sample_stopped(
+            &motor_.homing, &(m0603_stopped_feedback_t){ .stamp_ms  = motor_.comm.last_control_feedback_ms,
+                                                         .valid     = motor_.telemetry.control_valid,
+                                                         .speed_raw = motor_.telemetry.speed_raw })) {
         confirm_origin(now_ms);
         if (motor_.homing.phase == MOTOR_HOMING_DONE) {
             APP_LOGI(TAG, "Homing GPIO41 recovery confirmed: bidirectional current assist ready");
@@ -605,25 +575,16 @@ static void prv_process_homing_recovery(uint32_t now_ms)
 /** @brief 开始等待限位触发后的静止确认。 */
 static void begin_limit_settle(uint32_t now_ms)
 {
-    if (motor_.homing.phase == MOTOR_HOMING_LIMIT_SETTLING) {
+    const uint32_t retract_deadline_ms = motor_.homing.phase == MOTOR_HOMING_DONE ? now_ms + homing_timeout_ms() : 0U;
+    if (!m0603_homing_prepare_settle(&motor_.homing, retract_deadline_ms)) {
         return;
-    }
-    /* 普通零目标仍允许随动或人工新目标接管，不把它升级成不可中断的重新回零。 */
-    motor_.homing.position_retract = motor_.homing.phase == MOTOR_HOMING_DONE;
-    if (motor_.homing.position_retract) {
-        motor_.homing.overall_deadline_ms = now_ms + homing_timeout_ms();
     }
     if (!stop_motion_safely()) {
         fail_homing("limit brake queue failed");
         return;
     }
-    motor_.homing.phase                 = MOTOR_HOMING_LIMIT_SETTLING;
-    motor_.homing.deadline_ms           = now_ms + HOMING_SETTLE_TOUT_MS;
-    motor_.homing.last_brake_ms         = now_ms;
-    motor_.homing.stable_samples        = 0U;
-    motor_.homing.last_stop_feedback_ms = motor_.comm.last_control_feedback_ms;
-    motor_.homing.settle_retry_count    = 0U;
-    motor_.motion.target_um             = 0;
+    m0603_homing_begin_settle(&motor_.homing, now_ms, motor_.comm.last_control_feedback_ms);
+    motor_.motion.target_um = 0;
     APP_LOGI(
         TAG, "Retract limit active; waiting for stable stop: position_retract=%u",
         (unsigned int)motor_.homing.position_retract);
@@ -632,17 +593,14 @@ static void begin_limit_settle(uint32_t now_ms)
 /** @brief 在限位稳定确认超时后重发刹车并重新开始稳定采样。 */
 static bool retry_limit_settle(uint32_t now_ms)
 {
-    if (motor_.homing.settle_retry_count >= HOMING_SETTLE_RETRY_MAX) {
+    if (!m0603_homing_settle_can_retry(&motor_.homing)) {
         return false;
     }
     if (!enqueue_control(0, true)) {
         return false;
     }
-    ++motor_.homing.settle_retry_count;
-    motor_.homing.deadline_ms    = now_ms + HOMING_SETTLE_TOUT_MS;
-    motor_.homing.last_brake_ms  = now_ms;
-    motor_.homing.stable_samples = 0U;
-    motor_.motion.zero_sent      = true;
+    m0603_homing_retry_sent(&motor_.homing, now_ms);
+    motor_.motion.zero_sent = true;
     APP_LOGW(TAG, "Limit settle retry: retry=%u", (unsigned int)motor_.homing.settle_retry_count);
     return true;
 }
@@ -650,11 +608,9 @@ static bool retry_limit_settle(uint32_t now_ms)
 /** @brief 开始向机械限位方向回退。 */
 static void begin_homing_seek(void)
 {
-    motor_.homing.phase          = MOTOR_HOMING_SEEKING;
-    motor_.homing.deadline_ms    = motor_.homing.overall_deadline_ms;
-    motor_.homing.stable_samples = 0U;
-    motor_.motion.moving         = true;
-    motor_.motion.zero_sent      = false;
+    m0603_homing_seek(&motor_.homing);
+    motor_.motion.moving    = true;
+    motor_.motion.zero_sent = false;
     APP_LOGI(TAG, "Homing started: retract at %u rpm", motor_.motion.max_speed_raw / 10U);
 }
 
@@ -662,13 +618,9 @@ static void begin_homing_seek(void)
 static void resume_homing_seek(void)
 {
     /* 普通零目标的限位抖动继续普通定位，保持其可中断语义及已有原点。 */
-    const bool ordinary_retract    = motor_.homing.position_retract;
-    motor_.homing.phase            = ordinary_retract ? MOTOR_HOMING_DONE : MOTOR_HOMING_SEEKING;
-    motor_.homing.position_retract = false;
-    motor_.homing.deadline_ms      = motor_.homing.overall_deadline_ms;
-    motor_.homing.stable_samples   = 0U;
-    motor_.motion.moving           = true;
-    motor_.motion.zero_sent        = false;
+    const bool ordinary_retract = m0603_homing_resume(&motor_.homing);
+    motor_.motion.moving        = true;
+    motor_.motion.zero_sent     = false;
     APP_LOGW(TAG, "Limit released during settle; resuming seek: origin_retained=%u", (unsigned int)ordinary_retract);
 }
 
@@ -683,14 +635,14 @@ static void resume_homing_seek(void)
 static bool maintain_homing_brake(uint32_t now_ms)
 {
     /* 即使缓存速度为零也继续查询零速，停稳样本必须来自不同控制反馈。 */
-    if (!elapsed(now_ms, motor_.homing.last_brake_ms + HOMING_BRAKE_RETRY_MS)) {
+    if (!m0603_homing_brake_due(&motor_.homing, now_ms)) {
         return true;
     }
     if (!enqueue_control(0, true)) {
         return false;
     }
-    motor_.homing.last_brake_ms = now_ms;
-    motor_.motion.zero_sent     = true;
+    m0603_homing_brake_sent(&motor_.homing, now_ms);
+    motor_.motion.zero_sent = true;
     return true;
 }
 
@@ -791,10 +743,6 @@ static void send_queued_frame(uint32_t now_ms)
     }
 }
 
-/** @brief 按 32768 刻度周期计算相邻单圈位置的带符号增量。 */
-
-/** @brief 判断相邻位置增量是否符合当前速度和时间间隔。 */
-
 /** @brief 位置反馈异常后安全停车并从限位重新建立零点。 */
 static void restart_homing_after_feedback_error(uint32_t now_ms)
 {
@@ -807,17 +755,12 @@ static void restart_homing_after_feedback_error(uint32_t now_ms)
         return;
     }
     (void)stop_motion_safely();
-    motor_.homing.phase                    = MOTOR_HOMING_WAITING;
-    motor_.homing.overall_deadline_ms      = now_ms + homing_timeout_ms();
-    motor_.homing.deadline_ms              = motor_.homing.overall_deadline_ms;
-    motor_.homing.stable_samples           = 0U;
-    motor_.homing.settle_retry_count       = 0U;
-    motor_.homing.limit_filter_initialized = false;
-    motor_.motion.target_um                = 0;
-    motor_.position.origin_valid           = false;
-    motor_.telemetry.origin_valid          = false;
-    motor_.telemetry.position_um           = -1;
-    motor_.telemetry.homing_failed         = false;
+    m0603_homing_wait(&motor_.homing, now_ms + homing_timeout_ms(), M0603_WAIT_FEEDBACK_LOSS);
+    motor_.motion.target_um        = 0;
+    motor_.position.origin_valid   = false;
+    motor_.telemetry.origin_valid  = false;
+    motor_.telemetry.position_um   = -1;
+    motor_.telemetry.homing_failed = false;
     request_loop_mode(MOTOR_LOOP_MODE_SPEED, "feedback recovery", now_ms);
     APP_LOGW(TAG, "Position feedback discontinuity; restarting homing");
 }
@@ -1321,7 +1264,7 @@ void drv_m0603b223_motor_poll(void)
             motor_.comm.last_version_query_ms = now_ms;
         }
         process_mode_control(now_ms);
-        const bool homing_active = homing_phase_active(motor_.homing.phase);
+        const bool homing_active = m0603_homing_active(motor_.homing.phase);
         if (homing_active) {
             process_homing(now_ms);
         } else if (motor_.homing.phase == MOTOR_HOMING_DONE && motor_.homing.limit_read_failed) {
@@ -1432,7 +1375,7 @@ bool drv_m0603b223_motor_start_homing(void)
     if (motor_.homing.phase == MOTOR_HOMING_DONE) {
         request_loop_mode(MOTOR_LOOP_MODE_SPEED, "homing requested", now_ms);
         if (motor_.homing.limit_stable_active && homing_feedback_ready(now_ms)) {
-            motor_.homing.confirm_existing_limit = true;
+            m0603_homing_confirm_existing(&motor_.homing);
             begin_limit_settle(now_ms);
             return true;
         }
@@ -1443,18 +1386,11 @@ bool drv_m0603b223_motor_start_homing(void)
     if (motor_.homing.phase == MOTOR_HOMING_NOT_STARTED) {
         request_loop_mode(MOTOR_LOOP_MODE_SPEED, "homing requested", now_ms);
     }
-    motor_.homing.phase                    = MOTOR_HOMING_WAITING;
-    motor_.homing.overall_deadline_ms      = now_ms + homing_timeout_ms();
-    motor_.homing.deadline_ms              = motor_.homing.overall_deadline_ms;
-    motor_.homing.stable_samples           = 0U;
-    motor_.homing.settle_retry_count       = 0U;
-    motor_.homing.limit_filter_initialized = false;
-    motor_.homing.confirm_existing_limit   = false;
-    motor_.homing.position_retract         = false;
-    motor_.motion.moving                   = false;
-    motor_.motion.settling                 = false;
-    motor_.motion.settle_since_ms          = 0U;
-    motor_.motion.target_um                = 0;
+    m0603_homing_wait(&motor_.homing, now_ms + homing_timeout_ms(), M0603_WAIT_REQUEST);
+    motor_.motion.moving          = false;
+    motor_.motion.settling        = false;
+    motor_.motion.settle_since_ms = 0U;
+    motor_.motion.target_um       = 0;
     APP_LOGI(TAG, "Homing requested");
     return true;
 }
@@ -1509,8 +1445,7 @@ bool drv_m0603b223_motor_set_motion(const drv_m0603b223_motion_request_t *reques
     }
     /* 普通零目标确认可被新位置接管，保留已有原点。 */
     if (ordinary_retract) {
-        motor_.homing.phase            = MOTOR_HOMING_DONE;
-        motor_.homing.position_retract = false;
+        m0603_homing_interrupt_retract(&motor_.homing, M0603_RETRACT_NEW_TARGET);
         APP_LOGI(TAG, "Zero target limit confirmation superseded by position target");
     }
     const bool profile_changed = !motor_.motion.moving || motor_.motion.deceleration_um != request->deceleration_um;
@@ -1521,8 +1456,7 @@ bool drv_m0603b223_motor_set_motion(const drv_m0603b223_motion_request_t *reques
     motor_.motion.seek_retract_limit = request->seek_retract_limit;
     if (ordinary_retract_in_progress && request->seek_retract_limit) {
         /* 随动停车取消确认后再收到零目标，重新进入可中断的限位确认阶段。 */
-        motor_.homing.phase            = MOTOR_HOMING_LIMIT_SETTLING;
-        motor_.homing.position_retract = true;
+        m0603_homing_rearm_retract(&motor_.homing);
     }
     if (target_um == 0 && request->seek_retract_limit) {
         APP_LOGI(TAG, "Zero target accepted: GPIO41 confirmation required");
@@ -1551,8 +1485,7 @@ bool drv_m0603b223_motor_set_speed_limit_rpm(uint16_t speed_rpm)
     motor_.motion.max_speed_raw       = (int16_t)(speed_rpm * 10U);
     motor_.telemetry.target_speed_rpm = speed_rpm;
     if (motor_.homing.phase == MOTOR_HOMING_WAITING || motor_.homing.phase == MOTOR_HOMING_SEEKING) {
-        motor_.homing.overall_deadline_ms = now_ms + homing_timeout_ms();
-        motor_.homing.deadline_ms         = motor_.homing.overall_deadline_ms;
+        m0603_homing_refresh_deadline(&motor_.homing, now_ms + homing_timeout_ms());
     }
     return true;
 }
@@ -1562,12 +1495,11 @@ bool drv_m0603b223_motor_stop(void)
     const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
     /* 普通内收的停止保留已确认原点，与取消上电物理回零区分。 */
     if (motor_.homing.phase == MOTOR_HOMING_LIMIT_SETTLING && motor_.homing.position_retract) {
-        motor_.homing.phase            = MOTOR_HOMING_DONE;
-        motor_.homing.position_retract = false;
+        m0603_homing_interrupt_retract(&motor_.homing, M0603_RETRACT_STOP);
         APP_LOGI(TAG, "Zero target limit confirmation cancelled; existing origin retained");
     }
     /* 回零及恢复握手的取消都归入失能等待，普通停车不得重新使能失败电机。 */
-    if (homing_phase_active(motor_.homing.phase)) {
+    if (m0603_homing_active(motor_.homing.phase)) {
         fail_homing("cancelled by stop");
         return true;
     }
@@ -1623,7 +1555,7 @@ bool drv_m0603b223_motor_stop(void)
 bool drv_m0603b223_motor_speed_loop_stall_stop(drv_m0603b223_speed_loop_stop_reason_t reason)
 {
     const uint32_t now_ms        = (uint32_t)(osal_now_us() / 1000);
-    const bool     homing_active = homing_phase_active(motor_.homing.phase);
+    const bool     homing_active = m0603_homing_active(motor_.homing.phase);
     const char    *reason_text   = speed_loop_stop_reason_text(reason);
     /* 回零遇阻统一失能，只有普通定位遇阻才立即切回电流环。 */
     if (motor_.initialized && homing_active) {
@@ -1666,7 +1598,7 @@ bool drv_m0603b223_motor_clear_fault(void)
     const bool control_stopped     = motor_.telemetry.control_valid && motor_.telemetry.speed_raw == 0;
     const bool hardware_fault_free = motor_.telemetry.fault_code == 0U && !motor_.homing.limit_read_failed;
     if (!motor_.initialized || motor_.motion.moving || motor_.motion.settling ||
-        homing_phase_active(motor_.homing.phase)) {
+        m0603_homing_active(motor_.homing.phase)) {
         APP_LOGW(TAG, "Fault clear rejected: driver not ready or motion active");
         return false;
     }
@@ -1688,13 +1620,11 @@ bool drv_m0603b223_motor_clear_fault(void)
     motor_.motion.zero_sent                = false;
     motor_.comm.last_zero_control_ms       = now_ms - CONTROL_RETRY_MS;
     if (restart_homing) {
-        motor_.homing.phase              = MOTOR_HOMING_NOT_STARTED;
-        motor_.homing.stable_samples     = 0U;
-        motor_.homing.settle_retry_count = 0U;
-        motor_.motion.target_um          = 0;
-        motor_.position.origin_valid     = false;
-        motor_.telemetry.origin_valid    = false;
-        motor_.telemetry.position_um     = -1;
+        m0603_homing_clear_for_restart(&motor_.homing);
+        motor_.motion.target_um       = 0;
+        motor_.position.origin_valid  = false;
+        motor_.telemetry.origin_valid = false;
+        motor_.telemetry.position_um  = -1;
     }
     APP_LOGI(TAG, "Recoverable fault cleared: restart_homing=%u", (unsigned)restart_homing);
     if (restart_homing && !drv_m0603b223_motor_start_homing()) {
@@ -1716,7 +1646,7 @@ bool drv_m0603b223_motor_get_telemetry(drv_m0603b223_telemetry_t *telemetry)
     telemetry->moving              = motor_.motion.moving || motor_.motion.settling;
     telemetry->fault_latched       = motor_.motion.fault_latched;
     telemetry->mode_failed         = motor_.control.mode_failed;
-    telemetry->homing_active       = homing_phase_active(motor_.homing.phase);
+    telemetry->homing_active       = m0603_homing_active(motor_.homing.phase);
     telemetry->raw_position_ticks  = motor_.position.raw_ticks;
     telemetry->raw_position_valid  = motor_.position.raw_valid;
     telemetry->speed_loop_active   = speed_mode_ready();

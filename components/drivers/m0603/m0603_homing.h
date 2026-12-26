@@ -16,6 +16,7 @@ typedef enum motor_homing_phase {
 } motor_homing_phase_t;
 
 typedef struct motor_homing {
+    const char          *last_reason;              /**< 最近一次阶段变化原因；指向静态字符串，供本地诊断。 */
     motor_homing_phase_t phase;                    /**< 当前回零阶段。 */
     uint32_t             deadline_ms;              /**< 当前阶段截止时刻，单位 ms。 */
     uint32_t             overall_deadline_ms;      /**< 回零总截止时刻，单位 ms。 */
@@ -60,3 +61,53 @@ typedef struct m0603_limit_sample {
 bool m0603_homing_sample_limit(motor_homing_t *state, const m0603_limit_sample_t *sample);
 bool m0603_homing_limit_confirmed(const motor_homing_t *state, uint32_t now_ms);
 void m0603_homing_step(motor_homing_t *state, const m0603_homing_input_t *input, uint32_t now_ms);
+
+/** @brief 区分显式回零与反馈跳变恢复；后者保留已有收回上下文。 */
+typedef enum m0603_homing_wait_reason {
+    M0603_WAIT_REQUEST,
+    M0603_WAIT_FEEDBACK_LOSS,
+} m0603_homing_wait_reason_t;
+typedef enum m0603_homing_interrupt {
+    M0603_RETRACT_NEW_TARGET,
+    M0603_RETRACT_STOP,
+} m0603_homing_interrupt_t;
+/** @brief 单帧控制反馈；重复时戳及无效反馈不计入停稳样本。 */
+typedef struct m0603_stopped_feedback {
+    uint32_t stamp_ms;
+    bool     valid;
+    int16_t  speed_raw;
+} m0603_stopped_feedback_t;
+typedef struct m0603_homing_clock {
+    uint32_t now_ms;
+    uint32_t deadline_ms;
+    uint32_t feedback_ms;
+} m0603_homing_clock_t;
+
+/** @brief 所有阶段和阶段计数均由本模块写入；协调器按原顺序实施硬件副作用。 */
+bool m0603_homing_active(motor_homing_phase_t phase);
+void m0603_homing_wait(motor_homing_t *state, uint32_t deadline_ms, m0603_homing_wait_reason_t reason);
+void m0603_homing_refresh_deadline(motor_homing_t *state, uint32_t deadline_ms);
+void m0603_homing_confirm_existing(motor_homing_t *state);
+void m0603_homing_seek(motor_homing_t *state);
+/** @brief 准备限位刹车，普通收回才更新总期限；已经停稳确认时返回 false，不得重复制动。 */
+bool m0603_homing_prepare_settle(motor_homing_t *state, uint32_t deadline_ms);
+/** @brief 仅在协调器成功制动后打开确认窗口，以当前控制反馈为去重基准。 */
+void m0603_homing_begin_settle(motor_homing_t *state, uint32_t now_ms, uint32_t feedback_ms);
+bool m0603_homing_settle_can_retry(const motor_homing_t *state);
+/** @brief 重试帧成功入队后才消耗一次重试并重置停稳窗口。 */
+void m0603_homing_retry_sent(motor_homing_t *state, uint32_t now_ms);
+bool m0603_homing_brake_due(const motor_homing_t *state, uint32_t now_ms);
+void m0603_homing_brake_sent(motor_homing_t *state, uint32_t now_ms);
+/** @brief 忽略无效或相同时戳，累计相异的零速反馈；达到既定连续样本数时返回 true。 */
+bool m0603_homing_sample_stopped(motor_homing_t *state, const m0603_stopped_feedback_t *feedback);
+/** @brief 按原上下文恢复，普通收回保留原点并返回 true，真正回零继续寻位。 */
+bool m0603_homing_resume(motor_homing_t *state);
+void m0603_homing_interrupt_retract(motor_homing_t *state, m0603_homing_interrupt_t cause);
+void m0603_homing_rearm_retract(motor_homing_t *state);
+void m0603_homing_confirm_origin(motor_homing_t *state);
+/** @brief 锁存实际失败原因；reason 必须是静态生命周期的字符串。 */
+void m0603_homing_fail(motor_homing_t *state, const char *reason);
+void m0603_homing_observe_release(motor_homing_t *state);
+/** @brief 协调器已确认驱动失能和真实限位；仅初始化恢复阶段并允许立即发送首个刹车帧。 */
+void m0603_homing_begin_recovery(motor_homing_t *state, const m0603_homing_clock_t *clock);
+void m0603_homing_clear_for_restart(motor_homing_t *state);
