@@ -11,7 +11,10 @@
 #include "bsp_tray.h"
 #include "m0603_assist.h"
 #include "m0603_config_sync.h"
+#include "m0603_feedback.h"
+#include "m0603_homing.h"
 #include "m0603_mode.h"
+#include "m0603_motion.h"
 #include "m0603_transport.h"
 #include "m0603b223_proto.h"
 #include "od2_m0603_config.h"
@@ -27,26 +30,20 @@
 #define CONTROL_RETRY_MS    300U
 #define TARGET_TOLERANCE_UM 1000
 /* 普通定位近目标最低爬行速度，避免比例减速到 2 rpm 附近被静摩擦卡在容差外，待实机标定。 */
-#define POSITION_CREEP_MIN_SPEED_RAW 60
-#define TARGET_SETTLE_MS             200U
-#define UART_TX_TIMEOUT_MS           50U
-#define POSITION_TOLERANCE_UM        800
-#define POSITION_FEEDBACK_MAX_GAP_MS 120U
-#define MOTOR_SPEED_RAW_PER_MINUTE   600LL
-#define TRAVEL_UM                    APP_TRAY_M0603B223_STROKE_UM
-#define MICROMETERS_PER_REVOLUTION   APP_TRAY_M0603B223_UM_PER_REV
-#define POSITION_SCALE               APP_TRAY_M0603B223_POSITION_TICKS_PER_REV
-#define DEFAULT_MAX_SPEED_RAW        400
-#define HARD_MAX_SPEED_RAW           2100
-#define NORMAL_MAX_SPEED_RPM         210U
-#define HOMING_MIN_TIMEOUT_MS        25000U
-#define HOMING_TIMEOUT_MARGIN_MS     5000U
-#define HOMING_SETTLE_TOUT_MS        2000U
-#define HOMING_BRAKE_RETRY_MS        100U
-#define HOMING_SETTLE_SAMPLES        5U
-#define HOMING_SETTLE_RETRY_MAX      2U
-#define HOMING_LIMIT_DEBOUNCE_MS     50U
-#define M0603_STALL_FAULT_CODE       0x08U
+#define TARGET_SETTLE_MS           200U
+#define UART_TX_TIMEOUT_MS         50U
+#define TRAVEL_UM                  APP_TRAY_M0603B223_STROKE_UM
+#define MICROMETERS_PER_REVOLUTION APP_TRAY_M0603B223_UM_PER_REV
+#define POSITION_SCALE             APP_TRAY_M0603B223_POSITION_TICKS_PER_REV
+#define DEFAULT_MAX_SPEED_RAW      400
+#define HARD_MAX_SPEED_RAW         2100
+#define NORMAL_MAX_SPEED_RPM       210U
+#define HOMING_MIN_TIMEOUT_MS      25000U
+#define HOMING_TIMEOUT_MARGIN_MS   5000U
+#define HOMING_SETTLE_TOUT_MS      2000U
+#define HOMING_BRAKE_RETRY_MS      100U
+#define HOMING_SETTLE_RETRY_MAX    2U
+#define M0603_STALL_FAULT_CODE     0x08U
 
 #define SPEED_PI_SEGMENT_COUNT  8U
 #define SPEED_PI_SELECTOR_BASE  0x50U
@@ -98,63 +95,11 @@ typedef struct motor_tuning {
     bool     logged;
 } motor_tuning_t;
 
-typedef struct motor_motion {
-    bool     moving;
-    bool     settling; /**< 已进入目标容差并等待零速指令后的停车确认。 */
-    bool     fault_latched;
-    bool     zero_sent;
-    int32_t  target_um;
-    int16_t  max_speed_raw;
-    uint32_t settle_since_ms;            /**< 连续处于目标容差内的起始时刻。 */
-    bool     stall_low_current_timing;   /**< 是否正在累计低电流持续时间。 */
-    bool     stall_clear_armed;          /**< 是否暂时忽略低电流下的旧堵转状态。 */
-    uint32_t stall_low_current_since_ms; /**< 低电流计时起点，单位 ms。 */
-    uint32_t deceleration_um;            /**< 本次运动减速窗口，单位 um；0 为普通定位。 */
-    uint16_t settle_ms;                  /**< 本次运动零速到位确认时间，单位 ms。 */
-    bool     seek_retract_limit;         /**< 0 mm 是否必须触发 GPIO41。 */
-    bool     creep_active;               /**< 普通定位是否正在以最低爬行速度逼近目标。 */
-} motor_motion_t;
-
 /** M0603B223 回零阶段。 */
-typedef enum motor_homing_phase {
-    MOTOR_HOMING_NOT_STARTED = 0, /**< 尚未收到上电回零请求。 */
-    MOTOR_HOMING_WAITING,         /**< 等待电机握手与位置反馈。 */
-    MOTOR_HOMING_SEEKING,         /**< 向限位方向回退。 */
-    MOTOR_HOMING_LIMIT_SETTLING,  /**< 限位触发后的静止确认。 */
-    MOTOR_HOMING_DONE,            /**< 机械原点已确认。 */
-    MOTOR_HOMING_FAILED,          /**< 回零失败，失能等待实际限位触发。 */
-    MOTOR_HOMING_RECOVERING,      /**< 限位触发后重新握手并在电流环确认原点。 */
-} motor_homing_phase_t;
 
 /** M0603B223 回零进度与稳定确认状态。 */
-typedef struct motor_homing {
-    motor_homing_phase_t phase;                    /**< 当前回零阶段。 */
-    uint32_t             deadline_ms;              /**< 当前阶段截止时刻，单位 ms。 */
-    uint32_t             overall_deadline_ms;      /**< 回零总截止时刻，单位 ms。 */
-    uint32_t             last_brake_ms;            /**< 最近一次回零刹车入队时刻，单位 ms。 */
-    uint32_t             limit_candidate_since_ms; /**< 限位候选电平起始时刻，单位 ms。 */
-    uint32_t             last_stop_feedback_ms;    /**< 已计入停稳确认的最近控制反馈时刻。 */
-    uint8_t              stable_samples;           /**< 连续稳定反馈样本数。 */
-    uint8_t              settle_retry_count;       /**< 限位稳定确认已重试次数。 */
-    bool                 confirm_existing_limit;   /**< 原点已有效时确认现有限位，不再重新寻找。 */
-    bool                 limit_read_failed;        /**< 本次反馈周期限位读取失败。 */
-    bool                 limit_candidate_active;   /**< 限位候选电平。 */
-    bool                 limit_stable_active;      /**< 去抖后的限位电平。 */
-    bool                 limit_filter_initialized; /**< 去抖状态是否已初始化。 */
-    bool                 recovery_limit_armed;     /**< 失败后已观察到释放，允许下一次稳定触发恢复。 */
-    bool                 position_retract;         /**< 普通零目标的限位确认可被新位置目标中断，保留原有原点。 */
-} motor_homing_t;
 
 /** M0603B223 原始位置与机械零点坐标。 */
-typedef struct motor_position {
-    int64_t  raw_ticks;          /**< 电机原始累计位置计数。 */
-    int64_t  origin_ticks;       /**< 限位确认时的原始累计位置计数。 */
-    uint16_t last_position_raw;  /**< 上一帧单圈原始位置。 */
-    bool     has_last_position;  /**< 是否存在可连续解卷的上一帧位置。 */
-    bool     raw_valid;          /**< 是否已取得原始位置反馈。 */
-    bool     origin_valid;       /**< 是否已由机械限位建立逻辑零点。 */
-    bool     limit_zero_latched; /**< 本次限位触发是否已完成立即清零，释放后重新武装。 */
-} motor_position_t;
 
 typedef struct motor_state {
     bool                      initialized;
@@ -470,24 +415,10 @@ static void mark_communication_failed(void)
 /** @brief 采样通用机械限位并完成时间窗去抖；读取失败时按已触发处理。 */
 static void sample_limit(uint32_t now_ms)
 {
-    bool       active               = true;
-    const bool read_ok              = bsp_tray_limit_active(&active);
-    motor_.homing.limit_read_failed = !read_ok;
-    motor_.telemetry.limit_active   = read_ok ? active : true;
-    const bool sampled_active       = motor_.telemetry.limit_active;
-    if (!motor_.homing.limit_filter_initialized) {
-        motor_.homing.limit_candidate_active   = sampled_active;
-        motor_.homing.limit_stable_active      = sampled_active;
-        motor_.homing.limit_candidate_since_ms = now_ms;
-        motor_.homing.limit_filter_initialized = true;
-    } else if (sampled_active != motor_.homing.limit_candidate_active) {
-        motor_.homing.limit_candidate_active   = sampled_active;
-        motor_.homing.limit_candidate_since_ms = now_ms;
-    } else if (
-        sampled_active != motor_.homing.limit_stable_active &&
-        elapsed(now_ms, motor_.homing.limit_candidate_since_ms + HOMING_LIMIT_DEBOUNCE_MS)) {
-        motor_.homing.limit_stable_active = sampled_active;
-    }
+    bool       active             = true;
+    const bool read_ok            = bsp_tray_limit_active(&active);
+    motor_.telemetry.limit_active = m0603_homing_sample_limit(
+        &motor_.homing, &(m0603_limit_sample_t){ .read_ok = read_ok, .active = active, .now_ms = now_ms });
 }
 
 /** @brief 判断回零所需的握手、模式与位置反馈是否就绪。 */
@@ -504,9 +435,7 @@ static bool homing_feedback_ready(uint32_t now_ms)
 /* 仅认可真实读取成功、完成去抖且仍保持触发的机械限位。 */
 static bool prv_limit_confirmed(uint32_t now_ms)
 {
-    return !motor_.homing.limit_read_failed && motor_.homing.limit_candidate_active &&
-           motor_.homing.limit_stable_active &&
-           elapsed(now_ms, motor_.homing.limit_candidate_since_ms + HOMING_LIMIT_DEBOUNCE_MS);
+    return m0603_homing_limit_confirmed(&motor_.homing, now_ms);
 }
 
 /* 限位去抖确认后立即将当前位置重新锚定为机械零点，每次触发只清零一次。 */
@@ -768,98 +697,26 @@ static bool maintain_homing_brake(uint32_t now_ms)
 /** @brief 推进 M0603B223 上电回零和正常回退触发的归零流程。 */
 static void process_homing(uint32_t now_ms)
 {
-    const motor_homing_phase_t phase = motor_.homing.phase;
-    /* 失败后的恢复不再主动向内寻位，实际限位必须保持到重新初始化完成。 */
-    if (phase == MOTOR_HOMING_RECOVERING) {
-        prv_process_homing_recovery(now_ms);
-        return;
-    }
-    if (phase == MOTOR_HOMING_NOT_STARTED || phase == MOTOR_HOMING_DONE || phase == MOTOR_HOMING_FAILED) {
-        return;
-    }
-    if (phase == MOTOR_HOMING_SEEKING && prv_limit_confirmed(now_ms)) {
-        begin_limit_settle(now_ms);
-        return;
-    }
-    if (phase != MOTOR_HOMING_LIMIT_SETTLING && elapsed(now_ms, motor_.homing.overall_deadline_ms)) {
-        fail_homing("timeout");
-        return;
-    }
-    if (elapsed(now_ms, motor_.homing.deadline_ms)) {
-        if (phase != MOTOR_HOMING_LIMIT_SETTLING || !retry_limit_settle(now_ms)) {
-            fail_homing(phase == MOTOR_HOMING_LIMIT_SETTLING ? "limit settle timeout" : "timeout");
-        }
-        return;
-    }
-    if (motor_.homing.limit_read_failed) {
-        fail_homing("limit input read failed");
-        return;
-    }
-    if (motor_.motion.fault_latched) {
-        fail_homing("motor fault");
-        return;
-    }
-    if (motor_.control.mode_failed) {
-        fail_homing("mode switch failed");
-        return;
-    }
-    if (motor_.config_sync.config_sync_failed) {
-        fail_homing("parameter sync failed");
-        return;
-    }
-    if (phase != MOTOR_HOMING_WAITING && !homing_feedback_ready(now_ms)) {
-        fail_homing("feedback unavailable");
-        return;
-    }
-
-    const bool active = prv_limit_confirmed(now_ms);
-    switch (phase) {
-    case MOTOR_HOMING_WAITING:
-        if (!homing_feedback_ready(now_ms)) {
-            return;
-        }
-        if (active) {
-            /* GPIO41 已触发时直接停稳确认，不为了解除信号主动向外运动。 */
-            motor_.homing.confirm_existing_limit = true;
-            APP_LOGI(TAG, "Startup limit already active; confirming origin without outward release");
-            begin_limit_settle(now_ms);
-        } else {
-            motor_.homing.confirm_existing_limit = false;
-            begin_homing_seek();
-        }
-        break;
-    case MOTOR_HOMING_SEEKING:
-        if (!enqueue_control(motor_.motion.max_speed_raw, false)) {
-            fail_homing("seek command queue failed");
-        }
-        break;
-    case MOTOR_HOMING_LIMIT_SETTLING:
-        if (!maintain_homing_brake(now_ms)) {
-            fail_homing("limit brake retry failed");
-            break;
-        }
-        if (!active) {
-            if (motor_.homing.confirm_existing_limit) {
-                fail_homing("existing limit released during confirmation");
-            } else {
-                resume_homing_seek();
-            }
-            break;
-        }
-        /* 连续停稳次数只随新反馈增加，不能把同一份缓存重复算作五个样本。 */
-        if (motor_.telemetry.control_valid &&
-            motor_.comm.last_control_feedback_ms != motor_.homing.last_stop_feedback_ms) {
-            motor_.homing.last_stop_feedback_ms = motor_.comm.last_control_feedback_ms;
-            motor_.homing.stable_samples =
-                (active && motor_.telemetry.speed_raw == 0) ? (uint8_t)(motor_.homing.stable_samples + 1U) : 0U;
-        }
-        if (motor_.homing.stable_samples >= HOMING_SETTLE_SAMPLES) {
-            confirm_origin(now_ms);
-        }
-        break;
-    default:
-        break;
-    }
+    static const m0603_homing_ops_t ops   = { .recovery_step  = prv_process_homing_recovery,
+                                              .begin_settle   = begin_limit_settle,
+                                              .retry_settle   = retry_limit_settle,
+                                              .fail           = fail_homing,
+                                              .seek           = begin_homing_seek,
+                                              .control        = enqueue_control,
+                                              .maintain_brake = maintain_homing_brake,
+                                              .resume_seek    = resume_homing_seek,
+                                              .confirm_origin = confirm_origin };
+    const m0603_homing_input_t      input = { .ops                      = &ops,
+                                              .limit_confirmed          = prv_limit_confirmed(now_ms),
+                                              .fault_latched            = motor_.motion.fault_latched,
+                                              .mode_failed              = motor_.control.mode_failed,
+                                              .config_failed            = motor_.config_sync.config_sync_failed,
+                                              .feedback_ready           = homing_feedback_ready(now_ms),
+                                              .control_valid            = motor_.telemetry.control_valid,
+                                              .max_speed_raw            = motor_.motion.max_speed_raw,
+                                              .speed_raw                = motor_.telemetry.speed_raw,
+                                              .last_control_feedback_ms = motor_.comm.last_control_feedback_ms };
+    m0603_homing_step(&motor_.homing, &input, now_ms);
 }
 
 /** @brief 在堵转后母线电流持续低于阈值时清除软件锁存。 */
@@ -935,33 +792,8 @@ static void send_queued_frame(uint32_t now_ms)
 }
 
 /** @brief 按 32768 刻度周期计算相邻单圈位置的带符号增量。 */
-static int32_t position_sample_delta(uint16_t previous_raw, uint16_t current_raw)
-{
-    const int32_t scale = (int32_t)POSITION_SCALE;
-    const int32_t half  = scale / 2;
-    int32_t       delta = (int32_t)current_raw - (int32_t)previous_raw;
-    if (delta > half) {
-        delta -= scale;
-    } else if (delta < -half) {
-        delta += scale;
-    }
-    return delta;
-}
 
 /** @brief 判断相邻位置增量是否符合当前速度和时间间隔。 */
-static bool position_delta_is_plausible(int32_t delta, uint32_t elapsed_ms, int16_t max_speed_raw)
-{
-    if (elapsed_ms > POSITION_FEEDBACK_MAX_GAP_MS) {
-        return false;
-    }
-    const int64_t absolute_delta   = delta < 0 ? -(int64_t)delta : (int64_t)delta;
-    const int64_t speed_raw        = max_speed_raw > 0 ? (int64_t)max_speed_raw : (int64_t)DEFAULT_MAX_SPEED_RAW;
-    const int64_t ticks_per_second = speed_raw * POSITION_SCALE / MOTOR_SPEED_RAW_PER_MINUTE;
-    const int64_t expected_ticks   = ticks_per_second * elapsed_ms / 1000LL;
-    const int64_t tolerance_ticks  = POSITION_TOLERANCE_UM * POSITION_SCALE / MICROMETERS_PER_REVOLUTION;
-    const int64_t allowed_ticks    = expected_ticks + expected_ticks / 2LL + tolerance_ticks;
-    return absolute_delta <= allowed_ticks && absolute_delta < POSITION_SCALE / 2LL;
-}
 
 /** @brief 位置反馈异常后安全停车并从限位重新建立零点。 */
 static void restart_homing_after_feedback_error(uint32_t now_ms)
@@ -993,30 +825,11 @@ static void restart_homing_after_feedback_error(uint32_t now_ms)
 /** @brief 将单圈位置按连续增量展开为累计原始位置。 */
 static void update_position_raw(const m0603b223_proto_telemetry_t *feedback, uint32_t now_ms)
 {
-    const int64_t protocol_raw_ticks = (int64_t)feedback->revolutions * POSITION_SCALE + feedback->position_raw;
-    int64_t       next_raw_ticks     = protocol_raw_ticks;
-    bool          restart_homing     = false;
-    if (motor_.position.has_last_position) {
-        const int32_t  delta      = position_sample_delta(motor_.position.last_position_raw, feedback->position_raw);
-        const uint32_t elapsed_ms = now_ms - motor_.comm.last_position_ms;
-        const int16_t  speed_limit_raw = motor_.telemetry.mode == (uint8_t)M0603B223_PROTO_MODE_CURRENT
-                                             ? HARD_MAX_SPEED_RAW
-                                             : motor_.motion.max_speed_raw;
-        if (elapsed_ms > POSITION_FEEDBACK_MAX_GAP_MS) {
-            APP_LOGW(TAG, "Position feedback gap=%lums; resynchronizing", (unsigned long)elapsed_ms);
-        } else if (!position_delta_is_plausible(delta, elapsed_ms, speed_limit_raw)) {
-            restart_homing = true;
-        } else {
-            next_raw_ticks = motor_.position.raw_ticks + delta;
-        }
-    }
-    motor_.position.raw_ticks         = next_raw_ticks;
-    motor_.position.last_position_raw = feedback->position_raw;
-    motor_.position.has_last_position = true;
-    motor_.position.raw_valid         = true;
-    motor_.comm.last_position_ms      = now_ms;
-    if (restart_homing) {
-        motor_.position.origin_valid  = false;
+    const m0603_position_input_t input = { .feedback      = feedback,
+                                           .now_ms        = now_ms,
+                                           .mode          = motor_.telemetry.mode,
+                                           .max_speed_raw = motor_.motion.max_speed_raw };
+    if (m0603_feedback_position_update(&motor_.position, &motor_.comm.last_position_ms, &input)) {
         motor_.telemetry.origin_valid = false;
         motor_.telemetry.position_um  = -1;
         restart_homing_after_feedback_error(now_ms);
@@ -1321,73 +1134,11 @@ static bool target_within_tolerance(void)
 /** @brief 根据机械零点逻辑位置计算目标物理速度。 */
 static int16_t desired_speed(uint32_t now_ms)
 {
-    const bool    limit_active = motor_.homing.limit_stable_active;
-    const int64_t error        = (int64_t)motor_.motion.target_um - motor_.telemetry.position_um;
-    /* 仅显式寻找原点的零目标须触发限位；普通位置目标按容差完成。 */
-    if (motor_.motion.seek_retract_limit && motor_.motion.target_um == 0 && prv_limit_confirmed(now_ms)) {
-        begin_limit_settle(now_ms);
-        return 0;
-    }
-    const bool seek_retract_limit = motor_.motion.seek_retract_limit && motor_.motion.target_um == 0 && !limit_active;
-    const bool within_tolerance = !seek_retract_limit && error >= -TARGET_TOLERANCE_UM && error <= TARGET_TOLERANCE_UM;
-    const bool beyond_min       = !seek_retract_limit && motor_.telemetry.position_um <= 0 && error < 0;
-    const bool beyond_max       = motor_.telemetry.position_um >= TRAVEL_UM && error > 0;
-    if (within_tolerance || beyond_min || beyond_max) {
-        motor_.motion.moving          = false;
-        motor_.motion.settling        = true;
-        motor_.motion.settle_since_ms = now_ms;
-        motor_.motion.zero_sent       = false;
-        motor_.motion.creep_active    = false;
-        return 0;
-    }
-    /* 随动按距离比例减速；普通定位近目标保留最低爬行速度避免静摩擦卡死。 */
-    int64_t speed = -(error / 50);
-    if (motor_.motion.deceleration_um > 0U) {
-        const int64_t magnitude = error < 0 ? -error : error;
-        const int64_t limited   = magnitude < motor_.motion.deceleration_um ? magnitude : motor_.motion.deceleration_um;
-        int64_t       speed_magnitude = (int64_t)motor_.motion.max_speed_raw * limited / motor_.motion.deceleration_um;
-        if (speed_magnitude == 0 && !within_tolerance) {
-            speed_magnitude = 1;
-        }
-        speed = error < 0 ? speed_magnitude : -speed_magnitude;
-    }
-    /* 寻找真实内限位时保持至少 1 rpm，避免坐标先归零导致整数截断停车。 */
-    if (seek_retract_limit && speed < 10) {
-        speed = 10;
-    }
-    /* 普通定位近目标比例给定过低时保持最低爬行速度，避免静摩擦停在到位容差外。 */
-    if (motor_.motion.deceleration_um == 0U && !seek_retract_limit && speed > -(int64_t)POSITION_CREEP_MIN_SPEED_RAW &&
-        speed < (int64_t)POSITION_CREEP_MIN_SPEED_RAW) {
-        speed = error < 0 ? (int64_t)POSITION_CREEP_MIN_SPEED_RAW : -(int64_t)POSITION_CREEP_MIN_SPEED_RAW;
-    }
-    if (speed > motor_.motion.max_speed_raw) {
-        speed = motor_.motion.max_speed_raw;
-    }
-    if (speed < -motor_.motion.max_speed_raw) {
-        speed = -motor_.motion.max_speed_raw;
-    }
-    const int64_t creep_magnitude = speed < 0 ? -speed : speed;
-    const bool    creep_active    = motor_.motion.deceleration_um == 0U && !seek_retract_limit &&
-                              creep_magnitude <= (int64_t)POSITION_CREEP_MIN_SPEED_RAW;
-    if (creep_active != motor_.motion.creep_active) {
-        motor_.motion.creep_active = creep_active;
-        APP_LOGI(
-            TAG, "Position creep state changed: active=%u speed_raw=%d position_um=%ld target_um=%ld",
-            (unsigned int)creep_active, (int)speed, (long)motor_.telemetry.position_um, (long)motor_.motion.target_um);
-    }
-    if (speed == 0) {
-        motor_.motion.moving          = false;
-        motor_.motion.settling        = true;
-        motor_.motion.settle_since_ms = now_ms;
-        motor_.motion.zero_sent       = false;
-        motor_.motion.creep_active    = false;
-        return 0;
-    }
-    if (speed > 0 && limit_active) {
-        begin_limit_settle(now_ms);
-        return 0;
-    }
-    return (int16_t)speed;
+    const m0603_motion_input_t input = { .position_um        = motor_.telemetry.position_um,
+                                         .limit_active       = motor_.homing.limit_stable_active,
+                                         .limit_confirmed    = prv_limit_confirmed(now_ms),
+                                         .begin_limit_settle = begin_limit_settle };
+    return m0603_motion_desired_speed(&motor_.motion, &input, now_ms);
 }
 
 /** @brief 只提供当前模式、限位、速度/位置反馈和输出端口，不操作助力算法内部状态。 */
