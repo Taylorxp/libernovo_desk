@@ -17,9 +17,9 @@
       }
     },
     "components/application/access/diagnostics/od2_console.c": {
-      "sha256": "2d040326e807edbd970b4986fe6d208cc9833c31c9585315534d2b9338cad58c",
+      "sha256": "d1b4ce0109cdd2059e864f094e43440d720ceb5b13b7839f594edb2138fe4cc5",
       "findings": {
-        "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。 本次仅改等待参数来源和开始下一轮前的心跳记录，不新增可变静态变量。 移除重复退出信号量，生命周期拆成 prepare/request_stop/release；USB 行编辑、D2 时序与退出时关协议保持；统一管理器在 OSAL 确认真实退出后释放 USB。 原唯一 USB 循环、心跳与等待上限移归 Tasks，文本行状态随任务栈；Access 单步处理原 D2 和文本协议，无任务描述或句柄。"
+        "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。 本次仅改等待参数来源和开始下一轮前的心跳记录，不新增可变静态变量。 移除重复退出信号量，生命周期拆成 prepare/request_stop/release；USB 行编辑、D2 时序与退出时关协议保持；统一管理器在 OSAL 确认真实退出后释放 USB。 原唯一 USB 循环、心跳与等待上限移归 Tasks，文本行状态随任务栈；Access 单步处理原 D2 和文本协议，无任务描述或句柄。 组合根固定注入平台字节接口；唯一 USB owner 持有原文本/D2 处理状态，未增加线程。"
       }
     },
     "components/application/access/diagnostics/od2_control_console.c": {
@@ -37,11 +37,11 @@
       }
     },
     "components/application/access/diagnostics/od2_serial_protocol.c": {
-      "sha256": "c39a596a404c6224b2a90dfd058e7f63794e87c9f7fd7a6db3e3cbdbb58522af",
+      "sha256": "ba5ef95c2410ca39d84ff05f39b5f48767638124f3a30bd4f1f73ac6c85ff461",
       "findings": {
-        "function:publish_state": "串口兼容协议把多个域快照按既定字段顺序编码成一帧；保留协议入口，不借格式迁移更改数据单位或帧长度。 D2 帧从一次发布读取桌轴、小桌板、TOF 和压感，字段、编码、ACK 与时间戳保持。 仅改用责任明确的产品参数/命令/模型头，生产函数与状态所有权保持。",
-        "function:handle_command_frame": "串口输入按历史 opcode 做长度/参数校验，路由至受理或错误回执；不能改命令号及 ACK 时机。 D2 帧从一次发布读取桌轴、小桌板、TOF 和压感，字段、编码、ACK 与时间戳保持。 仅改用责任明确的产品参数/命令/模型头，生产函数与状态所有权保持。",
-        "state": "只有启停代次跨上下文原子切换。USB 独占半帧、序号和下次上报期限；换代清半帧，静默或连续输入都检查周期，超期不补帧。 复核：USB 唯一执行者和解析状态未变；微秒期限与写入 tick 的来源切换到 OSAL，帧字节和 CRC 不变。 D2 帧从一次发布读取桌轴、小桌板、TOF 和压感，字段、编码、ACK 与时间戳保持。 仅改用责任明确的产品参数/命令/模型头，生产函数与状态所有权保持。"
+        "function:publish_state": "串口兼容协议把多个域快照按既定字段顺序编码成一帧；保留协议入口，不借格式迁移更改数据单位或帧长度。 D2 帧从一次发布读取桌轴、小桌板、TOF 和压感，字段、编码、ACK 与时间戳保持。 仅改用责任明确的产品参数/命令/模型头，生产函数与状态所有权保持。 原 D2 帧格式未修改，底层发送通过注入的字节传输端口。",
+        "function:handle_command_frame": "串口输入按历史 opcode 做长度/参数校验，路由至受理或错误回执；不能改命令号及 ACK 时机。 D2 帧从一次发布读取桌轴、小桌板、TOF 和压感，字段、编码、ACK 与时间戳保持。 仅改用责任明确的产品参数/命令/模型头，生产函数与状态所有权保持。 入队、回执和命令号不变；等待单位由组合根转换到 OSAL tick。",
+        "state": "只有启停代次跨上下文原子切换。USB 独占半帧、序号和下次上报期限；换代清半帧，静默或连续输入都检查周期，超期不补帧。 复核：USB 唯一执行者和解析状态未变；微秒期限与写入 tick 的来源切换到 OSAL，帧字节和 CRC 不变。 D2 帧从一次发布读取桌轴、小桌板、TOF 和压感，字段、编码、ACK 与时间戳保持。 仅改用责任明确的产品参数/命令/模型头，生产函数与状态所有权保持。 无新增状态，去除 Access 到 BSP 的直接 include。"
       }
     },
     "components/application/core/od2_control.c": {
@@ -134,9 +134,9 @@
       }
     },
     "components/drivers/gp2ap04vt/drv_gp2ap04vt_measurement.c": {
-      "sha256": "5935b91d85ad67e35f37c71912d96d4781fba8ca1c09b7af84aba1bd0e88190f",
+      "sha256": "5f02ea2360e61f6ca393392139a2156d59c3e8bc731e4c557bbc8380af3f0527",
       "findings": {
-        "function:read_slot_impl_": "传感器测量依次检查槽、ranging 标记、硬件读写、状态和滤波；I²C 错误与无效距离需区分。"
+        "function:read_slot_impl_": "传感器测量依次检查槽、ranging 标记、硬件读写、状态和滤波；I²C 错误与无效距离需区分。 测距与校准轮询逻辑原样保留，单调微秒来源经 OSAL 映射到同一 ESP timer，原厂 API 未修改。"
       }
     },
     "components/middleware/desk_ble_protocol/desk_ble_frame.c": {

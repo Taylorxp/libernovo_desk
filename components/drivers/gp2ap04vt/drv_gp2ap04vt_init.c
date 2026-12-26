@@ -254,7 +254,8 @@ bool drv_gp2ap04vt_init(void)
     /* 互斥锁先于任何跨任务入口创建（init 处于启动早期单线程阶段）；
      * 槽位数与逻辑组件上限编译期耦合，防两侧独立漂移。 */
     _Static_assert(DRV_GP2AP04VT_MAX_SLOTS == GP2AP04VT_LOGIC_MAX_SENSORS, "slot count diverged from logic");
-    drv_gp2ap04vt_porting_mutex_create();
+    if (!drv_gp2ap04vt_porting_mutex_create())
+        return false;
     drv_gp2ap04vt_rst_latest_samples();
 
     if (!initialize_slots_()) {

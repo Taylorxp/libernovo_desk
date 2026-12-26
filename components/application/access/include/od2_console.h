@@ -10,6 +10,17 @@
 
 #include "od2_console_contract.h"
 
+typedef struct od2_console_transport {
+    od2_status_t (*start)(void);
+    void (*stop)(void);
+    int (*read)(void *buffer, uint32_t length, uint32_t wait_ms);
+    od2_status_t (*write)(const uint8_t *data, size_t length, uint32_t wait_ms);
+} od2_console_transport_t;
+/** @brief 组合根注入固定字节传输；Access 不依赖 USB/BSP 实现。 */
+bool od2_console_bind_transport(const od2_console_transport_t *port);
+/** @brief 仅 USB/终端所有者发送原始帧，等待单位 ms。 */
+od2_status_t od2_console_write_binary(const uint8_t *data, size_t length, uint32_t wait_ms);
+
 /** 原始字节处理器：返回 true 表示该字节已被二进制协议消费，不再进入文本行。 */
 typedef bool (*od2_console_byte_handler_fn)(uint8_t byte);
 

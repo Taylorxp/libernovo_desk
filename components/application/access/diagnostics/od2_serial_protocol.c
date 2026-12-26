@@ -19,7 +19,6 @@
 #include "od2_events.h"
 #include "od2_exchange.h"
 #include "od2_product_limits.h"
-#include "od2_serial_port.h"
 
 enum {
     PROTOCOL_PERIOD_MS = 10U, /**< 状态帧周期与压力膜 10 ms 采样对齐。 */
@@ -143,8 +142,8 @@ static void send_frame(uint8_t command, const uint8_t *payload, size_t payload_l
     const uint16_t crc                             = crc16_ccitt_false(&line[FRAME_PREFIX_BYTES + 2U], 1U + length);
     line[FRAME_PREFIX_BYTES + 4U + payload_length] = (uint8_t)(crc & 0xFFU);
     line[FRAME_PREFIX_BYTES + 5U + payload_length] = (uint8_t)(crc >> 8);
-    const od2_status_t result                      = od2_serial_port_write_binary(
-        line, FRAME_PREFIX_BYTES + 6U + payload_length, osal_ticks_from_ms(FRAME_WRITE_TIMEOUT_MS));
+    const od2_status_t result =
+        od2_console_write_binary(line, FRAME_PREFIX_BYTES + 6U + payload_length, FRAME_WRITE_TIMEOUT_MS);
     if (result != OD2_OK) {
         log_write_failure(result);
     }

@@ -104,7 +104,7 @@ const drv_gp2ap04vt_i2c_err_t *drv_gp2ap04vt_porting_last_err(void);
  * 校准命令（控制任务）与逐槽轮询（tof 任务）跨任务并发访问驱动簿记
  * （错误锁存/校准状态/样本缓存），必须经 lock/unlock 串行化。
  */
-void drv_gp2ap04vt_porting_mutex_create(void);
+bool drv_gp2ap04vt_porting_mutex_create(void);
 
 /**
  * @brief 获取驱动互斥锁（目标侧阻塞至可用；host 空桩）。

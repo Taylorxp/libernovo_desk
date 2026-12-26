@@ -99,6 +99,11 @@ bool od2_work_pool_attach_access(void){return true;}
 void od2_control_release(void){}
 void od2_tof_service_release(void){}
 void od2_console_release(void){}
+bool od2_console_bind_transport(const od2_console_transport_t *port){assert(port&&port->start&&port->stop&&port->read&&port->write);return true;}
+od2_status_t od2_serial_port_start(void){return OD2_OK;}
+void od2_serial_port_stop(void){}
+int od2_serial_port_read_bytes(void *buf,uint32_t n,uint32_t t){(void)buf;(void)n;(void)t;return 0;}
+od2_status_t od2_serial_port_write_binary(const uint8_t *buf,size_t n,uint32_t t){(void)buf;(void)n;(void)t;return OD2_OK;}
 od2_status_t od2_console_register_command(const od2_console_command_t *command){(void)command;return OD2_OK;}
 od2_status_t od2_tray_device_register_console(od2_console_register_fn fn){assert(fn==od2_console_register_command);mark(MOTOR_CONSOLE);return OD2_OK;}
 od2_status_t od2_follow_service_start(void){mark(FOLLOW);return OD2_OK;}

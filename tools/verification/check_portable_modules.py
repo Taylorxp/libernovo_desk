@@ -81,9 +81,9 @@ SDK_SYMBOL = re.compile(
     r"(?:x|v|ux|e)Task\w+|(?:x|v|ux)Queue\w+|(?:x|v)Semaphore\w+|"
     r"port(?:ENTER|EXIT)_CRITICAL\w*|pdMS_TO_TICKS|pdTICKS_TO_MS|configASSERT|"
     r"TickType_t|TaskHandle_t|StackType_t|portMUX_TYPE|Static(?:Task|Queue|Semaphore)_t)\b")
-PROTECTED = ["components/application", "components/common", "components/hardware/device", "main"]
+PROTECTED = ["components/application", "components/common", "components/hardware/device", "components/drivers", "main"]
 roots = [ROOT / x for x in PROTECTED]
-all_files = sorted(p for r in roots for p in r.rglob("*") if p.suffix in (".c", ".h") and p.is_file())
+all_files = sorted(p for r in roots for p in r.rglob("*") if p.suffix in (".c", ".h") and p.is_file() and "gp2ap04vt_api" not in p.parts)
 errors, checked_c, checked_h = [], 0, 0
 for path in all_files:
     source = path.read_text(encoding="utf-8").replace("\\\n", "")

@@ -15,12 +15,11 @@
 #include <string.h>
 #include <strings.h>
 
-#include "od2_serial_port.h"
-
 enum {
     CONSOLE_MAX_COMMANDS = 20U,
 };
 
+static const od2_console_transport_t  *serial_transport_;
 static const char                     *TAG = "od2_console";
 static const od2_console_command_t    *commands_[CONSOLE_MAX_COMMANDS];
 static size_t                          command_count_;
@@ -167,7 +166,7 @@ void od2_console_step(od2_console_session_t *session, uint32_t period_ms)
     if (wait_ms > period_ms) {
         wait_ms = period_ms;
     }
-    const int received = od2_serial_port_read_bytes(&value, 1U, osal_ticks_from_ms(wait_ms));
+    const int received = serial_transport_->read(&value, 1U, wait_ms);
     if (!started_ || received <= 0) {
         return;
     }
@@ -249,12 +248,26 @@ od2_status_t od2_console_register_command(const od2_console_command_t *command)
     return OD2_OK;
 }
 
+bool od2_console_bind_transport(const od2_console_transport_t *port)
+{
+    if (!port || !port->start || !port->stop || !port->read || !port->write ||
+        (serial_transport_ && serial_transport_ != port))
+        return false;
+    serial_transport_ = port;
+    return true;
+}
+
+od2_status_t od2_console_write_binary(const uint8_t *data, size_t length, uint32_t wait_ms)
+{
+    return serial_transport_ ? serial_transport_->write(data, length, wait_ms) : OD2_ERR_INVALID_STATE;
+}
+
 od2_status_t od2_console_prepare(void)
 {
     if (started_) {
         return OD2_OK;
     }
-    if (od2_serial_port_start() != OD2_OK) {
+    if (!serial_transport_ || serial_transport_->start() != OD2_OK) {
         return OD2_FAIL;
     }
     started_ = true;
@@ -271,5 +284,6 @@ void od2_console_request_stop(void)
 
 void od2_console_release(void)
 {
-    od2_serial_port_stop();
+    if (serial_transport_)
+        serial_transport_->stop();
 }

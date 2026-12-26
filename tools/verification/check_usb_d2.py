@@ -174,6 +174,8 @@ static void run_session(void){
     assert(od2_task_row_stop(&od2_task_table[OD2_TASK_USB]));assert(joins==creates && closes==opens);
 }
 int main(void){
+    static const od2_console_transport_t port={od2_serial_port_start,od2_serial_port_stop,od2_serial_port_read_bytes,od2_serial_port_write_binary};
+    assert(od2_console_bind_transport(&port));
     const od2_console_command_t cmd={"probe","test",probe};assert(od2_console_register_command(&cmd)==OD2_OK);
     assert(od2_serial_protocol_register()==OD2_OK);
     text(1000,"probe 1\r\n");text(2000,"proto on\r\n");frame(4000,0x0b,false);

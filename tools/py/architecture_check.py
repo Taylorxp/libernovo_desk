@@ -4,7 +4,7 @@ import re
 
 # key -> dependency layers which cannot call up into the product/control plane
 FORBIDDEN = {
-    "access": {"core", "domain", "device", "driver", "runtime"},
+    "access": {"core", "domain", "device", "driver", "runtime", "bsp"},
     "core": {"access", "driver", "network", "runtime", "device", "exchange", "preferences", "bsp"},
     "device": {"access", "core", "network", "runtime"},
     "domain": {"access", "core", "network", "runtime", "driver", "bsp", "device", "exchange", "preferences"},
@@ -29,7 +29,7 @@ ROLES = {"bsp": "bsp", "common": "common", "drivers": "driver", "hardware": "dev
 
 
 def portable_source(name):
-    return name in {"access", "core", "domain_services", "exchange", "preferences", "tasks", "contracts", "device", "main"}
+    return name in {"access", "core", "domain_services", "exchange", "preferences", "tasks", "contracts", "device", "main", "m0603", "gp2ap04vt", "jcb35n", "gn1650"}
 
 # Allow the C library (including the existing POSIX strings.h console ABI) and local interfaces,
 # rather than guessing SDK header prefixes. Conditional SDK includes are still product dependencies.

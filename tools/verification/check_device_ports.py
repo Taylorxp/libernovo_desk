@@ -25,7 +25,7 @@ CMD1(move_to_height,4,uint16_t) CMD1(run_memory,5,uint8_t) CMD1(save_memory,6,ui
 CMD1(set_spd_limit,7,uint8_t) CMD1(set_run_spd,8,uint8_t)
 CMD0(obstacle_retract,9) CMD0(query_sts,10)
 bool drv_jcb35n_desk_poll_sts(drv_jcb35n_sts_t *s){if(!have)return false;*s=raw;have=false;return true;}
-bool bsp_pressure_film_read(bsp_pressure_film_sample_t *s){*s=(bsp_pressure_film_sample_t){.raw_a=-1,.raw_b=4095,.saturated_mask=2};return false;}
+bool bsp_pressure_film_read_raw(bsp_pressure_channel_t c,int *v){if(c==BSP_PRESSURE_CHANNEL_A)return false;*v=4095;return true;}
 void osal_critical_enter(osal_critical_t *p){(void)p;}
 void osal_critical_exit(osal_critical_t *p){(void)p;}
 osal_ticks_t osal_tick_count(void){return ms;}

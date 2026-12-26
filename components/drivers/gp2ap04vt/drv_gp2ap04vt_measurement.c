@@ -11,7 +11,7 @@
 #include "drv_gp2ap04vt.h"
 #include "drv_gp2ap04vt_internal.h"
 
-#include "esp_timer.h"
+#include "osal_api.h"
 
 #include "app_log.h"
 #include "gp2ap04vt_logic.h"
@@ -50,7 +50,7 @@ void drv_gp2ap04vt_rst_latest_samples(void)
  */
 static bool warn_due_(size_t slot)
 {
-    const int64_t now_us = esp_timer_get_time();
+    const int64_t now_us = osal_now_us();
     if ((now_us - last_warn_us_[slot]) < GP2AP04VT_WARN_INTERVAL_US) {
         return false;
     }
@@ -76,7 +76,7 @@ static void log_distance_change_(size_t slot, float distance_mm)
  */
 static uint32_t now_ms_(void)
 {
-    return (uint32_t)((uint64_t)esp_timer_get_time() / 1000U);
+    return (uint32_t)((uint64_t)osal_now_us() / 1000U);
 }
 
 /**

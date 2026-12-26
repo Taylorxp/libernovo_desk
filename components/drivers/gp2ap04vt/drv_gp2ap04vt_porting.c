@@ -1,10 +1,10 @@
 /**
  * @file drv_gp2ap04vt_porting.c
- * @brief GP2AP04VT vendor api 的 ESP-IDF 移植层：系统延时与 I2C 寄存器事务。
+ * @brief GP2AP04VT vendor api 的 OSAL/BSP 移植层：系统延时与 I2C 寄存器事务。
  *
  * vendor api（gp2ap04vt_api/ 目录）通过 HAL_Delay()、gp2ap_i2c_read()、
  * gp2ap_i2c_write() 三个外部符号对接平台；本文件把它们映射到
- * FreeRTOS 延时与 bsp_tof 地址参数化原始字节接口（多传感器时 vendor api
+ * OSAL 延时与 bsp_tof 地址参数化原始字节接口（多传感器时 vendor api
  * 在广播地址与动态地址间切换 target_addr，移植层按每笔事务路由），
  * 并做事务级重试与错误锁存。
  */
@@ -13,49 +13,28 @@
 
 #include "bsp_tof.h"
 
-#if defined(ESP_PLATFORM)
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#else
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#endif /* ESP_PLATFORM */
-
+#include "osal_api.h"
 #include <string.h>
 
-#if defined(ESP_PLATFORM)
-/* 驱动互斥锁：校准命令（控制任务）与逐槽轮询（tof 任务）共享驱动簿记
- * （错误锁存、校准状态、样本缓存），静态创建、优先级继承防反转。
- * 创建时机为 drv_gp2ap04vt_init（启动早期单线程阶段），此后只取/放。 */
-static StaticSemaphore_t driver_mutex_storage_;
-static SemaphoreHandle_t driver_mutex_;
-#endif /* ESP_PLATFORM */
+/* 多上下文互斥为静态 OSAL mutex；在创建失败时禁止启动驱动。 */
+static osal_semaphore_storage_t driver_mutex_storage_;
+static osal_semaphore_handle_t  driver_mutex_;
 
-void drv_gp2ap04vt_porting_mutex_create(void)
+bool drv_gp2ap04vt_porting_mutex_create(void)
 {
-#if defined(ESP_PLATFORM)
-    if (driver_mutex_ == NULL) {
-        driver_mutex_ = xSemaphoreCreateMutexStatic(&driver_mutex_storage_);
-    }
-#endif /* ESP_PLATFORM */
+    if (!driver_mutex_)
+        driver_mutex_ = osal_mutex_create_static(&driver_mutex_storage_);
+    return driver_mutex_ != NULL;
 }
-
 void drv_gp2ap04vt_porting_lock(void)
 {
-#if defined(ESP_PLATFORM)
-    if (driver_mutex_ != NULL) {
-        (void)xSemaphoreTake(driver_mutex_, portMAX_DELAY);
-    }
-#endif /* ESP_PLATFORM */
+    if (driver_mutex_)
+        (void)osal_semaphore_take(driver_mutex_, UINT32_MAX);
 }
-
 void drv_gp2ap04vt_porting_unlock(void)
 {
-#if defined(ESP_PLATFORM)
-    if (driver_mutex_ != NULL) {
-        (void)xSemaphoreGive(driver_mutex_);
-    }
-#endif /* ESP_PLATFORM */
+    if (driver_mutex_)
+        (void)osal_semaphore_give(driver_mutex_);
 }
 
 static bool                    transaction_failed_;
@@ -100,10 +79,10 @@ static void record_err_(drv_gp2ap04vt_i2c_operation_t operation, uint8_t reg, ui
     transaction_failed_ = true;
 }
 
-/* sdkconfig.defaults CONFIG_FREERTOS_HZ=1000 → 1 tick = 1ms。 */
+/* vendor 延时单位毫秒；OSAL 负责平台 tick 转换。 */
 void HAL_Delay(uint32_t per_ms)
 {
-    vTaskDelay((int)per_ms);
+    osal_delay_ticks(osal_ticks_from_ms(per_ms));
 }
 
 void gp2ap_i2c_write(struct gp2ap04vt_sensor *sensor, uint8_t reg, uint8_t *dat, uint8_t len)
