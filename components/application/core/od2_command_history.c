@@ -52,17 +52,51 @@ void od2_command_history_record(
         return;
     }
     if (entry == NULL) {
-        entry         = &history->entries[history->next];
-        history->next = (history->next + 1U) % CONTROL_COMMAND_HISTORY_SIZE;
-        *entry        = (control_command_history_entry_t){
-                   .used        = true,
-                   .source      = command->source,
-                   .request_id  = command->request_id,
-                   .fingerprint = od2_command_history_fingerprint(command),
-                   .action_id   = { 0 },
+        /* 只有已结束的历史槽可回收，不能让密集的查询/配置请求淘汰活动动作。 */
+        for (size_t i = 0U; i < CONTROL_COMMAND_HISTORY_SIZE; ++i) {
+            const size_t index = (history->next + i) % CONTROL_COMMAND_HISTORY_SIZE;
+            if (!history->entries[index].awaiting_terminal) {
+                entry         = &history->entries[index];
+                history->next = (index + 1U) % CONTROL_COMMAND_HISTORY_SIZE;
+                break;
+            }
+        }
+        if (!entry)
+            return;
+        *entry = (control_command_history_entry_t){
+            .used        = true,
+            .source      = command->source,
+            .request_id  = command->request_id,
+            .fingerprint = od2_command_history_fingerprint(command),
+            .action_id   = { 0 },
         };
         (void)snprintf(entry->action_id, sizeof(entry->action_id), "%s", command->request_text);
     }
     entry->error    = error;
     entry->os_error = os_error;
+}
+
+void od2_command_history_expect(od2_command_history_t *history, const od2_command_t *command, bool expect)
+{
+    control_command_history_entry_t *entry = od2_command_history_find(history, command);
+    if (entry && entry->request_id == command->request_id &&
+        entry->fingerprint == od2_command_history_fingerprint(command))
+        entry->awaiting_terminal = expect;
+}
+
+void od2_command_history_finish(od2_command_history_t *history, const od2_operation_outcome_t *outcome)
+{
+    for (size_t i = 0; i < CONTROL_COMMAND_HISTORY_SIZE; ++i) {
+        control_command_history_entry_t *entry = &history->entries[i];
+        if (entry->used && entry->request_id == outcome->request_id && entry->source == outcome->source &&
+            !strcmp(entry->action_id, outcome->action_id)) {
+            entry->awaiting_terminal = false;
+            entry->terminal_valid    = true;
+            entry->terminal          = (od2_command_terminal_t){ .command_type = outcome->command_type,
+                                                                 .error        = outcome->error,
+                                                                 .os_error     = outcome->os_error,
+                                                                 .outcome      = outcome->outcome };
+            return;
+        }
+    }
 }

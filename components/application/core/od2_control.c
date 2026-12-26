@@ -254,16 +254,15 @@ static void note_hand_gear_save(uint8_t gear)
 }
 
 /* 发布命令执行结果，BLE 协议层按 request_id 关联回执。 */
-static void publish_result(const od2_command_t *command, od2_status_t error, uint32_t os_error)
+static void publish_result_value(const od2_command_t *command, od2_command_result_t result)
 {
-    const od2_command_result_t result = {
-        .source       = command->source,
-        .request_id   = command->request_id,
-        .command_type = command->type,
-        .error        = error,
-        .os_error     = os_error,
-    };
+    const od2_status_t error    = result.error;
+    const uint32_t     os_error = result.os_error;
+    result.source               = command->source;
+    result.request_id           = command->request_id;
+    result.command_type         = command->type;
     prv_record_command_history(command, error, os_error);
+    od2_command_history_expect(&command_history_, command, result.terminal_expected);
     last_command_os_error_ = os_error;
     if (error != OD2_OK) {
         last_command_outcome_ = OD2_COMMAND_OUTCOME_REJECTED;
@@ -275,7 +274,45 @@ static void publish_result(const od2_command_t *command, od2_status_t error, uin
         last_command_outcome_ = OD2_COMMAND_OUTCOME_NONE;
     }
     publish_view();
-    (void)io_->result(&result);
+    if (!io_->result(&result))
+        APP_LOGD(TAG, "Receipt slot closed or stale: id=%lu", (unsigned long)result.request_id);
+}
+
+/** @brief 正常实际派发的成功受理需要真实终态；拒绝只需要一份结果。 */
+static void publish_result(const od2_command_t *command, od2_status_t error, uint32_t os_error)
+{
+    publish_result_value(
+        command, (od2_command_result_t){ .error = error, .os_error = os_error, .terminal_expected = error == OD2_OK });
+}
+
+/** @brief 重复配置等未创建新动作的受理只占一个阶段。 */
+static void publish_result_only(const od2_command_t *command, od2_status_t error, uint32_t os_error)
+{
+    publish_result_value(command, (od2_command_result_t){ .error = error, .os_error = os_error });
+}
+
+/** @brief 同 action_id 重发只回放，不重复驱动；已保存的终态以新传输编号关联。 */
+static void replay_command_result(const od2_command_t *command, const control_command_history_entry_t *history)
+{
+    const od2_command_result_t result = { .source            = command->source,
+                                          .request_id        = command->request_id,
+                                          .command_type      = command->type,
+                                          .error             = history->error,
+                                          .os_error          = history->os_error,
+                                          .terminal_expected = history->terminal_valid };
+    if (!io_->result(&result))
+        APP_LOGD(TAG, "Replay result slot closed or stale");
+    if (history->terminal_valid) {
+        od2_operation_outcome_t outcome = { .source       = command->source,
+                                            .request_id   = command->request_id,
+                                            .command_type = history->terminal.command_type,
+                                            .error        = history->terminal.error,
+                                            .os_error     = history->terminal.os_error,
+                                            .outcome      = history->terminal.outcome };
+        (void)snprintf(outcome.action_id, sizeof(outcome.action_id), "%s", history->action_id);
+        if (!io_->outcome(&outcome))
+            APP_LOGD(TAG, "Replay receipt slot closed or stale");
+    }
 }
 
 /* 把内部错误组合归并为稳定的命令终态。 */
@@ -309,8 +346,10 @@ static void publish_operation_outcome(const control_operation_t *operation, od2_
                     .outcome  = command_outcome,
     };
     (void)snprintf(outcome.action_id, sizeof(outcome.action_id), "%s", operation->action_id);
+    od2_command_history_finish(&command_history_, &outcome);
     publish_view();
-    (void)io_->outcome(&outcome);
+    if (!io_->outcome(&outcome))
+        APP_LOGD(TAG, "Terminal receipt slot closed or stale: id=%lu", (unsigned long)outcome.request_id);
 }
 
 /* 结束一次动作记录并发送终态；重复调用不会重复报告。 */
@@ -717,7 +756,7 @@ static bool execute_command(const od2_command_t *command, bool publish)
             return false;
         }
         if (publish) {
-            publish_result(command, history->error, history->os_error);
+            replay_command_result(command, history);
         }
         APP_LOGI(TAG, "Duplicate command returned from history type=%u", (unsigned)command->type);
         return false;
@@ -751,7 +790,7 @@ static bool execute_command(const od2_command_t *command, bool publish)
     if (same_keyboard_speed || same_follow_safe_distance || same_follow_height_delta || same_desk_speed ||
         same_desk_run_speed) {
         if (publish) {
-            publish_result(command, OD2_OK, OD2_ERROR_NONE);
+            publish_result_only(command, OD2_OK, OD2_ERROR_NONE);
         }
         APP_LOGI(TAG, "Duplicate setting ignored type=%u value=%ld", (unsigned)command->type, (long)command->int_value);
         return false;
@@ -759,10 +798,10 @@ static bool execute_command(const od2_command_t *command, bool publish)
     if (is_reserved_gear_command(command)) {
         control_operation_t noop = { 0 };
         begin_operation(&noop, command, now_ms);
-        finish_operation(&noop, OD2_OK, OD2_ERROR_NONE);
         if (publish) {
             publish_result(command, OD2_OK, OD2_ERROR_NONE);
         }
+        finish_operation(&noop, OD2_OK, OD2_ERROR_NONE);
         APP_LOGD(TAG, "Gear 4 reserved no-op");
         return false;
     }

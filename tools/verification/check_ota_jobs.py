@@ -94,6 +94,7 @@ static void cJSON_Delete(void *p){(void)p;++deletes;}
 static void od2_ble_unpair_notification_sent(uint32_t g){assert(g==77);++unpairs;}
 static void od2_ble_unpair_cancel(uint32_t g){assert(g==77);++unpair_cancels;}
 static void platform_restart(void) {observe_unlocked(); ++restarts;}
+static void finish_receipt_tx(od2_tx_result_t r,uint32_t n){(void)r;(void)n;}
 #include "reply.inc"
 
 bool od2_access_work_enable(od2_access_member_t id){

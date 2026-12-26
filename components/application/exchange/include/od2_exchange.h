@@ -7,6 +7,10 @@
 #include "od2_events.h"
 #include "od2_observation.h"
 
+enum {
+    OD2_DIRECT_RECEIPT_COUNT = 12U
+}; /**< 8 普通 + 4 停止类保留事务。 */
+
 typedef enum od2_endpoint {
     OD2_ENDPOINT_CONTROL,
     OD2_ENDPOINT_DIRECT,
@@ -58,11 +62,17 @@ void od2_exchange_finish_stop(bool dispatched);
 bool od2_exchange_result(const od2_command_result_t *result);
 /** @brief 为有请求 ID 的 Direct 请求投递终态；成功不保证无线送达，非 Direct 不入队。 */
 bool od2_exchange_outcome(const od2_operation_outcome_t *outcome);
+/** @brief 仅 Direct 非破坏性读取已保存的受理或终态。 */
+bool od2_exchange_peek_receipt(od2_notice_t *notice);
+/** @brief 完整消息提交成功后释放该阶段容量；失败保持原记录。 */
+bool od2_exchange_finish_receipt(uint32_t request_id, od2_notice_kind_t kind);
+/** @brief 旧连接回执不会发送到新连接；只释放对应已离线槽。 */
+void od2_exchange_drop_receipt(uint32_t request_id);
 /** @brief 提交最新状态变更提示；合并旧提示的位图和最新序号，不占结果或故障 FIFO。 */
 bool od2_exchange_state(const od2_state_changed_event_t *state);
 /** @brief 提交组件故障通知；与 Mesh 路由及控制队列隔离。 */
 bool od2_exchange_fault(const od2_component_fault_event_t *fault);
-/** @brief 仅 Direct owner 非阻塞取回一个消息副本；结果/终态/故障 FIFO 优先于合并状态提示。 */
+/** @brief 仅 Direct owner 非阻塞取故障或合并状态提示；事务通过 peek/finish 单独结算。 */
 bool od2_exchange_take_notice(od2_notice_t *notice);
 /** @brief 向 Mesh owner 复制档位广播意图；满载或关闭返回 false。 */
 bool od2_exchange_gear(const od2_mesh_gear_event_t *gear);

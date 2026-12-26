@@ -69,6 +69,8 @@ static od2_persist_request_t job;
 static void prv_record_command_history(const od2_command_t*,od2_status_t,uint32_t);
 static void publish_result(const od2_command_t*c,od2_status_t e,uint32_t os){
     ++ac;ackerr=e;last_os=os;lastid=c->request_id;prv_record_command_history(c,e,os);}
+static void publish_result_only(const od2_command_t*c,od2_status_t e,uint32_t os){publish_result(c,e,os);}
+static void replay_command_result(const od2_command_t*c,const control_command_history_entry_t*h){publish_result(c,h->error,h->os_error);}
 static void begin_operation(control_operation_t*o,const od2_command_t*c,uint32_t ms){o->active=true;o->request_id=c->request_id;(void)ms;}
 static void finish_operation(control_operation_t*o,od2_status_t e,uint32_t os){(void)os;if(o->active){++fc;terminal=e;lastid=o->request_id;o->active=false;}}
 static bool od2_desk_service_snapshot(od2_desk_snapshot_t*out){out->online=true;out->height_valid=true;out->height_mm=799;return true;}
@@ -97,6 +99,17 @@ static od2_command_t make(od2_command_type_t t,unsigned id,int v){
     od2_command_t c={.type=t,.source=OD2_SOURCE_HAND_CONTROLLER,.int_value=v,.request_id=id};
     snprintf(c.request_text,sizeof(c.request_text),"s%u",id);return c;
 }
+static void test_history(void){
+    od2_command_history_t h={0};
+    od2_command_t c=make(OD2_CMD_KEYBOARD_POSITION,999,10);
+    od2_command_history_record(&h,&c,OD2_OK,0);od2_command_history_expect(&h,&c,true);
+    for(unsigned i=0;i<30;i++){od2_command_t n=make(OD2_CMD_DESK_SPEED_LIMIT,1000+i,i);
+        od2_command_history_record(&h,&n,OD2_OK,0);}
+    control_command_history_entry_t *e=od2_command_history_find(&h,&c);assert(e&&e->awaiting_terminal);
+    od2_operation_outcome_t outcome={.request_id=999,.source=c.source,.command_type=c.type,.outcome=OD2_COMMAND_OUTCOME_CANCELED_BY_STOP};
+    strcpy(outcome.action_id,c.request_text);od2_command_history_finish(&h,&outcome);
+    assert(!e->awaiting_terminal&&e->terminal_valid&&e->terminal.outcome==OD2_COMMAND_OUTCOME_CANCELED_BY_STOP);
+}
 static void test_tof(void){
     od2_tof_filter_t f={0};od2_tof_status_t status={.slot_count=1};
     od2_tof_slot_t *slot=&status.slots[0];
@@ -114,7 +127,7 @@ static void test_tof(void){
     assert(!od2_tof_filter_update(&f,NULL,&mm,&close,10)&&f.count==0);
 }
 int main(void){
-    test_tof();
+    test_history();test_tof();
     /* During homing only cancellation/query, never new movement, may pass the gate. */
     homing=true;
     od2_command_t blocked=make(OD2_CMD_DESK_HEIGHT,101,800);
@@ -181,7 +194,7 @@ with tempfile.TemporaryDirectory(prefix="od2-control-prefs-") as td:
     incs=[locate(n).parent for n in ("od2_control.h","od2_command_history.h","od2_app_stored.h","od2_contracts.h","od2_config_store.h","od2_persist_jobs.h","od2_exchange.h","osal_api.h","app_ipc_lock.h")]
     exe=t/"control.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(t)]+
-        [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(locate("od2_command_history.c")),str(locate("od2_tof_filter.c")),str(t/"test.c"),"-lm","-o",str(exe)],
+        [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_od2.c")),str(locate("od2_exchange.c")),str(locate("od2_receipts.c")),str(locate("od2_command_history.c")),str(locate("od2_tof_filter.c")),str(t/"test.c"),"-lm","-o",str(exe)],
         check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: actual Control continuations, five early ACKs vs two durable effects, failure replay, stop/old/new motion order.")

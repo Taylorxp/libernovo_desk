@@ -32,8 +32,8 @@ enum {
     BLE_FRAME_LIMIT                     = 509U,
     BLE_MESSAGE_LIMIT                   = 8192U,
     BLE_RX_QUEUE_LENGTH                 = 4U,
-    BLE_PENDING_COUNT                   = 8U,
-    BLE_PENDING_LIFETIME_MS             = 180000U,
+    BLE_PENDING_COUNT                   = OD2_DIRECT_RECEIPT_COUNT,
+    BLE_RECEIPT_RETRY_MS                = 100U,
     BLE_NOTIFY_RETRY_TIMEOUT_MS         = 100U,
     BLE_NOTIFY_RETRY_INTERVAL_MS        = 5U,
     BLE_FULL_STATE_PERIOD_MS            = 3000U,
@@ -53,8 +53,8 @@ typedef struct direct_frame_item {
 
 typedef struct pending_request {
     bool     used;
-    uint32_t hash;
-    uint32_t created_ms;
+    uint32_t token;
+    uint32_t session;
     char     request_id[65];
 } pending_request_t;
 
@@ -90,8 +90,16 @@ static uint32_t              last_full_state_ms_;
 static uint32_t              last_delta_eval_ms_;
 static cJSON                *last_state_json_;
 static pending_request_t     pending_[BLE_PENDING_COUNT];
-static osal_critical_t       meta_lock_ = OSAL_CRITICAL_INITIALIZER;
-static bool                  state_send_pending_;
+static uint32_t              next_request_token_;
+static uint32_t              receipt_retry_ms_;
+static bool                  receipt_retry_pending_;
+static struct {
+    uint32_t          id;
+    od2_notice_kind_t kind;
+    bool              final;
+} after_receipt_;
+static osal_critical_t meta_lock_ = OSAL_CRITICAL_INITIALIZER;
+static bool            state_send_pending_;
 // Direct 所有者独占：状态基线和解绑结果仅在最后一片提交后推进。
 static struct {
     cJSON   *snapshot;
@@ -201,101 +209,66 @@ od2_status_t od2_ble_protocol_encode_identity(uint8_t *bytes, size_t capacity, s
     return ok ? OD2_OK : OD2_ERR_INVALID_SIZE;
 }
 
-/* FNV-1a 生成本地事务编号。 */
-static uint32_t request_hash(const char *text)
+/** @brief 接入所有者独占关联记录；旧连接不能消费新连接的回执。 */
+static void prune_pending_requests(uint32_t session)
 {
-    uint32_t hash = 2166136261U;
-    while (text != NULL && *text != '\0') {
-        hash ^= (uint8_t)*text++;
-        hash *= 16777619U;
-    }
-    return hash == 0U ? 1U : hash;
-}
-
-/* 清理长时间没有终态结果的请求槽，避免 adapter 连续控制耗尽缓存。 */
-static void prune_pending_requests(uint32_t now_ms)
-{
-    for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
-        if (pending_[index].used && now_ms - pending_[index].created_ms >= BLE_PENDING_LIFETIME_MS) {
-            pending_[index].used = false;
+    for (size_t i = 0; i < BLE_PENDING_COUNT; ++i) {
+        if (pending_[i].used && pending_[i].session != session) {
+            od2_exchange_drop_receipt(pending_[i].token);
+            pending_[i].used = false;
         }
     }
 }
 
-/* 保存待回执请求标识。 */
-static void remember_request(const char *request_id, uint32_t hash)
+/** @brief 使用本机代次编号而不是字符串哈希，无活动槽覆盖。 */
+static uint32_t remember_request(const char *request_id, uint32_t session)
 {
-    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
-    osal_critical_enter(&meta_lock_);
-    prune_pending_requests(now_ms);
-    for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
-        if (!pending_[index].used || pending_[index].hash == hash) {
-            pending_[index] = (pending_request_t){
-                .used       = true,
-                .hash       = hash,
-                .created_ms = now_ms,
-            };
-            (void)strncpy(pending_[index].request_id, request_id, sizeof(pending_[index].request_id) - 1U);
-            osal_critical_exit(&meta_lock_);
-            return;
+    prune_pending_requests(session);
+    for (size_t i = 0; i < BLE_PENDING_COUNT; ++i) {
+        if (!pending_[i].used) {
+            if (++next_request_token_ == 0U)
+                ++next_request_token_;
+            pending_[i] = (pending_request_t){ .used = true, .token = next_request_token_, .session = session };
+            (void)snprintf(pending_[i].request_id, sizeof(pending_[i].request_id), "%s", request_id);
+            return next_request_token_;
         }
     }
-    size_t oldest = 0U;
-    for (size_t index = 1U; index < BLE_PENDING_COUNT; ++index) {
-        if (pending_[index].created_ms < pending_[oldest].created_ms) {
-            oldest = index;
-        }
-    }
-    pending_[oldest] = (pending_request_t){
-        .used       = true,
-        .hash       = hash,
-        .created_ms = now_ms,
-    };
-    (void)strncpy(pending_[oldest].request_id, request_id, sizeof(pending_[oldest].request_id) - 1U);
-    osal_critical_exit(&meta_lock_);
+    return 0U;
 }
 
-/* 读取事务标识但保留记录，等待异步执行终态。 */
-static bool peek_request(uint32_t hash, char request_id[65])
+static pending_request_t *find_pending(uint32_t token)
 {
-    if (request_id == NULL) {
-        return false;
-    }
-    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
-    bool           found  = false;
-    osal_critical_enter(&meta_lock_);
-    prune_pending_requests(now_ms);
-    for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
-        if (pending_[index].used && pending_[index].hash == hash) {
-            (void)strncpy(request_id, pending_[index].request_id, 64U);
-            request_id[64] = '\0';
-            found          = true;
-            break;
-        }
-    }
-    osal_critical_exit(&meta_lock_);
-    return found;
+    if (token)
+        for (size_t i = 0; i < BLE_PENDING_COUNT; ++i)
+            if (pending_[i].used && pending_[i].token == token)
+                return &pending_[i];
+    return NULL;
 }
 
-/* 根据本地事务编号复制并清除协议请求标识。 */
-static bool take_request(uint32_t hash, char request_id[65])
+/** @brief 已离线、未准入或完整 SDK 发送成功后才回收对应请求。 */
+static void forget_request(uint32_t token)
 {
-    if (request_id == NULL) {
-        return false;
+    pending_request_t *request = find_pending(token);
+    if (request)
+        request->used = false;
+}
+
+/** @brief 仅成功提交完整通知后结算；TX 失败保留 Exchange 原记录，下一轮限频重试。 */
+static void finish_receipt_tx(od2_tx_result_t result, uint32_t now_ms)
+{
+    if (!after_receipt_.id || result == OD2_TX_WAIT)
+        return;
+    if (result == OD2_TX_DONE) {
+        (void)od2_exchange_finish_receipt(after_receipt_.id, after_receipt_.kind);
+        if (after_receipt_.final)
+            forget_request(after_receipt_.id);
+        receipt_retry_pending_ = false;
+        receipt_retry_ms_      = now_ms;
+    } else {
+        receipt_retry_pending_ = true;
+        receipt_retry_ms_      = now_ms + BLE_RECEIPT_RETRY_MS;
     }
-    bool found = false;
-    osal_critical_enter(&meta_lock_);
-    for (size_t index = 0U; index < BLE_PENDING_COUNT; ++index) {
-        if (pending_[index].used && pending_[index].hash == hash) {
-            (void)strncpy(request_id, pending_[index].request_id, 64U);
-            request_id[64]       = '\0';
-            pending_[index].used = false;
-            found                = true;
-            break;
-        }
-    }
-    osal_critical_exit(&meta_lock_);
-    return found;
+    memset(&after_receipt_, 0, sizeof(after_receipt_));
 }
 
 /* 解绑通知复用统一编码与分片发送路径。 */
@@ -396,6 +369,7 @@ static void finish_tx(od2_tx_result_t result, uint32_t now_ms)
 {
     if (result == OD2_TX_WAIT)
         return;
+    finish_receipt_tx(result, now_ms);
     if (after_tx_.snapshot != NULL) {
         if (result == OD2_TX_DONE) {
             cJSON_Delete(last_state_json_);
@@ -455,7 +429,7 @@ static od2_status_t send_response_to_session(const response_view_t *reply, uint3
 static void send_command_response(const char *request_id, uint32_t result, const char *error_code)
 {
     const response_view_t reply = { .request_id = request_id, .result = result, .error_code = error_code };
-    send_response_to_session(&reply, od2_ble_session_generation());
+    send_response_to_session(&reply, reassembly_session_);
 }
 /* 组装当前状态，按 3 秒全量和 200 ms 变化增量策略发送。 */
 static void send_state(bool force_full)
@@ -527,27 +501,33 @@ static od2_status_t submit_direct_command(const direct_command_request_t *reques
     if (request == NULL || request->request_id == NULL || request->request_id[0] == '\0') {
         return OD2_ERR_INVALID_ARG;
     }
-    const uint32_t hash    = request_hash(request->request_id);
-    od2_command_t  command = {
-         .type        = request->type,
-         .source      = OD2_SOURCE_BLE_DIRECT,
-         .int_value   = request->int_value,
-         .float_value = request->float_value,
-         .bool_value  = request->bool_value,
-         .request_id  = hash,
+    const uint32_t session = od2_ble_session_generation();
+    if (session != reassembly_session_)
+        return OD2_ERR_INVALID_STATE;
+    od2_command_t command = {
+        .type        = request->type,
+        .source      = OD2_SOURCE_BLE_DIRECT,
+        .int_value   = request->int_value,
+        .float_value = request->float_value,
+        .bool_value  = request->bool_value,
+        .request_id  = 0U,
     };
     const char *action_id = request->action_id != NULL ? request->action_id : request->request_id;
     if (strlen(action_id) >= sizeof(command.request_text)) {
         return OD2_ERR_INVALID_SIZE;
     }
     (void)snprintf(command.request_text, sizeof(command.request_text), "%s", action_id);
-    remember_request(request->request_id, hash);
-    const od2_status_t error = od2_exchange_command(&command) ? OD2_OK : OD2_FAIL;
-    if (error != OD2_OK) {
-        char discarded_request_id[65];
-        (void)take_request(hash, discarded_request_id);
+    command.request_id = remember_request(request->request_id, session);
+    if (command.request_id && od2_exchange_command(&command))
+        return OD2_OK;
+    forget_request(command.request_id);
+    /* 停止不依赖无线回执容量；过载只表示没有可靠关联回执，仍尝试独立停止槽。 */
+    if (od2_command_is_stop(&command)) {
+        command.request_id = 0U;
+        if (od2_exchange_command(&command))
+            return OD2_ERR_NOT_FINISHED;
     }
-    return error;
+    return OD2_ERR_NO_MEM;
 }
 
 static void schedule_legacy_state(void)
@@ -566,38 +546,32 @@ static bool dispatch_legacy(const desk_ble_message_t *message)
     return od2_ble_legacy_dispatch(message, &io);
 }
 
-/* 命令结果事件把控制层结果转换成 BLE 回执。 */
-static void result_callback(const od2_command_result_t *result)
+/** @brief 发送已保存的受理结果，完成之前保持对应事务槽。 */
+static bool result_callback(const od2_command_result_t *result)
 {
-    if (result->source != OD2_SOURCE_BLE_DIRECT || result->request_id == 0U) {
-        return;
-    }
-    char request_id[65] = { 0 };
-    if (result->error == OD2_OK && peek_request(result->request_id, request_id)) {
-        send_command_response(request_id, 1U, "");
-    } else if (take_request(result->request_id, request_id)) {
-        const char *error_code = result->error == OD2_OK ? "" : od2_status_name(result->error);
-        if (result->error != OD2_OK && result->os_error == OD2_ERROR_HOMING_IN_PROGRESS) {
-            error_code = "HOMING_IN_PROGRESS";
-        } else if (result->error != OD2_OK && result->os_error == OD2_ERROR_COMMAND_ID_CONFLICT) {
-            error_code = "COMMAND_ID_CONFLICT";
-        }
-        send_command_response(request_id, result->error == OD2_OK ? 1U : 3U, error_code);
-    }
+    const pending_request_t *request = find_pending(result->request_id);
+    if (!request || request->session != od2_ble_session_generation())
+        return false;
+    const char *error_code = result->error == OD2_OK ? "" : od2_status_name(result->error);
+    if (result->error != OD2_OK && result->os_error == OD2_ERROR_HOMING_IN_PROGRESS)
+        error_code = "HOMING_IN_PROGRESS";
+    else if (result->error != OD2_OK && result->os_error == OD2_ERROR_COMMAND_ID_CONFLICT)
+        error_code = "COMMAND_ID_CONFLICT";
+    const response_view_t reply = { .request_id = request->request_id,
+                                    .result     = result->error == OD2_OK ? 1U : 3U,
+                                    .error_code = error_code };
+    return send_response_to_session(&reply, request->session) == OD2_OK;
 }
 
 /* 将已受理动作的终态失败关联回原 BLE 请求。 */
-static void operation_outcome_callback(const od2_operation_outcome_t *outcome)
+static bool operation_outcome_callback(const od2_operation_outcome_t *outcome)
 {
-    if (outcome->source != OD2_SOURCE_BLE_DIRECT || outcome->request_id == 0U) {
-        return;
-    }
-    char request_id[65] = { 0 };
-    if (!take_request(outcome->request_id, request_id) || outcome->outcome == OD2_COMMAND_OUTCOME_NONE) {
-        return;
-    }
-    char   related_id[65] = { 0 };
-    size_t action_length  = 0U;
+    const pending_request_t *request = find_pending(outcome->request_id);
+    if (!request || request->session != od2_ble_session_generation() || outcome->outcome == OD2_COMMAND_OUTCOME_NONE)
+        return false;
+    const char *request_id     = request->request_id;
+    char        related_id[65] = { 0 };
+    size_t      action_length  = 0U;
     while (action_length < sizeof(outcome->action_id) && outcome->action_id[action_length] != '\0') {
         action_length++;
     }
@@ -630,10 +604,12 @@ static void operation_outcome_callback(const od2_operation_outcome_t *outcome)
         .event_detail     = { (const uint8_t *)detail,     strlen(detail)     },
         .event_request_id = { (const uint8_t *)related_id, strlen(related_id) },
     };
-    (void)send_message(&message);
+    if (send_message_control(&message, false, request->session) != OD2_OK)
+        return false;
     APP_LOGW(TAG, "Operation outcome event code=%s request_id=%s", event_code, related_id);
     /* 终态事件后立即补发状态，adapter 无需等待 500 ms 周期上报。 */
     followup_state_ = true;
+    return true;
 }
 
 /* 组件故障通过 DeviceEvent 上报 OS。 */
@@ -749,25 +725,43 @@ static void tick_restart(uint32_t now_ms)
     }
 }
 
-/** @brief 分发至多一项固定端点通知。 */
+/** @brief 先发送有保留的受理/终态；故障和状态通知独立，不占事务容量。 */
 static void poll_notice(void)
 {
-    od2_notice_t notice;
+    prune_pending_requests(od2_ble_session_generation());
+    od2_notice_t   notice;
+    const uint32_t now_ms = (uint32_t)(osal_now_us() / 1000);
+    if ((!receipt_retry_pending_ || (int32_t)(now_ms - receipt_retry_ms_) >= 0) && od2_exchange_peek_receipt(&notice)) {
+        receipt_retry_pending_ = false;
+        const bool     result  = notice.kind == OD2_NOTICE_RESULT;
+        const uint32_t id      = result ? notice.data.result.request_id : notice.data.outcome.request_id;
+        if (!find_pending(id)) {
+            od2_exchange_drop_receipt(id);
+            return;
+        }
+        const bool queued =
+            result ? result_callback(&notice.data.result) : operation_outcome_callback(&notice.data.outcome);
+        if (queued) {
+            after_receipt_.id    = id;
+            after_receipt_.kind  = notice.kind;
+            after_receipt_.final = !result || !notice.data.result.terminal_expected;
+        } else {
+            receipt_retry_pending_ = true;
+            receipt_retry_ms_      = now_ms + BLE_RECEIPT_RETRY_MS;
+        }
+        return;
+    }
     if (!od2_exchange_take_notice(&notice))
         return;
     switch (notice.kind) {
-    case OD2_NOTICE_RESULT:
-        result_callback(&notice.data.result);
-        break;
-    case OD2_NOTICE_OUTCOME:
-        operation_outcome_callback(&notice.data.outcome);
-        break;
     case OD2_NOTICE_STATE:
         send_state(false);
         break;
     case OD2_NOTICE_FAULT:
         fault_callback(&notice.data.fault);
         break;
+    default:
+        break; /* 可靠回执只能从 peek 路径领取。 */
     }
 }
 
@@ -859,6 +853,10 @@ od2_status_t od2_ble_protocol_start(void)
         .capacity = sizeof(reassembly_buffer_),
     };
     od2_ble_tx_reset();
+    memset(pending_, 0, sizeof(pending_));
+    memset(&after_receipt_, 0, sizeof(after_receipt_));
+    receipt_retry_pending_ = false;
+    receipt_retry_ms_      = (uint32_t)(osal_now_us() / 1000);
     memset(&after_tx_, 0, sizeof(after_tx_));
     memset(&restart_, 0, sizeof(restart_));
     followup_state_ = followup_full_ = false;
@@ -923,6 +921,8 @@ void od2_ble_protocol_stop(void)
     last_full_state_ms_  = 0U;
     last_delta_eval_ms_  = 0U;
     od2_exchange_open(OD2_ENDPOINT_DIRECT, false);
+    memset(pending_, 0, sizeof(pending_));
+    memset(&after_receipt_, 0, sizeof(after_receipt_));
     osal_queue_delete(rx_queue_);
     rx_queue_ = NULL;
 }

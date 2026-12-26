@@ -66,23 +66,42 @@ int main(void) {
     for(unsigned i=0;i<4;++i){gear.gear=i+1;assert(od2_exchange_gear(&gear));}
     assert(!od2_exchange_gear(&gear)); for(unsigned i=0;i<4;++i){assert(od2_exchange_take_gear(&out)&&out.gear==i+1);}
     od2_exchange_open(OD2_ENDPOINT_DIRECT,true); od2_notice_t notice;
-    od2_command_result_t first={.source=OD2_SOURCE_BLE_DIRECT,.request_id=1,.error=7};
+    od2_command_t direct={.type=OD2_CMD_STATE_QUERY,.source=OD2_SOURCE_BLE_DIRECT,.request_id=1};
+    assert(od2_exchange_command(&direct)&&normal_take(&y,0));
+    od2_command_result_t first={.source=OD2_SOURCE_BLE_DIRECT,.request_id=1,.terminal_expected=true};
     od2_operation_outcome_t last={.source=OD2_SOURCE_BLE_DIRECT,.request_id=1,.os_error=22};
     strcpy(last.action_id,"a/b"); assert(od2_exchange_result(&first)); assert(od2_exchange_outcome(&last));
     last.action_id[0]='x';od2_state_changed_event_t state={.sequence=5};assert(od2_exchange_state(&state));
     od2_component_fault_event_t fault={.os_error=23};assert(od2_exchange_fault(&fault));
-    assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_RESULT&&notice.data.result.error==7);
-    assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_OUTCOME&&!strcmp("a/b",notice.data.outcome.action_id));
+    assert(od2_exchange_peek_receipt(&notice)&&notice.kind==OD2_NOTICE_RESULT);
+    assert(od2_exchange_peek_receipt(&notice)&&notice.kind==OD2_NOTICE_RESULT);
+    assert(od2_exchange_finish_receipt(1,OD2_NOTICE_RESULT));
+    assert(od2_exchange_peek_receipt(&notice)&&notice.kind==OD2_NOTICE_OUTCOME&&!strcmp("a/b",notice.data.outcome.action_id));
+    assert(od2_exchange_finish_receipt(1,OD2_NOTICE_OUTCOME)&&!od2_exchange_peek_receipt(&notice));
     assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_FAULT&&notice.data.fault.os_error==23);
     assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_STATE&&notice.data.state.sequence==5);
     first.source=OD2_SOURCE_HAND_CONTROLLER;assert(od2_exchange_result(&first));assert(!od2_exchange_take_notice(&notice));
     for(int i=0;i<100;i++){state.sequence=i;state.changed_mask=1U<<(i%4);assert(od2_exchange_state(&state));}
-    first.source=OD2_SOURCE_BLE_DIRECT;
-    for(int i=0;i<8;++i){first.request_id=i+1;assert(od2_exchange_result(&first));}
-    assert(!od2_exchange_fault(&fault));
-    for(int i=0;i<8;++i)assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_RESULT&&notice.data.result.request_id==(unsigned)i+1);
+    first.source=OD2_SOURCE_BLE_DIRECT;first.terminal_expected=false;
+    for(int i=0;i<8;++i){
+        direct.request_id=first.request_id=i+2;
+        assert(od2_exchange_command(&direct)&&normal_take(&y,0)&&od2_exchange_result(&first));
+    }
+    direct.request_id=99;assert(!od2_exchange_command(&direct));
+    direct.type=OD2_CMD_KEYBOARD_EMERGENCY_STOP;assert(od2_exchange_command(&direct)&&normal_take(&y,0));
+    first.request_id=99;assert(od2_exchange_result(&first));
+    direct.request_id=100;assert(!od2_exchange_command(&direct));
+    direct.request_id=0;assert(od2_exchange_command(&direct)&&normal_take(&y,0));
+    assert(od2_exchange_fault(&fault));
+    for(int i=0;i<8;++i){
+        assert(od2_exchange_peek_receipt(&notice)&&notice.kind==OD2_NOTICE_RESULT&&notice.data.result.request_id==(unsigned)i+2);
+        assert(od2_exchange_finish_receipt(i+2,OD2_NOTICE_RESULT));
+    }
+    assert(od2_exchange_peek_receipt(&notice)&&notice.data.result.request_id==99);
+    assert(od2_exchange_finish_receipt(99,OD2_NOTICE_RESULT));
+    assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_FAULT);
     assert(od2_exchange_take_notice(&notice)&&notice.kind==OD2_NOTICE_STATE&&notice.data.state.sequence==99&&notice.data.state.changed_mask==15U);
-    od2_exchange_statistics(OD2_ENDPOINT_DIRECT,&stats);assert(stats.coalesced==99&&stats.peak==9);
+    od2_exchange_statistics(OD2_ENDPOINT_DIRECT,&stats);assert(stats.coalesced==99&&stats.peak>=11);
     od2_exchange_open(OD2_ENDPOINT_DIRECT,false); assert(!od2_exchange_fault(&fault));
     /* A normal control iteration selects urgent atomically, and only cancels affected older motion after actual dispatch. */
     x.type=OD2_CMD_DESK_HEIGHT;assert(od2_exchange_command(&x));
@@ -137,6 +156,6 @@ int main(void) {
                     "-I", str(tmp), "-I", str(ex / "common/contracts/include"), "-I", str(ex / "application/exchange/include"),
                     "-I", str(ex / "middleware/ipc/include"), "-I", str(ex / "middleware/osal/include"),
                     str(ex / "middleware/osal/src/osal_freertos.c"), str(ex / "middleware/osal/src/osal_od2.c"),
-                    str(ex / "application/exchange/od2_exchange.c"),str(ex / "application/exchange/od2_maintenance.c"), str(src), "-o", str(exe)], check=True)
+                    str(ex / "application/exchange/od2_exchange.c"),str(ex / "application/exchange/od2_receipts.c"),str(ex / "application/exchange/od2_maintenance.c"), str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 print("OD2 production exchange host contract PASS: capacity, FIFO, isolation, ownership, stats and replay.")

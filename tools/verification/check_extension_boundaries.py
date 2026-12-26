@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix="od2-extend-") as folder:
     cc=shutil.which("gcc") or shutil.which("clang");assert cc
     inc=[t,C/"application/domain_services/include",C/"application/exchange/include",C/"common/contracts/include",C/"middleware/osal/include",C/"middleware/ipc/include"]
     # No BSP, drivers, hardware, core, preferences or SDK paths on this link.
-    sources=[C/"application/domain_services/od2_desk_service.c",C/"application/exchange/od2_exchange.c",
+    sources=[C/"application/domain_services/od2_desk_service.c",C/"application/exchange/od2_exchange.c",C/"application/exchange/od2_receipts.c",
              C/"middleware/osal/src/osal_freertos.c",C/"middleware/osal/src/osal_od2.c"]
     exe=t/"extend.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-variable",*[f"-I{x}" for x in inc],str(t/"h.c"),str(t/"ingress.c"),*[str(x) for x in sources],"-o",str(exe)],check=True,timeout=45)

@@ -327,7 +327,7 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
     for name,content in HEADERS.items():
         p=d/name;p.parent.mkdir(exist_ok=True);p.write_text(content,encoding="utf-8")
     (d/"harness.c").write_text(HARNESS+"\n#define OD2_TEST_REAL_POOLS 1\n"+(COMP.parent/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"),encoding="utf-8")
-    names=("od2_access_executor.c","od2_keypad_device.c","od2_work_pool.c","od2_hand_controller.c","od2_exchange.c","od2_ble_tx.c","desk_ble_frame.c","desk_ble_message.c")
+    names=("od2_access_executor.c","od2_keypad_device.c","od2_work_pool.c","od2_hand_controller.c","od2_exchange.c","od2_receipts.c","od2_ble_tx.c","desk_ble_frame.c","desk_ble_message.c")
     headers=("osal_api.h","app_ipc_lock.h","od2_work_pool.h","od2_hand_controller.h","od2_exchange.h","od2_contracts.h","od2_ble_host.h",
              "od2_ble_tx.h","desk_ble_message.h","desk_ble_frame.h","od2_desk_service.h","od2_control_task.h",
              "od2_follow_service.h","od2_ble.h","od2_gn1650.h","od2_device_adapters.h")

@@ -44,6 +44,7 @@ typedef struct od2_command_result {
     od2_command_type_t   command_type;
     od2_status_t         error;
     uint32_t             os_error;
+    bool                 terminal_expected; /**< 内部回执契约；不改变外部线格式。 */
 } od2_command_result_t;
 
 /** 组件初始化失败事件。 */

@@ -3,6 +3,7 @@
  * @brief 有界的内联消息槽，无 broker 线程、订阅注册、堆或回调扇出。
  */
 #include "od2_exchange.h"
+#include "od2_receipts.h"
 
 #include "app_ipc_mailbox.h"
 #include "osal_api.h"
@@ -48,6 +49,7 @@ static struct {
     command_slot_t            commands[COMMAND_SLOTS];
     uint8_t                   order[COMMAND_SLOTS];
     direct_slot_t             notices[DIRECT_SLOTS];
+    od2_receipt_book_t        receipts;
     od2_state_changed_event_t state_hint;
     osal_ticks_t              state_tick;
     bool                      state_pending;
@@ -79,9 +81,26 @@ void od2_exchange_open(od2_endpoint_t id, bool open)
     route_t *r = &bus_.routes[id];
     if (!open) {
         r->stats.discarded += r->count;
+        if (id == OD2_ENDPOINT_DIRECT) {
+            r->stats.discarded += od2_receipts_ready(&bus_.receipts);
+            bus_.receipts = (od2_receipt_book_t){ 0 };
+        }
         if (id == OD2_ENDPOINT_DIRECT && bus_.state_pending) {
             ++r->stats.discarded;
             bus_.state_pending = false;
+        }
+        if (id == OD2_ENDPOINT_CONTROL) {
+            for (unsigned k = 0U; k < r->count; ++k) {
+                const od2_command_t *command = &bus_.commands[bus_.order[(r->head + k) % COMMAND_SLOTS]].value;
+                if (command->source == OD2_SOURCE_BLE_DIRECT && command->request_id) {
+                    (void)od2_receipts_result(
+                        &bus_.receipts, &(od2_command_result_t){ .source       = command->source,
+                                                                 .request_id   = command->request_id,
+                                                                 .command_type = command->type,
+                                                                 .error        = OD2_ERR_INVALID_STATE,
+                                                                 .os_error     = OD2_ERROR_CANCELED_BY_STOP });
+                }
+            }
         }
         r->head  = 0;
         r->count = 0;
@@ -162,8 +181,14 @@ bool od2_exchange_command(const od2_command_t *value)
     const unsigned     group = command_class(value);
     const osal_ticks_t now   = osal_tick_count();
     app_ipc_lock_enter(&bus_.lock);
-    const int i =
-        reserve(&bus_.routes[OD2_ENDPOINT_CONTROL], COMMAND_SLOTS, bus_.usage[group] < (group ? 1U : COMMAND_ORDINARY));
+    const bool need_receipt = value->source == OD2_SOURCE_BLE_DIRECT && value->request_id != 0U;
+    const bool admitted     = !need_receipt || (bus_.routes[OD2_ENDPOINT_DIRECT].open &&
+                                            od2_receipts_admit(&bus_.receipts, value->request_id, group));
+    const int  i            = reserve(
+        &bus_.routes[OD2_ENDPOINT_CONTROL], COMMAND_SLOTS,
+        admitted && bus_.usage[group] < (group ? 1U : COMMAND_ORDINARY));
+    if (i < 0 && need_receipt && admitted)
+        od2_receipts_drop(&bus_.receipts, value->request_id);
     if (i >= 0) {
         command_slot_t *slot = &bus_.commands[bus_.order[i]];
         slot->value          = *value;
@@ -327,7 +352,7 @@ static bool send_notice(const od2_notice_t *value)
     const int i = reserve(&bus_.routes[OD2_ENDPOINT_DIRECT], DIRECT_SLOTS, true);
     if (i >= 0) {
         route_t       *route = &bus_.routes[OD2_ENDPOINT_DIRECT];
-        const unsigned count = route->count + (bus_.state_pending ? 1U : 0U);
+        const unsigned count = route->count + od2_receipts_ready(&bus_.receipts) + (bus_.state_pending ? 1U : 0U);
         if (count > route->stats.peak)
             route->stats.peak = count;
         bus_.notices[i].value = *value;
@@ -345,7 +370,17 @@ bool od2_exchange_result(const od2_command_result_t *value)
         /* 非直连请求无此消费者；保持其自己的回执语义。 */
         return true;
     }
-    return send_notice(&(od2_notice_t){ .kind = OD2_NOTICE_RESULT, .data.result = *value });
+    app_ipc_lock_enter(&bus_.lock);
+    route_t *route = &bus_.routes[OD2_ENDPOINT_DIRECT];
+    ++route->stats.offered;
+    const bool ok = route->open && od2_receipts_result(&bus_.receipts, value);
+    if (!ok)
+        ++route->stats.discarded;
+    const unsigned count = route->count + od2_receipts_ready(&bus_.receipts) + (bus_.state_pending ? 1U : 0U);
+    if (count > route->stats.peak)
+        route->stats.peak = count;
+    app_ipc_lock_exit(&bus_.lock);
+    return ok;
 }
 
 bool od2_exchange_outcome(const od2_operation_outcome_t *value)
@@ -357,7 +392,44 @@ bool od2_exchange_outcome(const od2_operation_outcome_t *value)
         /* 非直连请求无此消费者；保持其自己的回执语义。 */
         return true;
     }
-    return send_notice(&(od2_notice_t){ .kind = OD2_NOTICE_OUTCOME, .data.outcome = *value });
+    app_ipc_lock_enter(&bus_.lock);
+    route_t *route = &bus_.routes[OD2_ENDPOINT_DIRECT];
+    ++route->stats.offered;
+    const bool ok = route->open && od2_receipts_outcome(&bus_.receipts, value);
+    if (!ok)
+        ++route->stats.discarded;
+    const unsigned count = route->count + od2_receipts_ready(&bus_.receipts) + (bus_.state_pending ? 1U : 0U);
+    if (count > route->stats.peak)
+        route->stats.peak = count;
+    app_ipc_lock_exit(&bus_.lock);
+    return ok;
+}
+
+bool od2_exchange_peek_receipt(od2_notice_t *notice)
+{
+    if (!notice)
+        return false;
+    app_ipc_lock_enter(&bus_.lock);
+    const bool ready = od2_receipts_peek(&bus_.receipts, notice);
+    app_ipc_lock_exit(&bus_.lock);
+    return ready;
+}
+
+bool od2_exchange_finish_receipt(uint32_t request_id, od2_notice_kind_t kind)
+{
+    app_ipc_lock_enter(&bus_.lock);
+    const bool done = od2_receipts_finish(&bus_.receipts, request_id, kind);
+    if (done)
+        ++bus_.routes[OD2_ENDPOINT_DIRECT].stats.delivered;
+    app_ipc_lock_exit(&bus_.lock);
+    return done;
+}
+
+void od2_exchange_drop_receipt(uint32_t request_id)
+{
+    app_ipc_lock_enter(&bus_.lock);
+    od2_receipts_drop(&bus_.receipts, request_id);
+    app_ipc_lock_exit(&bus_.lock);
 }
 
 bool od2_exchange_state(const od2_state_changed_event_t *value)
@@ -377,11 +449,12 @@ bool od2_exchange_state(const od2_state_changed_event_t *value)
         bus_.state_hint.sequence = value->sequence;
         ++route->stats.coalesced;
     } else {
-        bus_.state_hint    = *value;
-        bus_.state_tick    = now;
-        bus_.state_pending = true;
-        if (route->count + 1U > route->stats.peak)
-            route->stats.peak = route->count + 1U;
+        bus_.state_hint      = *value;
+        bus_.state_tick      = now;
+        bus_.state_pending   = true;
+        const unsigned count = route->count + od2_receipts_ready(&bus_.receipts) + 1U;
+        if (count > route->stats.peak)
+            route->stats.peak = count;
     }
     app_ipc_lock_exit(&bus_.lock);
     return accepted;
