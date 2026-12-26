@@ -102,6 +102,26 @@ typedef struct od2_setting_diag {
     bool               saved_this_boot; /**< restart_value 来自本次启动后成功保存。 */
 } od2_setting_diag_t;
 
+/** @brief 单次启动恢复生命周期；与用户持久化事务完全独立。 */
+typedef enum od2_tray_restore_state {
+    OD2_TRAY_RESTORE_IDLE,
+    OD2_TRAY_RESTORE_PENDING,
+    OD2_TRAY_RESTORE_APPLIED,
+    OD2_TRAY_RESTORE_SUPERSEDED,
+    OD2_TRAY_RESTORE_FAILED,
+    OD2_TRAY_RESTORE_CANCELED,
+} od2_tray_restore_state_t;
+
+/** @brief 启动速度恢复的只读证据，不等于设备物理应用。 */
+typedef struct od2_tray_restore_diag {
+    od2_tray_restore_state_t state;
+    od2_status_t             last_error;
+    uint32_t                 started_ms;
+    uint32_t                 last_attempt_ms;
+    uint16_t                 value;
+    uint8_t                  attempts;
+} od2_tray_restore_diag_t;
+
 /** 一次控制发布，设备样本实际时刻不等同发布时刻。 */
 typedef struct od2_observation {
     od2_desk_snapshot_t           desk;
@@ -110,6 +130,7 @@ typedef struct od2_observation {
     od2_tof_status_t              tof;
     od2_control_snapshot_t        control;
     od2_setting_diag_t            config[OD2_SETTING_DIAG_COUNT];
+    od2_tray_restore_diag_t       tray_restore;
     od2_pressure_guard_snapshot_t pressure;
     uint32_t                      published_ms;
     uint32_t                      hand_save_sequence;

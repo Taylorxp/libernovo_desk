@@ -191,6 +191,15 @@ static void publish_view(void)
     od2_pressure_guard_snapshot(&view.pressure);
     fill_control_snapshot(&view.control);
     od2_control_settings_fill_diag(&settings_, view.config);
+    const od2_tray_restore_t *restore = &settings_.tray_restore;
+    view.tray_restore                 = (od2_tray_restore_diag_t){
+                        .state           = restore->state,
+                        .last_error      = restore->last_error,
+                        .started_ms      = restore->started_ms,
+                        .last_attempt_ms = restore->last_attempt_ms,
+                        .value           = restore->value,
+                        .attempts        = restore->attempts,
+    };
     view.hand_saved_gear    = last_hand_saved_gear_;
     view.hand_save_sequence = hand_gear_save_sequence_;
     view.keyboard_max_mm    = od2_keyboard_command_max_mm();
@@ -957,6 +966,42 @@ void od2_control_hand_lock(bool locked)
     publish_view();
 }
 
+/** @brief 启动恢复只走原有配置入口，不生成动作、持久化或额外执行者。 */
+static od2_status_t apply_restored_tray_speed(const od2_command_t *command)
+{
+    if (od2_pressure_guard_blocks_command(command))
+        return OD2_ERR_INVALID_STATE;
+    return od2_keyboard_handle(command);
+}
+
+/** @brief 在所有本拍保护、运动和随动工作之后处理启动配置，不抢占它们的设备邮箱。 */
+static void service_startup_restore(const od2_keyboard_snapshot_t *keyboard, bool pressure_active, uint32_t now_ms)
+{
+    if (settings_.tray_restore.state != OD2_TRAY_RESTORE_PENDING)
+        return;
+    const bool ready = !maintenance_active_ && !pressure_active && !od2_control_settings_pending(&settings_) &&
+                       pressure_controls_are_idle() &&
+                       od2_follow_service_schedule_mode() != OD2_FOLLOW_SCHEDULE_ACTIVE && !od2_keyboard_is_homing() &&
+                       od2_keyboard_is_ready() && keyboard->online && keyboard->origin_valid &&
+                       keyboard->position_valid && !keyboard->moving && !keyboard->fault && !keyboard->fault_latched &&
+                       !keyboard->homing_failed && !keyboard->outer_limit_reached && keyboard->idle_mode_verified &&
+                       keyboard->velocity_sampled_ms != 0U && now_ms - keyboard->velocity_sampled_ms <= 500U &&
+                       keyboard->position_sampled_ms != 0U && now_ms - keyboard->position_sampled_ms <= 500U &&
+                       fabsf(keyboard->velocity_rpm) <= 0.01F;
+    if (od2_control_settings_restore_step(&settings_, now_ms, ready)) {
+        const od2_tray_restore_t *restore = &settings_.tray_restore;
+        if (restore->state == OD2_TRAY_RESTORE_APPLIED) {
+            APP_LOGI(
+                TAG, "Startup tray speed accepted rpm=%u attempts=%u", (unsigned)restore->value,
+                (unsigned)restore->attempts);
+        } else {
+            APP_LOGW(
+                TAG, "Startup tray speed not accepted rpm=%u state=%u attempts=%u error=%s", (unsigned)restore->value,
+                (unsigned)restore->state, (unsigned)restore->attempts, od2_status_name(restore->last_error));
+        }
+    }
+}
+
 /** @copydoc od2_control_tick */
 void od2_control_tick(uint32_t now_ms)
 {
@@ -1016,6 +1061,7 @@ void od2_control_tick(uint32_t now_ms)
     if (!maintenance_active_ && !pressure_active) {
         od2_gear_tick();
     }
+    service_startup_restore(&keyboard, pressure_active || desk.moving, now_ms);
     publish_view();
 }
 
@@ -1066,14 +1112,10 @@ bool od2_control_prepare(const od2_control_config_t *config, const od2_control_i
     if (od2_follow_service_set_height_delta(config->keyboard_follow_height_delta_mm) == OD2_OK)
         od2_control_settings_applied(&settings_, OD2_CMD_FOLLOW_HEIGHT_DELTA, config->keyboard_follow_height_delta_mm);
     od2_gear_configure(config->gear_height_mm, config->gear_keyboard_tenth_mm, &gear_io_);
-    hand_child_lock_                  = false;
-    const od2_command_t speed_command = {
-        .type      = OD2_CMD_KEYBOARD_SPEED,
-        .source    = OD2_SOURCE_UNKNOWN,
-        .int_value = config->keyboard_speed_rpm,
-    };
-    if (od2_keyboard_handle(&speed_command) == OD2_OK)
-        od2_control_settings_applied(&settings_, speed_command.type, config->keyboard_speed_rpm);
+    hand_child_lock_ = false;
+    od2_control_settings_restore_begin(&settings_, io->now_ms(), apply_restored_tray_speed);
+    if (settings_.tray_restore.state == OD2_TRAY_RESTORE_FAILED)
+        APP_LOGW(TAG, "Startup tray speed intent invalid rpm=%u", (unsigned)config->keyboard_speed_rpm);
     if (config->desk_speed_limit_valid) {
         const od2_command_t limit_command = {
             .type      = OD2_CMD_DESK_SPEED_LIMIT,
@@ -1123,6 +1165,7 @@ void od2_control_deactivate(void)
 {
     maintenance_active_ = false;
     od2_control_settings_online(&settings_, false);
+    od2_control_settings_restore_cancel(&settings_);
     od2_pressure_guard_stop();
     pressure_protection_suppressed_ = false;
     /* 停止控制组件时清除非随动 TOF 避障状态，避免下次启动误用旧样本。 */

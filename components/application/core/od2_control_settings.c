@@ -1,6 +1,12 @@
 /** @file od2_control_settings.c @brief 运行值与持久化依据分离，单槽事务结算。 */
 #include "od2_control_settings.h"
+#include "od2_product_limits.h"
 #include <stddef.h>
+
+enum {
+    TRAY_RESTORE_RETRY_MS     = 500U,
+    TRAY_RESTORE_MAX_ATTEMPTS = 5U,
+};
 
 static od2_scalar_value_t *scalar(od2_control_settings_t *settings, od2_command_type_t type)
 {
@@ -27,6 +33,59 @@ void od2_control_settings_init(
     }};
 }
 
+void od2_control_settings_restore_begin(
+    od2_control_settings_t *settings, uint32_t now_ms, od2_status_t (*apply)(const od2_command_t *command))
+{
+    /* 每次 prepare 已清状态，不能重复启动已终结的恢复。 */
+    if (settings->tray_restore.state != OD2_TRAY_RESTORE_IDLE)
+        return;
+    const uint16_t speed   = settings->scalars[OD2_SCALAR_TRAY_SPEED - 1U].durable;
+    settings->tray_restore = (od2_tray_restore_t){ .state           = OD2_TRAY_RESTORE_PENDING,
+                                                   .last_error      = OD2_ERR_NOT_FINISHED,
+                                                   .started_ms      = now_ms,
+                                                   .last_attempt_ms = 0U,
+                                                   .value           = speed,
+                                                   .apply           = apply };
+    if (!apply || speed == 0U || speed > OD2_KEYBOARD_MAX_SPEED_RPM) {
+        settings->tray_restore.state      = OD2_TRAY_RESTORE_FAILED;
+        settings->tray_restore.last_error = OD2_ERR_INVALID_ARG;
+    }
+}
+
+bool od2_control_settings_restore_step(od2_control_settings_t *settings, uint32_t now_ms, bool ready)
+{
+    od2_tray_restore_t *restore = &settings->tray_restore;
+    if (restore->state != OD2_TRAY_RESTORE_PENDING)
+        return false;
+    /* 等待回零没有作业/队列占用，不用任意启动时长判定失败；只限制实际受理尝试。 */
+    if (!ready || (restore->attempts && now_ms - restore->last_attempt_ms < TRAY_RESTORE_RETRY_MS))
+        return false;
+
+    const od2_command_t command = { .type      = OD2_CMD_KEYBOARD_SPEED,
+                                    .source    = OD2_SOURCE_UNKNOWN,
+                                    .int_value = restore->value };
+    ++restore->attempts;
+    restore->last_attempt_ms = now_ms;
+    restore->last_error      = restore->apply(&command);
+    if (restore->last_error == OD2_OK) {
+        restore->state = OD2_TRAY_RESTORE_APPLIED;
+        od2_control_settings_applied(settings, command.type, restore->value);
+        return true;
+    }
+    if (restore->last_error == OD2_ERR_NOT_SUPPORTED || restore->last_error == OD2_ERR_INVALID_ARG ||
+        restore->attempts >= TRAY_RESTORE_MAX_ATTEMPTS) {
+        restore->state = OD2_TRAY_RESTORE_FAILED;
+        return true;
+    }
+    return false;
+}
+
+void od2_control_settings_restore_cancel(od2_control_settings_t *settings)
+{
+    if (settings->tray_restore.state == OD2_TRAY_RESTORE_PENDING)
+        settings->tray_restore.state = OD2_TRAY_RESTORE_CANCELED;
+}
+
 void od2_control_settings_online(od2_control_settings_t *settings, bool online)
 {
     settings->online = online;
@@ -51,6 +110,8 @@ void od2_control_settings_applied(od2_control_settings_t *settings, od2_command_
     if (entry) {
         entry->applied       = value;
         entry->applied_valid = true;
+        if (type == OD2_CMD_KEYBOARD_SPEED && settings->tray_restore.state == OD2_TRAY_RESTORE_PENDING)
+            settings->tray_restore.state = OD2_TRAY_RESTORE_SUPERSEDED;
     }
 }
 

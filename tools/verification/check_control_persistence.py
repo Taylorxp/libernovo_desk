@@ -250,10 +250,19 @@ int main(void){
         diag=read_diag(c.type);
         assert(diag.save_attempted&&diag.save_error==OD2_OK&&!diag.pending&&!diag.dirty&&diag.saved_this_boot&&diag.restart_value==c.int_value);
     }
+    /* A user speed rejected by the domain does not supersede startup restore; real acceptance
+       does, even if the following persistence submission fails. */
+    od2_control_settings_restore_begin(&settings_,now_ms(),dispatch_command);
+    assert(settings_.tray_restore.state==OD2_TRAY_RESTORE_PENDING);
+    od2_command_t user_reject=make(OD2_CMD_KEYBOARD_SPEED,79,126);
+    dispatch_error=OD2_ERR_INVALID_STATE;
+    assert(!execute_command(&user_reject,true)&&settings_.tray_restore.state==OD2_TRAY_RESTORE_PENDING&&!queued);
+    dispatch_error=OD2_OK;
     /* Failed submit is not a durable success; a new action can retry without reapplying. */
     od2_command_t refused=make(OD2_CMD_KEYBOARD_SPEED,80,127),retry=make(refused.type,81,127);
     unsigned calls=dc;
     deny_submit=true;assert(execute_command(&refused,true)&&!queued&&terminal==OD2_ERR_INVALID_STATE&&ackerr==OD2_OK);
+    assert(settings_.tray_restore.state==OD2_TRAY_RESTORE_SUPERSEDED);
     od2_command_t repeat=refused;repeat.request_id=200;
     unsigned outcomes=fc;assert(!execute_command(&repeat,true)&&!queued&&ackerr==OD2_OK&&terminal_expected&&fc==outcomes+1&&terminal==OD2_ERR_INVALID_STATE&&lastid==repeat.request_id);
     od2_setting_diag_t diag=read_diag(refused.type);

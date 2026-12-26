@@ -26,9 +26,20 @@ typedef struct od2_setting_write {
     bool          publish;
 } od2_setting_write_t;
 
+typedef struct od2_tray_restore {
+    od2_tray_restore_state_t state;
+    od2_status_t             last_error; /**< 最近实际尝试的受理结果；尚未尝试为 NOT_FINISHED。 */
+    uint32_t                 started_ms;
+    uint32_t                 last_attempt_ms;
+    uint16_t                 value;
+    uint8_t                  attempts;
+    od2_status_t (*apply)(const od2_command_t *command);
+} od2_tray_restore_t;
+
 typedef struct od2_control_settings {
     od2_scalar_value_t  scalars[OD2_SCALAR_COUNT - 1U];
     od2_setting_write_t write;
+    od2_tray_restore_t  tray_restore;
     uint16_t            pending_value;
     bool                pending;
     bool                online;
@@ -39,6 +50,13 @@ typedef struct od2_control_settings {
 void od2_control_settings_init(
     od2_control_settings_t *settings, const od2_control_config_t *config,
     bool (*submit)(const od2_persist_request_t *request));
+/** @brief 启动时只登记本次恢复值，真正受理待设备就绪。 */
+void od2_control_settings_restore_begin(
+    od2_control_settings_t *settings, uint32_t now_ms, od2_status_t (*apply)(const od2_command_t *command));
+/** @brief 推进有界恢复；返回本次是否结算，ready 由 Core 真实状态和原业务门禁提供。 */
+bool od2_control_settings_restore_step(od2_control_settings_t *settings, uint32_t now_ms, bool ready);
+/** @brief 行政关闭时作废未结算的启动恢复，不提交任何设备命令。 */
+void od2_control_settings_restore_cancel(od2_control_settings_t *settings);
 /** @brief 仅 Control 设置持久化执行器可用性。 */
 void od2_control_settings_online(od2_control_settings_t *settings, bool online);
 /** @brief 对新动作标识，区分需受理、仅补写以及已持久化同值。 */
