@@ -23,6 +23,17 @@ typedef enum od2_work_slot {
 } od2_work_slot_t;
 /** @brief 时间戳为单调时钟低 32 位毫秒；成员应执行一个有界工作步骤后交回执行权。 */
 typedef void (*od2_work_step_t)(uint32_t now_ms);
+
+/** 静态成员定义，仅用于执行器装配与观察，不持有业务状态。 */
+typedef struct od2_work_member_spec {
+    const char *name;
+    const char *lane_name;
+    uint32_t    interval_ms;
+    bool        deadline_wakeup;
+} od2_work_member_spec_t;
+
+/** @brief 从唯一成员表读取诊断配置，无效成员返回 NULL。 */
+const od2_work_member_spec_t *od2_work_pool_member_spec(od2_work_slot_t id);
 typedef struct od2_work_stats {
     uint32_t calls, max_step_us, max_gap_ms;
 } od2_work_stats_t;

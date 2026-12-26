@@ -7,12 +7,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "od2_status.h"
+#include "od2_console_contract.h"
 
 struct osal_worker;
-
-/** 调试命令处理回调，参数为包含命令和参数的完整输入行。 */
-typedef void (*od2_console_command_handler_fn)(char *line);
 
 /** 原始字节处理器：返回 true 表示该字节已被二进制协议消费，不再进入文本行。 */
 typedef bool (*od2_console_byte_handler_fn)(uint8_t byte);
@@ -31,13 +28,6 @@ typedef uint32_t (*od2_console_protocol_service_fn)(void);
 
 /** @brief 组合阶段注册通常为 10 ms 的协议服务；仅诊断任务调用，不从定时器/ISR 写 USB。 */
 void od2_console_set_protocol_service(od2_console_protocol_service_fn service);
-
-/** 调试命令名称、帮助文本和处理回调。 */
-typedef struct od2_console_command {
-    const char                    *name;
-    const char                    *help;
-    od2_console_command_handler_fn handler;
-} od2_console_command_t;
 
 /** 在终端启动前注册一项命令。 */
 od2_status_t od2_console_register_command(const od2_console_command_t *command);

@@ -83,7 +83,8 @@ od2_status_t od2_keyboard_start(const od2_keyboard_driver_t *driver){
     assert(driver==&dummy);return launch(&od2_task_table[OD2_TASK_MOTOR].worker,OD2_TASK_MOTOR,MOTOR,degraded)?OD2_OK:OD2_FAIL;
 }
 void od2_keyboard_stop(void){running[OD2_TASK_MOTOR]=false;}
-od2_status_t od2_m0603_driver_adapter_register_console(void){mark(MOTOR_CONSOLE);return OD2_OK;}
+od2_status_t od2_console_register_command(const od2_console_command_t *command){(void)command;return OD2_OK;}
+od2_status_t od2_m0603_driver_adapter_register_console(od2_console_register_fn fn){assert(fn==od2_console_register_command);mark(MOTOR_CONSOLE);return OD2_OK;}
 od2_status_t od2_follow_service_start(void){mark(FOLLOW);return OD2_OK;}
 od2_status_t od2_control_register_console_commands(const od2_task_table_t *table){
     assert(table==&od2_tasks);mark(CONTROL_CONSOLE);return degraded?OD2_ERR_NO_MEM:OD2_OK;

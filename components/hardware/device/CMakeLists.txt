@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "od2_m0603_driver_adapter.c"
+        "od2_motor_console.c"
         "od2_desk_device.c"
         "od2_keypad_device.c"
         "od2_pressure_device.c"

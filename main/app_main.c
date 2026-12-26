@@ -7,6 +7,7 @@
 
 #include "app_log.h"
 #include "od2_ble.h"
+#include "od2_console.h"
 #include "od2_contracts.h"
 #include "od2_desk_service.h"
 #include "od2_device_adapters.h"
@@ -45,7 +46,8 @@ void app_main(void)
 
     od2_supervisor_record(OD2_COMPONENT_DESK, od2_desk_service_start(od2_desk_device()));
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_MOTOR);
-    od2_supervisor_record(OD2_COMPONENT_SYSTEM, od2_m0603_driver_adapter_register_console());
+    od2_supervisor_record(
+        OD2_COMPONENT_SYSTEM, od2_m0603_driver_adapter_register_console(od2_console_register_command));
     od2_supervisor_record(OD2_COMPONENT_FOLLOW, od2_follow_service_start());
     (void)od2_task_table_start_phase(&od2_tasks, OD2_TASK_PHASE_CONTROL);
     od2_supervisor_record(OD2_COMPONENT_HAND_CONTROLLER, od2_hand_controller_start(od2_keypad_device()));

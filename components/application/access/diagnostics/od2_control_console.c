@@ -319,14 +319,13 @@ static void handle_status_command(char *line)
             (unsigned long)route.closed, (unsigned long)route.discarded, (unsigned long)route.peak,
             (unsigned long)route.max_wait_ms, (unsigned long)route.coalesced);
     }
-    static const char *const workers[] = { "ota", "mesh", "prefs", "hand", "direct" };
     for (unsigned i = 0U; i < OD2_WORK_COUNT; i++) {
-        od2_work_stats_t member;
+        const od2_work_member_spec_t *spec = od2_work_pool_member_spec((od2_work_slot_t)i);
+        od2_work_stats_t              member;
         od2_work_pool_statistics((od2_work_slot_t)i, &member);
         printf(
-            "%s.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu\r\n", i >= OD2_WORK_HAND ? "od2_fast" : "od2_bg",
-            workers[i], (unsigned long)member.calls, (unsigned long)member.max_step_us,
-            (unsigned long)member.max_gap_ms);
+            "%s.%s: calls=%lu max_step_us=%lu max_gap_ms=%lu\r\n", spec->lane_name, spec->name,
+            (unsigned long)member.calls, (unsigned long)member.max_step_us, (unsigned long)member.max_gap_ms);
     }
     if (task_table_) {
         for (size_t i = 0; i < task_table_->count; ++i)

@@ -3,7 +3,7 @@
  * @brief 工厂终端只向 M0603 所有者提交已有的参数/诊断请求。
  */
 #include "od2_motor_console.h"
-#include "od2_console.h"
+#include "od2_console_contract.h"
 #include "od2_m0603_link.h"
 #include <stdio.h>
 #include <strings.h>
@@ -212,21 +212,23 @@ static const od2_console_command_t motorsave_command_ = {
 };
 
 /* 在控制台启动前注册驱动调试命令，任一注册失败即返回错误。 */
-od2_status_t od2_m0603_driver_adapter_register_console(void)
+od2_status_t od2_m0603_driver_adapter_register_console(od2_console_register_fn register_command)
 {
-    od2_status_t error = od2_console_register_command(&motorlog_command_);
+    if (!register_command)
+        return OD2_ERR_INVALID_ARG;
+    od2_status_t error = register_command(&motorlog_command_);
     /* 主动查询与已有驱动调试命令共用动态注册入口。 */
     if (error == OD2_OK) {
-        error = od2_console_register_command(&motorstatus_command_);
+        error = register_command(&motorstatus_command_);
     }
     if (error == OD2_OK) {
-        error = od2_console_register_command(&motorpid_command_);
+        error = register_command(&motorpid_command_);
     }
     if (error == OD2_OK) {
-        error = od2_console_register_command(&motorcfg_command_);
+        error = register_command(&motorcfg_command_);
     }
     if (error == OD2_OK) {
-        error = od2_console_register_command(&motorsave_command_);
+        error = register_command(&motorsave_command_);
     }
     return error;
 }

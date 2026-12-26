@@ -235,6 +235,13 @@ void osal_task_suspend(osal_task_handle_t h){assert(admin_stop&&!h&&here);here->
 void osal_delay_ticks(osal_ticks_t t){vTaskDelay(t);}
 int64_t osal_now_us(void){return esp_timer_get_time();}
 int main(void){
+    const od2_work_member_spec_t *hand=od2_work_pool_member_spec(OD2_WORK_HAND);
+    const od2_work_member_spec_t *direct_spec=od2_work_pool_member_spec(OD2_WORK_DIRECT);
+    assert(hand && hand->interval_ms==10 && hand->deadline_wakeup && !strcmp(hand->lane_name,"od2_fast"));
+    assert(direct_spec && direct_spec->interval_ms==1 && !direct_spec->deadline_wakeup);
+    assert(od2_work_pool_member_spec(OD2_WORK_PREFS)->interval_ms==0);
+    assert(!od2_work_pool_member_spec(OD2_WORK_COUNT));
+
     start_ms=UINT32_MAX-65; /* cross 32-bit millisecond rollover between press and release */
     assert(od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker) && od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker));
     assert(od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST].worker) && od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST].worker) && created==2);

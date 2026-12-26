@@ -7,9 +7,6 @@
 #include <assert.h>
 #include <limits.h>
 #include <stdatomic.h>
-enum {
-    HAND_TICK_MS = 10U
-};
 typedef struct work_member {
     od2_work_step_t  step;
     bool             active, closing;
@@ -21,6 +18,26 @@ typedef enum work_lane_id {
     WORK_LANE_FAST,
     WORK_LANE_COUNT
 } work_lane_id_t;
+
+/** 产品静态成员表：成员顺序、组、最小间隔和期限唤醒唯一来源。 */
+typedef struct work_spec {
+    work_lane_id_t lane;
+    od2_work_member_spec_t public;
+} work_spec_t;
+
+static const work_spec_t specs_[OD2_WORK_COUNT] = {
+    [OD2_WORK_OTA]    = { WORK_LANE_SLOW, { "ota", "od2_bg", 0U, false }      },
+    [OD2_WORK_MESH]   = { WORK_LANE_SLOW, { "mesh", "od2_bg", 0U, false }     },
+    [OD2_WORK_PREFS]  = { WORK_LANE_SLOW, { "prefs", "od2_bg", 0U, false }    },
+    [OD2_WORK_HAND]   = { WORK_LANE_FAST, { "hand", "od2_fast", 10U, true }   },
+    [OD2_WORK_DIRECT] = { WORK_LANE_FAST, { "direct", "od2_fast", 1U, false } },
+};
+
+/** @copydoc od2_work_pool_member_spec */
+const od2_work_member_spec_t *od2_work_pool_member_spec(od2_work_slot_t id)
+{
+    return (unsigned)id < OD2_WORK_COUNT ? &specs_[id].public : NULL;
+}
 
 typedef struct work_lane {
     const osal_worker_t *worker; /**< 仅装配生命周期绑定，之后保持地址稳定。 */
@@ -34,7 +51,7 @@ static osal_critical_t lock_ = OSAL_CRITICAL_INITIALIZER;
 /** @brief 固定成员的执行组。 @param id 合法成员编号。 @return 组状态。 */
 static work_lane_t *member_lane(od2_work_slot_t id)
 {
-    return &lanes_[id >= OD2_WORK_HAND ? WORK_LANE_FAST : WORK_LANE_SLOW];
+    return &lanes_[specs_[id].lane];
 }
 
 /** @brief 采样真正开始的到期成员；调度锁不跨业务步骤。 */
@@ -67,46 +84,53 @@ static void run_member(od2_work_slot_t id, uint32_t period)
     osal_critical_exit(&lock_);
 }
 
-/** @brief 唯一慢组线程：每轮之后最多等待一个轮询周期，通知仅用于提前唤醒。 */
-void od2_work_pool_slow_run(void *context)
+/** @brief 下一期限从实际开始时间计算，逾期仅推进一次。 */
+static uint32_t lane_wait(work_lane_id_t lane, uint32_t now, uint32_t idle_wait_ms)
 {
-    const osal_worker_t *worker = context;
-    while (atomic_load(&lanes_[WORK_LANE_SLOW].live)) {
-        for (unsigned i = OD2_WORK_OTA; i <= OD2_WORK_PREFS; ++i)
-            run_member((od2_work_slot_t)i, 0U);
-        osal_worker_heartbeat(worker);
-        (void)osal_task_notify_take(true, osal_ticks_from_ms(worker->period_ms));
+    uint32_t wait = idle_wait_ms;
+    for (unsigned i = 0U; i < OD2_WORK_COUNT; ++i) {
+        const work_spec_t *spec = &specs_[i];
+        if (spec->lane != lane || !spec->public.deadline_wakeup)
+            continue;
+        osal_critical_enter(&lock_);
+        const work_member_t *member = &members_[i];
+        if (member->step) {
+            const uint32_t gap    = now - member->last_ms;
+            const uint32_t period = spec->public.interval_ms;
+            if (!member->stats.calls || gap >= period)
+                wait = 0U;
+            else if (period - gap < wait)
+                wait = period - gap;
+        }
+        osal_critical_exit(&lock_);
     }
-}
-
-/** @brief 依据上一次实际开始而不是唤醒重置手控的 10ms 期限；过期只推进一次。 */
-static uint32_t hand_wait(uint32_t now, uint32_t idle_wait_ms)
-{
-    osal_critical_enter(&lock_);
-    const work_member_t *hand = &members_[OD2_WORK_HAND];
-    uint32_t             wait = idle_wait_ms;
-    if (hand->step) {
-        const uint32_t gap = now - hand->last_ms;
-        if (!hand->stats.calls || gap >= HAND_TICK_MS)
-            wait = 0;
-        else if (HAND_TICK_MS - gap < wait)
-            wait = HAND_TICK_MS - gap;
-    }
-    osal_critical_exit(&lock_);
     return wait;
 }
 
-/** @brief 手控先行；BLE 唤醒不加速手控采样，同一毫秒内也不重复运行 BLE。 */
-void od2_work_pool_fast_run(void *context)
+/** @brief 从静态表选择执行成员；每轮每成员最多推进一步。 */
+static void run_lane(const osal_worker_t *worker, work_lane_id_t lane)
 {
-    const osal_worker_t *worker = context;
-    while (atomic_load(&lanes_[WORK_LANE_FAST].live)) {
-        run_member(OD2_WORK_HAND, HAND_TICK_MS);
-        run_member(OD2_WORK_DIRECT, 1U);
+    while (atomic_load(&lanes_[lane].live)) {
+        for (unsigned i = 0U; i < OD2_WORK_COUNT; ++i) {
+            if (specs_[i].lane == lane)
+                run_member((od2_work_slot_t)i, specs_[i].public.interval_ms);
+        }
         osal_worker_heartbeat(worker);
-        const uint32_t wait = hand_wait((uint32_t)(osal_now_us() / 1000), worker->period_ms);
+        const uint32_t wait = lane_wait(lane, (uint32_t)(osal_now_us() / 1000), worker->period_ms);
         (void)osal_task_notify_take(true, osal_ticks_from_ms(wait));
     }
+}
+
+/** @brief 慢池任务入口。 */
+void od2_work_pool_slow_run(void *context)
+{
+    run_lane(context, WORK_LANE_SLOW);
+}
+
+/** @brief 快池任务入口，表内 Hand 顺序先于 Direct。 */
+void od2_work_pool_fast_run(void *context)
+{
+    run_lane(context, WORK_LANE_FAST);
 }
 
 /** @brief 装配上下文准备并启动同一静态执行器。 @param lane 组状态。 @param worker 表中资源行。 @param entry 预期入口。 @return 启动成功。 */
@@ -211,10 +235,7 @@ bool od2_work_pool_bind(od2_work_slot_t id, od2_work_step_t step)
     }
     osal_critical_exit(&lock_);
     if (ok) {
-        if (id >= OD2_WORK_HAND)
-            od2_work_pool_fast_kick();
-        else
-            od2_work_pool_kick();
+        osal_worker_kick(member_lane(id)->worker);
     }
     return ok;
 }

@@ -25,10 +25,10 @@
       }
     },
     "components/application/access/diagnostics/od2_control_console.c": {
-      "sha256": "6d3355e6991b6289daee00792febe1ac0a7948ba9c4a327f4c4b22d0a5e43538",
+      "sha256": "32bf28dcfdd7b2375434e60d50c35c34ed2cf6a8ae1fe01d9de9b63086e1621b",
       "findings": {
         "function:handle_keyboard_command": "文本命令解析位置/速度/加速度/回零等子命令，再提交到控制入口；保留用户命令拼写及参数含义。 只读同一 Exchange 观察；任务、队列诊断保持独立。",
-        "function:handle_status_command": "只读输出路由/池成员和装配层注入的完整任务表；逐行借用句柄读取剩余栈，避免诊断与静态 TCB 回收竞争。 本次抽取逐行任务资源/心跳诊断，原命令分发和状态查询保持，不在读取时改变心跳锁存。 本次把资源行数组及数量合并为只读任务表引用；增加阶段/组/回收序号输出，命令解析不变。 只读同一 Exchange 观察；任务、队列诊断保持独立。 新增状态提示合并计数；解析及任务诊断行为不变。"
+        "function:handle_status_command": "只读输出路由/池成员和装配层注入的完整任务表；逐行借用句柄读取剩余栈，避免诊断与静态 TCB 回收竞争。 本次抽取逐行任务资源/心跳诊断，原命令分发和状态查询保持，不在读取时改变心跳锁存。 本次把资源行数组及数量合并为只读任务表引用；增加阶段/组/回收序号输出，命令解析不变。 只读同一 Exchange 观察；任务、队列诊断保持独立。 新增状态提示合并计数；解析及任务诊断行为不变。 共享池名称与执行组由实际成员只读表提供。"
       }
     },
     "components/application/access/od2_hand_controller.c": {
