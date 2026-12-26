@@ -6,6 +6,7 @@ idf_component_register(
         "m0603_homing.c"
         "m0603_feedback.c"
         "m0603_motion.c"
+        "m0603_monitor.c"
         "m0603_config_sync.c"
         "m0603_transport.c"
         "m0603_link_mailbox.c"
