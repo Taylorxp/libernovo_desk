@@ -6,6 +6,7 @@
 #include "od2_control_console.h"
 #include "od2_control_task.h"
 #include "od2_device_adapters.h"
+#include "od2_device_diagnostics.h"
 #include "od2_io_tasks.h"
 #include "od2_keyboard.h"
 #include "od2_supervisor.h"
@@ -59,7 +60,8 @@ od2_status_t od2_task_owner_start_motor(const osal_worker_t *worker)
 /** @copydoc od2_task_owner_start_control */
 od2_status_t od2_task_owner_start_control(const osal_worker_t *worker)
 {
-    const od2_status_t registration = od2_control_register_console_commands(od2_tasks_print_diagnostics);
+    const od2_status_t registration =
+        od2_control_register_console_commands(od2_tasks_print_diagnostics, od2_device_diagnostics_read);
     od2_supervisor_record_step(OD2_BOOT_CONTROL_CONSOLE, registration);
     const od2_status_t error =
         registration == OD2_OK ? od2_control_task_prepare(worker, od2_pressure_device_read) : registration;

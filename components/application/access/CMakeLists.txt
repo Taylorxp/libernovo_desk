@@ -12,6 +12,7 @@ idf_component_register(
         "ble/od2_ble_tx.c"
         "diagnostics/od2_console.c"
         "diagnostics/od2_control_console.c"
+        "diagnostics/od2_diagnostic_console.c"
         "diagnostics/od2_serial_protocol.c"
         "od2_hand_controller.c"
         "od2_access_executor.c"

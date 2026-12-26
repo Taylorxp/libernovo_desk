@@ -38,6 +38,11 @@ typedef struct od2_work_member_spec {
 const od2_work_member_spec_t *od2_work_pool_member_spec(od2_work_slot_t id);
 typedef struct od2_work_stats {
     uint32_t calls, max_step_us, max_gap_ms, overruns;
+    uint32_t active_started_ms; /**< 在途步骤的开始时刻；active 为 true 时有效，低32位毫秒。 */
+    uint32_t last_start_ms;     /**< 最近完成步骤的开始时刻；calls 非零时有效，低32位毫秒。 */
+    bool     enabled;           /**< 固定成员当前已绑定，允许下一步入场。 */
+    bool     active;            /**< 已领取步骤但尚未返回（包含关闭入场后的排空阶段）。 */
+    bool     closing;           /**< 正在解绑并等待在途步骤结束。 */
 } od2_work_stats_t;
 
 /** @brief 统一管理器准备唯一后台任务，静态栈、固定优先级；重复调用返回已启动状态。 */
@@ -60,7 +65,7 @@ void od2_work_pool_unbind(od2_work_slot_t slot);
 void od2_work_pool_kick(void);
 /** @brief 快组独立唤醒；不能让 BLE 流量改变手控到期时刻。 */
 void od2_work_pool_fast_kick(void);
-/** @brief 读取单成员调用次数、最长步骤和相邻调度间隔，不包含 RF 时延。 */
+/** @brief 在现有成员锁内复制执行状态及统计；在途耗时不计入完成统计，不包含 RF 时延。 */
 void od2_work_pool_statistics(od2_work_slot_t slot, od2_work_stats_t *stats);
 /** @brief 返回后台任务的栈历史最低余量字节；未启动返回 0。 */
 uint32_t od2_work_pool_stack_free(void);

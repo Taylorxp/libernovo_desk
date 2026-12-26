@@ -12,8 +12,6 @@
 #include <stdatomic.h>
 typedef struct work_member {
     od2_work_step_t  step;
-    bool             active, closing;
-    uint32_t         last_ms;
     od2_work_stats_t stats;
 } work_member_t;
 typedef enum work_lane_id {
@@ -69,16 +67,18 @@ static void run_member(od2_work_slot_t id, uint32_t period)
     osal_critical_enter(&lock_);
     work_member_t  *member = &members_[id];
     od2_work_step_t step   = member->step;
-    if (step && member->stats.calls && now_ms - member->last_ms < period)
+    if (step && member->stats.calls && now_ms - member->stats.last_start_ms < period)
         step = NULL;
-    member->active = step != NULL;
+    member->stats.active = step != NULL;
+    if (step)
+        member->stats.active_started_ms = now_ms;
     osal_critical_exit(&lock_);
     if (!step)
         return;
     step(now_ms);
     const uint64_t elapsed = (uint64_t)(osal_now_us() - start_us);
     osal_critical_enter(&lock_);
-    const uint32_t gap = now_ms - member->last_ms;
+    const uint32_t gap = now_ms - member->stats.last_start_ms;
     if (member->stats.calls && gap > member->stats.max_gap_ms) {
         member->stats.max_gap_ms = gap;
     }
@@ -87,9 +87,10 @@ static void run_member(od2_work_slot_t id, uint32_t period)
     }
     if (elapsed > specs_[id].public.budget_us)
         ++member->stats.overruns;
-    member->last_ms = now_ms;
+    member->stats.last_start_ms = now_ms;
     member->stats.calls++;
-    member->active = false;
+    member->stats.active            = false;
+    member->stats.active_started_ms = 0U;
     osal_critical_exit(&lock_);
 }
 
@@ -104,7 +105,7 @@ static uint32_t lane_wait(work_lane_id_t lane, uint32_t now, uint32_t idle_wait_
         osal_critical_enter(&lock_);
         const work_member_t *member = &members_[i];
         if (member->step) {
-            const uint32_t gap    = now - member->last_ms;
+            const uint32_t gap    = now - member->stats.last_start_ms;
             const uint32_t period = spec->public.interval_ms;
             if (!member->stats.calls || gap >= period)
                 wait = 0U;
@@ -191,7 +192,8 @@ static work_lane_t *find_lane(const osal_worker_t *worker)
 static bool lane_empty(const work_lane_t *lane)
 {
     for (unsigned i = 0U; i < OD2_WORK_COUNT; ++i) {
-        if (member_lane((od2_work_slot_t)i) == lane && (members_[i].step || members_[i].active || members_[i].closing))
+        if (member_lane((od2_work_slot_t)i) == lane &&
+            (members_[i].step || members_[i].stats.active || members_[i].stats.closing))
             return false;
     }
     return true;
@@ -233,7 +235,8 @@ static bool bind_member(od2_work_slot_t id, od2_work_step_t step)
     }
     osal_critical_enter(&lock_);
     work_member_t *member = &members_[id];
-    const bool ok = atomic_load(&member_lane(id)->live) && !member->closing && !member->active && member->step == NULL;
+    const bool     ok =
+        atomic_load(&member_lane(id)->live) && !member->stats.closing && !member->stats.active && member->step == NULL;
     if (ok) {
         *member = (work_member_t){ .step = step };
     }
@@ -252,18 +255,18 @@ void od2_work_pool_unbind(od2_work_slot_t id)
     assert(!osal_worker_is_current(member_lane(id)->worker));
     osal_critical_enter(&lock_);
     work_member_t *member = &members_[id];
-    member->closing       = true;
+    member->stats.closing = true;
     member->step          = NULL;
-    bool active           = member->active;
+    bool active           = member->stats.active;
     osal_critical_exit(&lock_);
     while (active) {
         osal_delay_ticks(1);
         osal_critical_enter(&lock_);
-        active = member->active;
+        active = member->stats.active;
         osal_critical_exit(&lock_);
     }
     osal_critical_enter(&lock_);
-    member->closing = false;
+    member->stats.closing = false;
     osal_critical_exit(&lock_);
 }
 
@@ -271,7 +274,8 @@ void od2_work_pool_statistics(od2_work_slot_t id, od2_work_stats_t *out)
 {
     if ((unsigned)id < OD2_WORK_COUNT && out != NULL) {
         osal_critical_enter(&lock_);
-        *out = members_[id].stats;
+        *out         = members_[id].stats;
+        out->enabled = members_[id].step != NULL;
         osal_critical_exit(&lock_);
     }
 }

@@ -108,8 +108,9 @@ od2_status_t od2_serial_port_write_binary(const uint8_t *buf,size_t n,uint32_t t
 od2_status_t od2_console_register_command(const od2_console_command_t *command){(void)command;return OD2_OK;}
 od2_status_t od2_tray_device_register_console(od2_console_register_fn fn){assert(fn==od2_console_register_command);mark(MOTOR_CONSOLE);return OD2_OK;}
 od2_status_t od2_follow_service_start(void){mark(FOLLOW);return OD2_OK;}
-od2_status_t od2_control_register_console_commands(void (*diagnostics)(void)){
-    assert(diagnostics==od2_tasks_print_diagnostics);mark(CONTROL_CONSOLE);return degraded?OD2_ERR_NO_MEM:OD2_OK;
+void od2_device_diagnostics_read(od2_device_diagnostic_t *out){(void)out;}
+od2_status_t od2_control_register_console_commands(void (*diagnostics)(void),od2_device_diag_read_t read_devices){
+    assert(diagnostics==od2_tasks_print_diagnostics&&read_devices==od2_device_diagnostics_read);mark(CONTROL_CONSOLE);return degraded?OD2_ERR_NO_MEM:OD2_OK;
 }
 od2_status_t od2_control_task_prepare(const osal_worker_t *w,od2_pressure_read_t read){assert(read==od2_pressure_device_read);return launch(w,OD2_TASK_CONTROL,CONTROL,false)?OD2_OK:OD2_FAIL;}
 void od2_control_request_stop(void){}

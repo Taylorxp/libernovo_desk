@@ -1,8 +1,9 @@
 /**
  * @file od2_control_console.c
- * @brief 将 USB 终端命令转换为控制事件并输出系统状态。
+ * @brief 将 USB 终端命令转换为控制意图，并注册诊断入口。
  */
 #include "od2_control_console.h"
+#include "od2_diagnostic_console.h"
 
 #include <ctype.h>
 #include <stdbool.h>
@@ -15,10 +16,6 @@
 #include "od2_events.h"
 #include "od2_exchange.h"
 #include "od2_product_limits.h"
-#include "od2_supervisor.h"
-#include "osal_api.h"
-
-static void (*task_diagnostics_)(void);
 
 /* 从可修改输入行取出下一个空白分隔字段。 */
 static char *next_token(char **cursor)
@@ -74,9 +71,9 @@ static bool parse_integer(const char *text, long *value)
 }
 
 /* 输出一项命令是否成功进入系统通知。 */
-static void print_command_result(const char *name, bool accepted)
+static void print_command_result(const char *name, bool queued)
 {
-    printf("%s: %s\r\n", name, accepted ? "accepted" : "failed");
+    printf("%s: %s\r\n", name, queued ? "queued" : "rejected-at-ingress");
     fflush(stdout);
 }
 
@@ -161,8 +158,8 @@ static void handle_keyboard_command(char *line)
     if (operation != NULL && strcasecmp(operation, "follow-delta") == 0) {
         const char *delta_text = next_token(&cursor);
         long        delta_mm   = 0;
-        if (!parse_integer(delta_text, &delta_mm) || delta_mm < OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM ||
-            delta_mm > OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM) {
+        if (!parse_integer(delta_text, &delta_mm) || delta_mm < (long)OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MIN_MM ||
+            delta_mm > (long)OD2_KEYBOARD_FOLLOW_HEIGHT_DELTA_MAX_MM) {
             puts("usage: keyboard follow-delta <10..800>");
             return;
         }
@@ -243,85 +240,25 @@ static void handle_pressure_command(char *line)
 }
 
 /* 汇总桌面、小桌板、跟随、控制和服务状态。 */
-static void handle_status_command(char *line)
-{
-    (void)line;
-    od2_observation_t observation = { 0 };
-    (void)od2_exchange_read_view(&observation);
-    const od2_desk_snapshot_t     desk     = observation.desk;
-    const od2_keyboard_snapshot_t keyboard = observation.keyboard;
-    const od2_follow_status_t     follow   = observation.follow;
-    const od2_control_snapshot_t  control  = observation.control;
-    od2_system_snapshot_t         system   = { 0 };
-    (void)od2_supervisor_snapshot(&system);
-    printf(
-        "desk: online=%u moving=%u height=%ldmm target_valid=%u target=%ldmm err=0x%02x\r\n", desk.online, desk.moving,
-        (long)desk.height_mm, desk.target_valid, (long)desk.target_mm, desk.error_code);
-    printf("keypad: child_lock=%u\r\n", (unsigned)control.hand_child_lock);
-    printf(
-        "keyboard: online=%u moving=%u origin=%u limit=%u outer_limit=%u "
-        "position=%.1fmm target=%.1fmm velocity=%.1frpm current=%umA "
-        "speed_loop=%u current_loop=%u fault=0x%02x\r\n",
-        keyboard.online, keyboard.moving, keyboard.origin_valid, keyboard.limit_active, keyboard.outer_limit_reached,
-        (double)keyboard.position_mm, (double)keyboard.target_mm, (double)keyboard.velocity_rpm, keyboard.current_ma,
-        keyboard.speed_loop_active, keyboard.current_loop_active, keyboard.fault_code);
-    printf(
-        "keyboard_protection: iq_raw=%d iq_valid=%u stall_bus_current_raw=%u stall_level=%u "
-        "fault_latched=%u mode_failed=%u\r\n",
-        keyboard.iq_current_raw, keyboard.iq_current_valid, keyboard.speed_loop_stall_bus_current_raw,
-        (unsigned)keyboard.speed_loop_stall_level, keyboard.fault_latched, keyboard.mode_failed);
-    /* 压力膜遥测：原始值、滤波值、基准与档位来源于保护组件快照。 */
-    const od2_pressure_guard_snapshot_t pressure = observation.pressure;
-    printf(
-        "pressure_protection: raw_a=%d raw_b=%d filtered_a=%d filtered_b=%d base_a=%d base_b=%d "
-        "delta=%u level=%u\r\n",
-        pressure.raw_a, pressure.raw_b, pressure.filtered_a_raw, pressure.filtered_b_raw, pressure.baseline_a_raw,
-        pressure.baseline_b_raw, (unsigned)pressure.delta_raw,
-        (unsigned)od2_pressure_level_from_delta_raw(pressure.delta_raw));
-    printf(
-        "follow: state=%u enabled=%u delta=%umm cycle=%u\r\n", (unsigned)follow.state, follow.follow_enabled,
-        (unsigned)follow.follow_height_delta_mm, (unsigned)follow.cycle_active);
-    printf(
-        "gear: active=%u phase=%u status=%u target=%u\r\n", control.gear_sequence_active, control.gear_phase,
-        (unsigned)control.gear_action.status, control.gear_action.gear);
-    printf("components: ready=0x%04x failed=0x%04x\r\n", system.initialized_mask, system.failed_mask);
-    static const char *const routes[] = { "control", "direct", "mesh" };
-    for (unsigned i = 0U; i < OD2_ENDPOINT_COUNT; i++) {
-        od2_route_stats_t route;
-        od2_exchange_statistics((od2_endpoint_t)i, &route);
-        printf(
-            "exchange.%s: offered=%lu delivered=%lu full=%lu closed=%lu purged=%lu peak=%lu max_wait_ms=%lu "
-            "coalesced=%lu\r\n",
-            routes[i], (unsigned long)route.offered, (unsigned long)route.delivered, (unsigned long)route.full,
-            (unsigned long)route.closed, (unsigned long)route.discarded, (unsigned long)route.peak,
-            (unsigned long)route.max_wait_ms, (unsigned long)route.coalesced);
-    }
-    if (task_diagnostics_)
-        task_diagnostics_();
-    printf(
-        "resource: heap=%lu min_heap=%lu stack_free=%u\r\n", (unsigned long)osal_heap_free_bytes(OSAL_HEAP_DEFAULT),
-        (unsigned long)osal_heap_minimum_bytes(OSAL_HEAP_DEFAULT), (unsigned)osal_task_stack_high_water_mark(NULL));
-    fflush(stdout);
-}
-
 static const od2_console_command_t console_commands_[] = {
-    { "height",   "move desk to height in mm",                                        handle_height_command   },
-    { "desk",     "desk stop, retreat or gear run|save",                              handle_desk_command     },
-    { "keyboard", "position, stop, follow, follow-delta, stall-current, stall-level", handle_keyboard_command },
-    { "pressure", "level <1..3>, calibrate a|b pressure anti-collision",              handle_pressure_command },
-    { "status",   "show desk, keyboard, follow and resources",                        handle_status_command   },
+    { "height",   "move desk to height in mm",                                        handle_height_command        },
+    { "desk",     "desk stop, retreat or gear run|save",                              handle_desk_command          },
+    { "keyboard", "position, stop, follow, follow-delta, stall-current, stall-level", handle_keyboard_command      },
+    { "pressure", "level <1..3>, calibrate a|b pressure anti-collision",              handle_pressure_command      },
+    { "status",   "show desk, keyboard, follow and resources",                        od2_diagnostic_handle_status },
+    { "diag",     "show diagnostics: boot|timing|fault",                              od2_diagnostic_handle_diag   },
 };
 
 static bool commands_registered_;
 
-od2_status_t od2_control_register_console_commands(void (*diagnostics)(void))
+od2_status_t od2_control_register_console_commands(void (*diagnostics)(void), od2_device_diag_read_t device_read)
 {
-    if (!diagnostics)
+    if (!diagnostics || !device_read)
         return OD2_ERR_INVALID_ARG;
     if (commands_registered_) {
         return OD2_OK;
     }
-    task_diagnostics_ = diagnostics;
+    od2_diagnostic_console_bind(diagnostics, device_read);
     for (size_t index = 0U; index < sizeof(console_commands_) / sizeof(console_commands_[0]); ++index) {
         const od2_status_t error = od2_console_register_command(&console_commands_[index]);
         if (error != OD2_OK) {

@@ -4,8 +4,9 @@
  */
 #pragma once
 
+#include "od2_device_diagnostic_contract.h"
 #include "od2_status.h"
 #include <stddef.h>
 
-/** 注册桌面、键盘、档位、跟随和状态命令。 */
-od2_status_t od2_control_register_console_commands(void (*diagnostics)(void));
+/** @brief 注册业务及只读诊断命令，注入任务显示与设备诊断回调。 */
+od2_status_t od2_control_register_console_commands(void (*diagnostics)(void), od2_device_diag_read_t device_read);

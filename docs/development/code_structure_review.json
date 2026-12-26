@@ -23,9 +23,9 @@
       }
     },
     "components/application/access/diagnostics/od2_control_console.c": {
-      "sha256": "bc3f26e5bfad4d24bfec8a9884dbaf3f90ba3208f3024f2b362d2e42e751e2d0",
+      "sha256": "5ec0e48483b43f44e046b0623d6153d83312f492b7adee5809243360f48bb92c",
       "findings": {
-        "function:handle_keyboard_command": "文本命令解析位置/速度/加速度/回零等子命令，再提交到控制入口；保留用户命令拼写及参数含义。 只读同一 Exchange 观察；任务、队列诊断保持独立。 仅改用责任明确的产品参数/命令/模型头，生产函数与状态所有权保持。 已抽出全部任务/池专属诊断到 Tasks，Access 仅调用注入的打印回调。控制命令映射不变。"
+        "function:handle_keyboard_command": "小桌板文本命令词法解析、转成固定产品请求，业务执行和只读诊断已独立；原命令校验及单位保留。"
       }
     },
     "components/application/access/od2_hand_controller.c": {
