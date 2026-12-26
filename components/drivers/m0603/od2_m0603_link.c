@@ -709,7 +709,7 @@ static od2_status_t submit_command(const link_command_t *command, bool urgent)
     return OD2_OK;
 }
 
-od2_status_t od2_m0603_link_start(const osal_worker_t *worker)
+od2_status_t od2_m0603_link_prepare(const osal_worker_t *worker)
 {
     if (!worker || worker->entry != od2_m0603_link_run || (task_ && task_ != worker))
         return OD2_ERR_INVALID_ARG;
@@ -737,22 +737,20 @@ od2_status_t od2_m0603_link_start(const osal_worker_t *worker)
     last_command_target_mm_   = 0.0F;
     motion_deceleration_um_   = 0U;
     APP_LOGI(TAG, "Motion mailbox reset on start");
-    if (!osal_worker_start(task_, od2_m0603_link_run)) {
-        started_ = false;
-        drv_m0603b223_motor_deinit();
-        return OD2_ERR_NO_MEM;
-    }
     return OD2_OK;
 }
 
-void od2_m0603_link_stop(void)
+void od2_m0603_link_request_stop(void)
 {
     if (!started_) {
         return;
     }
     started_ = false;
     osal_worker_kick(task_);
-    osal_worker_join(task_);
+}
+
+void od2_m0603_link_release(void)
+{
     /* 通信任务已退出，丢弃尚未发送的查询，避免下次启动误发。 */
     osal_critical_enter(&lock_);
     status_query_pending_     = false;

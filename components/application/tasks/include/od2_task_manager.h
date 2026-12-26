@@ -19,16 +19,18 @@ typedef enum od2_task_phase {
     OD2_TASK_PHASE_COUNT
 } od2_task_phase_t;
 
-/** @brief 描述行持有静态资源，所有者回调负责原设备/服务准备与回滚。 */
+/** @brief 描述行持有静态资源，所有者回调仅准备、请求退出和释放资源；管理器实际创建/回收。 */
 typedef struct od2_task_descriptor {
     osal_worker_t worker;
-    od2_status_t (*start)(const osal_worker_t *worker);
-    bool (*stop)(const osal_worker_t *worker);
-    bool (*can_stop)(const osal_worker_t *worker); /**< 可选回收预检，不得改变状态。 */
-    uint8_t id;                                    /**< 稳定行编号，同时是诊断位。 */
-    uint8_t group;                                 /**< od2_task_group_t。 */
-    uint8_t phase;                                 /**< od2_task_phase_t。 */
-    uint8_t stop_rank;                             /**< 高值先释放；消费者先于其依赖。 */
+    od2_status_t (*prepare)(const osal_worker_t *worker);
+    bool (*request_stop)(const osal_worker_t *worker);
+    void (*release)(const osal_worker_t *worker);                     /**< 仅创建失败或等待真实退出后调用。 */
+    void (*report)(const osal_worker_t *worker, od2_status_t result); /**< 实际创建结果。 */
+    bool (*can_stop)(const osal_worker_t *worker);                    /**< 可选回收预检，不得改变状态。 */
+    uint8_t id;                                                       /**< 稳定行编号，同时是诊断位。 */
+    uint8_t group;                                                    /**< od2_task_group_t。 */
+    uint8_t phase;                                                    /**< od2_task_phase_t。 */
+    uint8_t stop_rank;                                                /**< 高值先释放；消费者先于其依赖。 */
 } od2_task_descriptor_t;
 
 /** @brief 生命周期协调者独占的阶段尝试位；失败也推进阶段，支持原降级启动。 */
@@ -42,6 +44,10 @@ typedef struct od2_task_table {
     od2_task_table_state_t      *state;
 } od2_task_table_t;
 
+/** @brief 管理器唯一实际创建入口：准备成功后创建，失败关闭并释放资源。 */
+od2_status_t od2_task_row_start(const od2_task_descriptor_t *row);
+/** @brief 管理器唯一实际回收入口：先请求退出，再等待真实退出，最后释放资源。 */
+bool od2_task_row_stop(const od2_task_descriptor_t *row);
 /** @brief 核对表完整性、栈、编号、阶段、回收顺序及行独立性。 @param table 不变表。 @return 合法。 */
 bool od2_task_table_validate(const od2_task_table_t *table);
 /** @brief 遍历指定阶段，独立启动未运行行；不跨过未经尝试的前序阶段。

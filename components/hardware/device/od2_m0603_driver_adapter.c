@@ -15,14 +15,14 @@
 static od2_status_t prv_start(void *context)
 {
     const osal_worker_t *const *slot = context;
-    return od2_m0603_link_start(*slot);
+    return od2_m0603_link_prepare(*slot);
 }
 
 /* 停止并释放 M0603 通信资源。 */
 static void prv_stop(void *context)
 {
     (void)context;
-    od2_m0603_link_stop();
+    od2_m0603_link_request_stop();
 }
 
 /* 将通用微米目标转换为 M0603 毫米目标。 */

@@ -23,3 +23,10 @@ bool od2_task_owner_stop_control(const osal_worker_t *worker);
 bool od2_task_owner_stop_tof(const osal_worker_t *worker);
 /** @brief 关闭 USB/D2 工作任务。 @param worker 静态任务行。 @return 已回收。 */
 bool od2_task_owner_stop_usb(const osal_worker_t *worker);
+
+/** @brief 统一回收确认后释放资源。 */
+void od2_task_owner_release_motor(const osal_worker_t *worker);
+void od2_task_owner_release_control(const osal_worker_t *worker);
+void od2_task_owner_release_tof(const osal_worker_t *worker);
+void od2_task_owner_release_usb(const osal_worker_t *worker);
+void od2_task_owner_report(const osal_worker_t *worker, od2_status_t result);

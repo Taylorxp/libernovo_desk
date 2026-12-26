@@ -64,11 +64,11 @@ static unsigned row_id(const osal_worker_t *row){
 static od2_status_t fixture_start(const osal_worker_t *row){
     unsigned id=row_id(row);start_order[start_count++]=id;
     if((int)id==reject_start)return OD2_ERR_NO_MEM;
-    return osal_worker_start(row,row->entry)?OD2_OK:OD2_ERR_NO_MEM;
+    return OD2_OK;
 }
 static bool fixture_stop(const osal_worker_t *row){
     unsigned id=row_id(row);if((int)id==reject_stop)return false;
-    stop_order[stop_count++]=id;configs[id].entry(configs[id].parameter);osal_worker_join(row);return true;
+    stop_order[stop_count++]=id;configs[id].entry(configs[id].parameter);return true;
 }
 static bool fixture_can_stop(const osal_worker_t *row){return (int)row_id(row)!=reject_preflight;}
 #define OD2_FIXTURE_START(worker) fixture_start(worker)

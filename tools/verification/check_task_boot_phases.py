@@ -43,12 +43,14 @@ static unsigned row_id(const osal_worker_t *worker){
 static bool launch(const osal_worker_t *worker,unsigned role,unsigned event,bool fail){
     assert(row_id(worker)==role && !running[role]);mark(event);
     if(fail)return false;
-    running[role]=true;return true;
+    return true;
 }
 void app_main(void);
 #define RUN(name) void name(void *ctx){(void)ctx;assert(!"no worker or device execution in composition test");}
 RUN(od2_work_pool_fast_run) RUN(od2_work_pool_slow_run) RUN(od2_m0603_link_run)
 RUN(od2_control_run) RUN(od2_tof_service_run) RUN(od2_console_run)
+bool osal_worker_start(const osal_worker_t *w,osal_task_entry_t expected){assert(w->entry==expected&&!running[row_id(w)]);running[row_id(w)]=true;return true;}
+void osal_worker_join(const osal_worker_t *w){assert(running[row_id(w)]);running[row_id(w)]=false;}
 bool osal_worker_running(const osal_worker_t *worker){return running[row_id(worker)];}
 bool osal_worker_read_health(const osal_worker_t *worker,osal_worker_health_t *out){*out=(osal_worker_health_t){.running=running[row_id(worker)]};return true;}
 bool osal_worker_is_current(const osal_worker_t *worker){(void)worker;return false;}
@@ -61,10 +63,10 @@ void od2_supervisor_record(od2_component_t component,od2_status_t status){
     if(status!=OD2_OK)++failures[component];
 }
 bool od2_exchange_start(void){mark(EXCHANGE);return true;}
-bool od2_work_pool_fast_start(const osal_worker_t *w){return launch(w,OD2_TASK_FAST,FAST,degraded);}
-bool od2_work_pool_start(const osal_worker_t *w){return launch(w,OD2_TASK_BACKGROUND,SLOW,false);}
+bool od2_work_pool_fast_prepare(const osal_worker_t *w){return launch(w,OD2_TASK_FAST,FAST,degraded);}
+bool od2_work_pool_prepare(const osal_worker_t *w){return launch(w,OD2_TASK_BACKGROUND,SLOW,false);}
 bool od2_work_pool_can_stop(const osal_worker_t *w){(void)w;return true;}
-bool od2_work_pool_stop(const osal_worker_t *w){running[row_id(w)]=false;return true;}
+bool od2_work_pool_request_stop(const osal_worker_t *w){(void)w;return true;}
 od2_status_t storage_backend_start(void){mark(STORE);return OD2_OK;}
 od2_platform_init_result_t od2_platform_init(void){
     mark(PLATFORM);return (od2_platform_init_result_t){.desk_uart=true,.tray_uart=true,.limit_gpio=true,.pressure_adc=true,.tray_bridge=true};
@@ -82,23 +84,27 @@ const od2_keyboard_driver_t *od2_m0603_driver_adapter_get(const osal_worker_t *w
 od2_status_t od2_keyboard_start(const od2_keyboard_driver_t *driver){
     assert(driver==&dummy);return launch(&od2_task_table[OD2_TASK_MOTOR].worker,OD2_TASK_MOTOR,MOTOR,degraded)?OD2_OK:OD2_FAIL;
 }
-void od2_keyboard_stop(void){running[OD2_TASK_MOTOR]=false;}
+void od2_keyboard_stop(void){}
+void od2_m0603_link_release(void){}
+void od2_control_release(void){}
+void od2_tof_service_release(void){}
+void od2_console_release(void){}
 od2_status_t od2_console_register_command(const od2_console_command_t *command){(void)command;return OD2_OK;}
 od2_status_t od2_m0603_driver_adapter_register_console(od2_console_register_fn fn){assert(fn==od2_console_register_command);mark(MOTOR_CONSOLE);return OD2_OK;}
 od2_status_t od2_follow_service_start(void){mark(FOLLOW);return OD2_OK;}
 od2_status_t od2_control_register_console_commands(const od2_task_table_t *table){
     assert(table==&od2_tasks);mark(CONTROL_CONSOLE);return degraded?OD2_ERR_NO_MEM:OD2_OK;
 }
-od2_status_t od2_control_start(const osal_worker_t *w,od2_pressure_read_t read){assert(read==od2_pressure_device_read);return launch(w,OD2_TASK_CONTROL,CONTROL,false)?OD2_OK:OD2_FAIL;}
-void od2_control_stop(void){running[OD2_TASK_CONTROL]=false;}
+od2_status_t od2_control_task_prepare(const osal_worker_t *w,od2_pressure_read_t read){assert(read==od2_pressure_device_read);return launch(w,OD2_TASK_CONTROL,CONTROL,false)?OD2_OK:OD2_FAIL;}
+void od2_control_request_stop(void){}
 od2_status_t od2_hand_controller_start(const od2_keypad_port_t *port){assert(port==&fake_keypad);mark(HAND);return OD2_OK;}
 od2_status_t od2_ble_start(void){mark(BLE);return OD2_OK;}
 od2_status_t od2_ble_register_console_commands(void){mark(BLE_CONSOLE);return OD2_OK;}
-od2_status_t od2_tof_service_start(const osal_worker_t *w){return launch(w,OD2_TASK_TOF,TOF,false)?OD2_OK:OD2_FAIL;}
-void od2_tof_service_stop(void){running[OD2_TASK_TOF]=false;}
+od2_status_t od2_tof_service_prepare(const osal_worker_t *w){return launch(w,OD2_TASK_TOF,TOF,false)?OD2_OK:OD2_FAIL;}
+void od2_tof_service_request_stop(void){}
 od2_status_t od2_serial_protocol_register(void){mark(D2);return OD2_OK;}
-od2_status_t od2_console_start(const osal_worker_t *w){return launch(w,OD2_TASK_USB,USB,false)?OD2_OK:OD2_FAIL;}
-void od2_console_stop(void){running[OD2_TASK_USB]=false;}
+od2_status_t od2_console_prepare(const osal_worker_t *w){return launch(w,OD2_TASK_USB,USB,false)?OD2_OK:OD2_FAIL;}
+void od2_console_request_stop(void){}
 void od2_ble_confirm_running_image(void){mark(CONFIRM);}
 int main(int argc,char **argv){
     (void)argv;degraded=argc>1;

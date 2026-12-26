@@ -234,6 +234,14 @@ void osal_task_delete(osal_task_handle_t h){assert(admin_stop&&h&&((recorded_tas
 void osal_task_suspend(osal_task_handle_t h){assert(admin_stop&&!h&&here);here->parked=true;}
 void osal_delay_ticks(osal_ticks_t t){vTaskDelay(t);}
 int64_t osal_now_us(void){return esp_timer_get_time();}
+static od2_status_t fixture_prepare(const osal_worker_t *w){
+    return (w==&od2_task_table[OD2_TASK_FAST].worker?od2_work_pool_fast_prepare(w):od2_work_pool_prepare(w))?OD2_OK:OD2_FAIL;
+}
+#define OD2_FIXTURE_START(w) fixture_prepare(w)
+#define OD2_FIXTURE_STOP(w) od2_work_pool_request_stop(w)
+#define OD2_FIXTURE_CAN_STOP(w) od2_work_pool_can_stop(w)
+static bool pool_start(const osal_worker_t *w){return od2_task_row_start(w==&od2_task_table[OD2_TASK_FAST].worker?&od2_task_table[OD2_TASK_FAST]:&od2_task_table[OD2_TASK_BACKGROUND])==OD2_OK;}
+static bool pool_stop(const osal_worker_t *w){return od2_task_row_stop(w==&od2_task_table[OD2_TASK_FAST].worker?&od2_task_table[OD2_TASK_FAST]:&od2_task_table[OD2_TASK_BACKGROUND]);}
 int main(void){
     const od2_work_member_spec_t *hand=od2_work_pool_member_spec(OD2_WORK_HAND);
     const od2_work_member_spec_t *direct_spec=od2_work_pool_member_spec(OD2_WORK_DIRECT);
@@ -243,8 +251,8 @@ int main(void){
     assert(!od2_work_pool_member_spec(OD2_WORK_COUNT));
 
     start_ms=UINT32_MAX-65; /* cross 32-bit millisecond rollover between press and release */
-    assert(od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker) && od2_work_pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker));
-    assert(od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST].worker) && od2_work_pool_fast_start(&od2_task_table[OD2_TASK_FAST].worker) && created==2);
+    assert(pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker) && pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker));
+    assert(pool_start(&od2_task_table[OD2_TASK_FAST].worker) && pool_start(&od2_task_table[OD2_TASK_FAST].worker) && created==2);
     assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);
     assert(od2_work_pool_bind(OD2_WORK_OTA,ota));
     assert(od2_work_pool_bind(OD2_WORK_MESH,mesh));
@@ -286,14 +294,14 @@ int main(void){
     assert(od2_work_pool_bind(OD2_WORK_DIRECT,direct));od2_work_pool_unbind(OD2_WORK_DIRECT);
     const osal_worker_t *fast=&od2_task_table[OD2_TASK_FAST].worker;
     const osal_worker_t *slow_row=&od2_task_table[OD2_TASK_BACKGROUND].worker;
-    assert(!od2_work_pool_can_stop(slow_row)&&!od2_work_pool_stop(slow_row)); /* clients still bound */
+    assert(!od2_work_pool_can_stop(slow_row)&&!pool_stop(slow_row)); /* clients still bound */
     assert(od2_work_pool_can_stop(fast));
-    admin_stop=true;assert(od2_work_pool_stop(fast)&&retired==1);admin_stop=false;
-    assert(!od2_work_pool_bind(OD2_WORK_DIRECT,direct) && od2_work_pool_fast_start(fast)&&created==3);
+    admin_stop=true;assert(pool_stop(fast)&&retired==1);admin_stop=false;
+    assert(!od2_work_pool_bind(OD2_WORK_DIRECT,direct) && pool_start(fast)&&created==3);
     assert(od2_work_pool_bind(OD2_WORK_DIRECT,direct));od2_work_pool_unbind(OD2_WORK_DIRECT);
     od2_work_pool_unbind(OD2_WORK_OTA);od2_work_pool_unbind(OD2_WORK_MESH);od2_work_pool_unbind(OD2_WORK_PREFS);
     assert(od2_work_pool_can_stop(slow_row));admin_stop=true;
-    assert(od2_work_pool_stop(slow_row)&&od2_work_pool_stop(fast)&&retired==3);admin_stop=false;
+    assert(pool_stop(slow_row)&&pool_stop(fast)&&retired==3);admin_stop=false;
     return 0;
 }
 
@@ -326,7 +334,7 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
     for h in ("od2_console.h","od2_m0603_link.h","od2_tof_service.h","osal_worker.h","od2_status.h"):
         args += ["-I",str(locate(h).parent)]
     exe=d/"fast-hand.exe"
-    subprocess.run(args+[str(COMP.parent/"main/od2_task_table.c"),str(locate("osal_worker.c"))]+[str(locate(n)) for n in names]+[str(d/"harness.c"),"-o",str(exe)],check=True,timeout=45)
+    subprocess.run(args+[str(COMP.parent/"main/od2_task_table.c"),str(locate("osal_worker.c")),str(locate("od2_task_manager.c"))]+[str(locate(n)) for n in names]+[str(d/"harness.c"),"-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real dual-pool workers + hand scan + exchange + paced BLE cursor: isolated lanes, wrap, "
       "wake storm, debounced release with full normal queue, no catch-up burst, in-flight drain/rebind, bound-client stop rejection, real pool exit/join/restart.")

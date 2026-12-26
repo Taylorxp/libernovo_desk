@@ -67,10 +67,12 @@ typedef struct od2_m0603_snapshot {
     od2_m0603_motion_failure_t motion_failure;      /**< 对应周期的持久失败结果。 */
 } od2_m0603_snapshot_t;
 
-od2_status_t od2_m0603_link_start(const struct osal_worker *worker);
+od2_status_t od2_m0603_link_prepare(const struct osal_worker *worker);
 /** @brief 产品任务表的执行入口。 @param context 当前只读 osal_worker_t 任务行；只能由调度器调用。 */
-void         od2_m0603_link_run(void *context);
-void         od2_m0603_link_stop(void);
+void od2_m0603_link_run(void *context);
+void od2_m0603_link_request_stop(void);
+/** @brief 仅在统一管理器确认执行入口退出或创建失败后清理资源。 */
+void         od2_m0603_link_release(void);
 od2_status_t od2_m0603_link_set_target_mm(float target_mm);
 /**
  * @brief 把随动目标与减速参数作为同一笔请求放入邮箱。

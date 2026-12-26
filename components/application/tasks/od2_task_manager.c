@@ -8,9 +8,9 @@ static bool row_valid(const od2_task_descriptor_t *row, size_t count)
 {
     const osal_worker_t *worker = &row->worker;
     const uintptr_t      base   = (uintptr_t)worker->stack;
-    return row->start && row->stop && row->id < count && row->stop_rank < count && row->group < OD2_TASK_GROUP_COUNT &&
-           row->phase < OD2_TASK_PHASE_COUNT && worker->name && worker->name[0] && worker->entry && worker->stack &&
-           worker->state && worker->stack_bytes && worker->period_ms &&
+    return row->prepare && row->request_stop && row->id < count && row->stop_rank < count &&
+           row->group < OD2_TASK_GROUP_COUNT && row->phase < OD2_TASK_PHASE_COUNT && worker->name && worker->name[0] &&
+           worker->entry && worker->stack && worker->state && worker->stack_bytes && worker->period_ms &&
            worker->heartbeat_timeout_ms < UINT32_C(0x80000000) &&
            (!worker->heartbeat_timeout_ms || worker->heartbeat_timeout_ms >= worker->period_ms) &&
            worker->stack_bytes % OSAL_STACK_ALIGNMENT == 0U && base % OSAL_STACK_ALIGNMENT == 0U &&
@@ -46,6 +46,41 @@ bool od2_task_table_validate(const od2_task_table_t *table)
     return phases == (UINT32_C(1) << OD2_TASK_PHASE_COUNT) - 1U;
 }
 
+/** @copydoc od2_task_row_start */
+od2_status_t od2_task_row_start(const od2_task_descriptor_t *row)
+{
+    if (!row || !row->prepare || !row->request_stop)
+        return OD2_ERR_INVALID_ARG;
+    if (osal_worker_running(&row->worker))
+        return OD2_OK;
+    const od2_status_t result = row->prepare(&row->worker);
+    if (result != OD2_OK)
+        return result;
+    if (osal_worker_start(&row->worker, row->worker.entry))
+        return OD2_OK;
+    /* 未创建工作者：仍需关闭入口，释放已准备的设备/静态业务资源。 */
+    if (row->request_stop(&row->worker) && row->release)
+        row->release(&row->worker);
+    return OD2_ERR_NO_MEM;
+}
+
+/** @copydoc od2_task_row_stop */
+bool od2_task_row_stop(const od2_task_descriptor_t *row)
+{
+    if (!row || !row->request_stop || osal_worker_is_current(&row->worker))
+        return false;
+    if (!osal_worker_running(&row->worker))
+        return true;
+    if (!row->request_stop(&row->worker))
+        return false;
+    osal_worker_join(&row->worker);
+    if (osal_worker_running(&row->worker))
+        return false;
+    if (row->release)
+        row->release(&row->worker);
+    return true;
+}
+
 /** @copydoc od2_task_table_start_phase */
 bool od2_task_table_start_phase(const od2_task_table_t *table, od2_task_phase_t phase)
 {
@@ -59,9 +94,14 @@ bool od2_task_table_start_phase(const od2_task_table_t *table, od2_task_phase_t 
         const od2_task_descriptor_t *row = &table->rows[i];
         if (row->phase != phase)
             continue;
-        if (!osal_worker_running(&row->worker) && row->start(&row->worker) != OD2_OK) {
-            success = false;
-            continue;
+        if (!osal_worker_running(&row->worker)) {
+            const od2_status_t result = od2_task_row_start(row);
+            if (row->report)
+                row->report(&row->worker, result);
+            if (result != OD2_OK) {
+                success = false;
+                continue;
+            }
         }
         osal_worker_health_t health;
         if (!osal_worker_read_health(&row->worker, &health) || !health.running)
@@ -97,7 +137,7 @@ bool od2_task_table_stop_group(const od2_task_table_t *table, od2_task_group_t g
         for (size_t i = 0U; i < table->count; ++i) {
             const od2_task_descriptor_t *row = &table->rows[i];
             if (row->group == group && row->stop_rank == rank - 1U && osal_worker_running(&row->worker)) {
-                if (!row->stop(&row->worker) || osal_worker_running(&row->worker))
+                if (!od2_task_row_stop(row))
                     return false; /* 发生非预期拒绝时保留余下依赖，允许回收调用者处理后重试。 */
                 break;
             }

@@ -160,11 +160,18 @@ od2_status_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t tim
     if(fail_next){fail_next=false;now_us+=10000;return OD2_FAIL;}
     return OD2_OK;
 }
+static od2_status_t fixture_prepare(const osal_worker_t *w){return od2_console_prepare(w);}
+static bool fixture_stop(const osal_worker_t *w){(void)w;od2_console_request_stop();return true;}
+static void fixture_release(const osal_worker_t *w){(void)w;od2_console_release();}
+#define OD2_FIXTURE_START(w) fixture_prepare(w)
+#define OD2_FIXTURE_STOP(w) fixture_stop(w)
+#define OD2_FIXTURE_RELEASE(w) fixture_release(w)
+#define OD2_FIXTURE_CAN_STOP(w) ((void)(w),true)
 static void run_session(void){
-    atomic_store(&waiting,false);assert(od2_console_start(&od2_task_table[OD2_TASK_USB].worker)==OD2_OK && installed);
+    atomic_store(&waiting,false);assert(od2_task_row_start(&od2_task_table[OD2_TASK_USB])==OD2_OK && installed);
     while(!atomic_load(&waiting))sched_yield();
-    od2_console_stop();assert(!installed && head==tail);
-    od2_console_stop();assert(joins==creates && closes==opens);
+    assert(od2_task_row_stop(&od2_task_table[OD2_TASK_USB]));assert(!installed && head==tail);
+    assert(od2_task_row_stop(&od2_task_table[OD2_TASK_USB]));assert(joins==creates && closes==opens);
 }
 int main(void){
     const od2_console_command_t cmd={"probe","test",probe};assert(od2_console_register_command(&cmd)==OD2_OK);
@@ -227,7 +234,7 @@ with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
     exe = tmp / "test.exe"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-pthread",
                     *[f"-I{d}" for d in includes], str(tmp / "test.c"), str(ROOT / "main/od2_task_table.c"),
-                    str(sources / "middleware/osal/src/osal_worker.c"),
+                    str(sources / "middleware/osal/src/osal_worker.c"), str(sources / "application/tasks/od2_task_manager.c"),
                     str(sources / "application/access/diagnostics/od2_serial_protocol.c"),
                     str(sources / "common/contracts/od2_contracts.c"), "-o", str(exe)], check=True)
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)

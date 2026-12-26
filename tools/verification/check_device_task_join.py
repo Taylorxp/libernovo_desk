@@ -69,29 +69,38 @@ UNUSED_BOOL(clear_fault,(void)) UNUSED_BOOL(query_status,(void)) UNUSED_BOOL(set
 UNUSED_BOOL(get_uart_log_enabled,(void)) UNUSED_BOOL(set_speed_pi,(uint8_t s,bool i,uint32_t v))
 UNUSED_BOOL(reset_speed_pi,(void)) UNUSED_BOOL(set_config_param,(od2_m0603_config_param_t p,int32_t v))
 UNUSED_BOOL(reset_config,(void)) UNUSED_BOOL(save_config,(void))
-static void (*stop_owner)(void);
-static void *end_owner(void *unused){(void)unused;stop_owner();return NULL;}
-static void test_owner(od2_task_role_t id, od2_status_t (*start)(const osal_worker_t *), void (*stop)(void)){
+static const od2_task_descriptor_t *owner_row;
+static od2_status_t (*prepare_owner)(const osal_worker_t *);
+static void (*stop_owner)(void),(*release_owner)(void);
+static od2_status_t fixture_prepare(const osal_worker_t *w){return prepare_owner(w);}
+static bool fixture_stop(const osal_worker_t *w){(void)w;stop_owner();return true;}
+static void fixture_release(const osal_worker_t *w){(void)w;release_owner();}
+#define OD2_FIXTURE_START(w) fixture_prepare(w)
+#define OD2_FIXTURE_STOP(w) fixture_stop(w)
+#define OD2_FIXTURE_RELEASE(w) fixture_release(w)
+#define OD2_FIXTURE_CAN_STOP(w) ((void)(w),true)
+static void *end_owner(void *unused){(void)unused;assert(od2_task_row_stop(owner_row));return NULL;}
+static void test_owner(od2_task_role_t id, od2_status_t (*start)(const osal_worker_t *), void (*stop)(void),void (*release)(void)){
     const osal_worker_t *r=&od2_task_table[id].worker; const unsigned base=deinit_calls, dbase=deletes;
     const unsigned initial_create=create_calls, initial_init=init_calls;
-    stop_owner=stop;
+    owner_row=&od2_task_table[id];prepare_owner=start;stop_owner=stop;release_owner=release;
     assert(start(&od2_task_table[OD2_TASK_USB].worker)==OD2_ERR_INVALID_ARG && init_calls==initial_init);
-    fail_init=true;assert(start(r)==OD2_FAIL && create_calls==initial_create);fail_init=false;
-    fail_create=true;assert(start(r)==OD2_ERR_NO_MEM && deinit_calls==base+1);fail_create=false;
-    assert(!osal_worker_running(r));stop();
+    fail_init=true;assert(od2_task_row_start(owner_row)==OD2_FAIL && create_calls==initial_create);fail_init=false;
+    fail_create=true;assert(od2_task_row_start(owner_row)==OD2_ERR_NO_MEM && deinit_calls==base+1);fail_create=false;
+    assert(!osal_worker_running(r));assert(od2_task_row_stop(owner_row));
     for(unsigned pass=0;pass<2;pass++){
         atomic_store(&in_io,false);atomic_store(&blocked,true);atomic_store(&observed_active,false);
-        assert(start(r)==OD2_OK && start(r)==OD2_OK);while(!atomic_load(&in_io))sched_yield();
+        assert(od2_task_row_start(owner_row)==OD2_OK && od2_task_row_start(owner_row)==OD2_OK);while(!atomic_load(&in_io))sched_yield();
         pthread_t stopper;assert(!pthread_create(&stopper,NULL,end_owner,NULL));
         while(!atomic_load(&observed_active))sched_yield();
         assert(deletes==dbase+pass && deinit_calls==base+1+pass && !osal_worker_running(r));
         atomic_store(&blocked,false);assert(!pthread_join(stopper,NULL));
-        assert(deletes==dbase+pass+1 && deinit_calls==base+pass+2 && !osal_worker_running(r));stop();
+        assert(deletes==dbase+pass+1 && deinit_calls==base+pass+2 && !osal_worker_running(r));assert(od2_task_row_stop(owner_row));
     }
 }
 int main(void){
-    test_owner(OD2_TASK_MOTOR,od2_m0603_link_start,od2_m0603_link_stop);
-    test_owner(OD2_TASK_TOF,od2_tof_service_start,od2_tof_service_stop);
+    test_owner(OD2_TASK_MOTOR,od2_m0603_link_prepare,od2_m0603_link_request_stop,od2_m0603_link_release);
+    test_owner(OD2_TASK_TOF,od2_tof_service_prepare,od2_tof_service_request_stop,od2_tof_service_release);
     assert(notifies==2 && deletes==4);return 0;
 }
 """
@@ -106,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix="od2-owner-join-") as td:
     exe=d/"join.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Werror","-Wno-unused-const-variable","-Wno-unused-variable","-pthread",
                     *[f"-I{i}" for i in incs], str(d/"test.c"),str(ROOT/"main/od2_task_table.c"),
-                    str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),
+                    str(C/"application/tasks/od2_task_manager.c"),str(C/"middleware/osal/src/osal_worker.c"), str(C/"drivers/m0603/od2_m0603_link.c"),
                     str(C/"hardware/device/od2_tof_service.c"),"-lm","-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real M0603/TOF owner rollback, idempotence and restart; deinit waits for paused bus/poll and actual worker exit.")

@@ -134,24 +134,20 @@ void od2_work_pool_fast_run(void *context)
 }
 
 /** @brief 装配上下文准备并启动同一静态执行器。 @param lane 组状态。 @param worker 表中资源行。 @param entry 预期入口。 @return 启动成功。 */
-static bool start_lane(work_lane_t *lane, const osal_worker_t *worker, osal_task_entry_t entry)
+static bool prepare_lane(work_lane_t *lane, const osal_worker_t *worker, osal_task_entry_t entry)
 {
     if (!worker || (lane->worker && lane->worker != worker) || worker->entry != entry)
         return false;
     if (!lane->worker)
         lane->worker = worker;
     atomic_store(&lane->live, true);
-    if (!osal_worker_start(worker, entry)) {
-        atomic_store(&lane->live, false);
-        return false;
-    }
     return true;
 }
 
-/** @copydoc od2_work_pool_fast_start */
-bool od2_work_pool_fast_start(const osal_worker_t *worker)
+/** @copydoc od2_work_pool_fast_prepare */
+bool od2_work_pool_fast_prepare(const osal_worker_t *worker)
 {
-    return start_lane(&lanes_[WORK_LANE_FAST], worker, od2_work_pool_fast_run);
+    return prepare_lane(&lanes_[WORK_LANE_FAST], worker, od2_work_pool_fast_run);
 }
 
 void od2_work_pool_fast_kick(void)
@@ -159,10 +155,10 @@ void od2_work_pool_fast_kick(void)
     osal_worker_kick(lanes_[WORK_LANE_FAST].worker);
 }
 
-/** @copydoc od2_work_pool_start */
-bool od2_work_pool_start(const osal_worker_t *worker)
+/** @copydoc od2_work_pool_prepare */
+bool od2_work_pool_prepare(const osal_worker_t *worker)
 {
-    return start_lane(&lanes_[WORK_LANE_SLOW], worker, od2_work_pool_slow_run);
+    return prepare_lane(&lanes_[WORK_LANE_SLOW], worker, od2_work_pool_slow_run);
 }
 
 void od2_work_pool_kick(void)
@@ -204,8 +200,8 @@ bool od2_work_pool_can_stop(const osal_worker_t *worker)
     return empty;
 }
 
-/** @copydoc od2_work_pool_stop */
-bool od2_work_pool_stop(const osal_worker_t *worker)
+/** @copydoc od2_work_pool_request_stop */
+bool od2_work_pool_request_stop(const osal_worker_t *worker)
 {
     work_lane_t *lane = find_lane(worker);
     if (!lane || osal_worker_is_current(worker))
@@ -218,8 +214,7 @@ bool od2_work_pool_stop(const osal_worker_t *worker)
     if (!empty)
         return false;
     osal_worker_kick(worker);
-    osal_worker_join(worker);
-    return !osal_worker_running(worker);
+    return true;
 }
 
 bool od2_work_pool_bind(od2_work_slot_t id, od2_work_step_t step)

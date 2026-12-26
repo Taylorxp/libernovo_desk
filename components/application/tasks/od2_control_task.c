@@ -21,7 +21,6 @@
 static const char          *TAG = "od2_control";
 static const osal_worker_t *task_;
 static atomic_bool          started_;
-static atomic_bool          thread_exited_;
 static bool                 persistence_online_;
 
 /** @brief 保持原单调时钟来源，毫秒低 32 位。 */
@@ -132,7 +131,6 @@ void od2_control_run(void *context)
         }
         osal_worker_heartbeat(worker);
     }
-    thread_exited_ = true;
 }
 
 /** @brief 启动前读取持久化业务值；原 NVS 记录与顺序不变。 */
@@ -156,8 +154,8 @@ static bool prepare(od2_pressure_read_t pressure_read)
     return od2_control_prepare(&config, &io_);
 }
 
-/** @copydoc od2_control_start */
-od2_status_t od2_control_start(const osal_worker_t *worker, od2_pressure_read_t pressure_read)
+/** @copydoc od2_control_task_prepare */
+od2_status_t od2_control_task_prepare(const osal_worker_t *worker, od2_pressure_read_t pressure_read)
 {
     if (!worker || worker->entry != od2_control_run || (task_ && task_ != worker))
         return OD2_ERR_INVALID_ARG;
@@ -169,29 +167,23 @@ od2_status_t od2_control_start(const osal_worker_t *worker, od2_pressure_read_t 
         return OD2_ERR_INVALID_ARG;
     persistence_online_ = start_persistence();
     od2_exchange_open(OD2_ENDPOINT_CONTROL, true);
-    thread_exited_ = false;
-    started_       = true;
+    started_ = true;
     od2_control_activate(persistence_online_);
-    if (!osal_worker_start(task_, od2_control_run)) {
-        started_ = false;
-        stop_persistence();
-        od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
-        return OD2_ERR_NO_MEM;
-    }
     return OD2_OK;
 }
 
-/** @copydoc od2_control_stop */
-void od2_control_stop(void)
+/** @copydoc od2_control_request_stop */
+void od2_control_request_stop(void)
 {
     if (!started_)
         return;
     started_ = false;
     od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
-    while (!thread_exited_)
-        osal_delay_ticks(1);
+}
+
+void od2_control_release(void)
+{
     stop_persistence();
-    osal_worker_join(task_);
     od2_control_deactivate();
     od2_exchange_open(OD2_ENDPOINT_CONTROL, false);
 }

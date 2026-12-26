@@ -13,7 +13,14 @@ START(fast) START(background) START(motor) START(control) START(tof) START(usb)
 STOP(motor) STOP(control) STOP(tof) STOP(usb)
 #ifndef OD2_TEST_REAL_POOLS
 bool od2_work_pool_can_stop(const osal_worker_t *worker){return OD2_FIXTURE_CAN_STOP(worker);}
-bool od2_work_pool_stop(const osal_worker_t *worker){return OD2_FIXTURE_STOP(worker);}
+bool od2_work_pool_request_stop(const osal_worker_t *worker){return OD2_FIXTURE_STOP(worker);}
 #endif
+#ifndef OD2_FIXTURE_RELEASE
+#define OD2_FIXTURE_RELEASE(worker) ((void)(worker))
+#endif
+#define RELEASE(name) void od2_task_owner_release_##name(const osal_worker_t *worker){OD2_FIXTURE_RELEASE(worker);}
+RELEASE(motor) RELEASE(control) RELEASE(tof) RELEASE(usb)
+void od2_task_owner_report(const osal_worker_t *w, od2_status_t result){(void)w;(void)result;}
+#undef RELEASE
 #undef START
 #undef STOP

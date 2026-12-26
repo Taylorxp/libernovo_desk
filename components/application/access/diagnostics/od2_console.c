@@ -29,8 +29,6 @@ static size_t                          command_count_;
 static od2_console_byte_handler_fn     byte_handler_;
 static od2_console_protocol_control_fn protocol_control_;
 static od2_console_protocol_service_fn protocol_service_;
-static osal_semaphore_storage_t        exit_store_;
-static osal_semaphore_handle_t         exit_;
 static const osal_worker_t            *task_;
 static atomic_bool                     started_;
 
@@ -212,7 +210,6 @@ void od2_console_run(void *context)
     if (protocol_control_ != NULL) {
         (void)protocol_control_(false);
     }
-    (void)osal_semaphore_give(exit_);
     /* 返回统一入口后由它确认退出并自挂起。 */
 }
 
@@ -251,7 +248,7 @@ od2_status_t od2_console_register_command(const od2_console_command_t *command)
     return OD2_OK;
 }
 
-od2_status_t od2_console_start(const osal_worker_t *worker)
+od2_status_t od2_console_prepare(const osal_worker_t *worker)
 {
     if (!worker || worker->entry != od2_console_run || (task_ && task_ != worker))
         return OD2_ERR_INVALID_ARG;
@@ -263,31 +260,20 @@ od2_status_t od2_console_start(const osal_worker_t *worker)
     if (od2_serial_port_start() != OD2_OK) {
         return OD2_FAIL;
     }
-    if (exit_ == NULL) {
-        exit_ = osal_binary_semaphore_create_static(&exit_store_);
-    }
-    if (exit_ == NULL) {
-        od2_serial_port_stop();
-        return OD2_ERR_NO_MEM;
-    }
     started_ = true;
-    if (!osal_worker_start(task_, od2_console_run)) {
-        started_ = false;
-        od2_serial_port_stop();
-        return OD2_ERR_NO_MEM;
-    }
     return OD2_OK;
 }
 
-void od2_console_stop(void)
+void od2_console_request_stop(void)
 {
     if (!started_) {
         return;
     }
     assert(!osal_worker_is_current(task_));
     started_ = false;
-    (void)osal_semaphore_take(exit_, osal_max_delay());
-    /* 双核上退出信号可能先于自挂起被观察到。等待挂起，避免重启复用尚在另一核运行的静态栈。 */
-    osal_worker_join(task_);
+}
+
+void od2_console_release(void)
+{
     od2_serial_port_stop();
 }

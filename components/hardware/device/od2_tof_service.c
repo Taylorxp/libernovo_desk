@@ -67,7 +67,7 @@ void od2_tof_service_run(void *context)
     /* 返回统一入口后由它确认退出并自挂起。 */
 }
 
-od2_status_t od2_tof_service_start(const osal_worker_t *worker)
+od2_status_t od2_tof_service_prepare(const osal_worker_t *worker)
 {
     if (!worker || worker->entry != od2_tof_service_run || (task_ && task_ != worker))
         return OD2_ERR_INVALID_ARG;
@@ -92,21 +92,19 @@ od2_status_t od2_tof_service_start(const osal_worker_t *worker)
     }
     osal_critical_exit(&lock_);
     started_ = true;
-    if (!osal_worker_start(task_, od2_tof_service_run)) {
-        started_ = false;
-        drv_gp2ap04vt_deinit();
-        return OD2_ERR_NO_MEM;
-    }
     return OD2_OK;
 }
 
-void od2_tof_service_stop(void)
+void od2_tof_service_request_stop(void)
 {
     if (!started_) {
         return;
     }
     started_ = false;
-    osal_worker_join(task_);
+}
+
+void od2_tof_service_release(void)
+{
     drv_gp2ap04vt_deinit();
 }
 

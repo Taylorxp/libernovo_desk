@@ -19,9 +19,9 @@
       }
     },
     "components/application/access/diagnostics/od2_console.c": {
-      "sha256": "33ac05ba9e5dc5ca4c2958847e5f912f32ed4d416296b32b5f7adf8c4fe79099",
+      "sha256": "120ea18a79123e4b982d6fec6637e3a06e2197a4c8d83a5adf5032f49eb3e9d0",
       "findings": {
-        "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。 本次仅改等待参数来源和开始下一轮前的心跳记录，不新增可变静态变量。"
+        "state": "注册表和固定协议回调在组合阶段设置；一个 USB 线程先按 D2 期限推进遥测，再读取并分派一个字节。静态退出信号配合跨核挂起确认，停止时不拆除在途驱动。 本次仅改等待参数来源和开始下一轮前的心跳记录，不新增可变静态变量。 移除重复退出信号量，生命周期拆成 prepare/request_stop/release；USB 行编辑、D2 时序与退出时关协议保持；统一管理器在 OSAL 确认真实退出后释放 USB。"
       }
     },
     "components/application/access/diagnostics/od2_control_console.c": {
@@ -58,9 +58,9 @@
       }
     },
     "components/hardware/device/od2_m0603_driver_adapter.c": {
-      "sha256": "74f60c13835f7206df1095982f8e2d1cdcdffaf37992f44e50178d3a18366edd",
+      "sha256": "6b3d8b336e4890acae6d2eff27c211a4bc3e71ff216b843ed1287f828709752f",
       "findings": {
-        "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。 复核：目标换算、快照翻译和硬件操作表不变；状态类型与原整数 ABI 相同。 仅把机械常量的 include 改为 od2_mechanics.h，数值和函数不变。"
+        "function:prv_get_snapshot": "把 M0603 链路反馈、堵转和故障原因逐项转换为上层快照；此处字段多但不修改设备内部状态。 复核：目标换算、快照翻译和硬件操作表不变；状态类型与原整数 ABI 相同。 仅把机械常量的 include 改为 od2_mechanics.h，数值和函数不变。 启动仅准备通信资源，停机只关闭通信入口，统一 Tasks 等待退出后释放；反馈转换不变。"
       }
     },
     "components/hardware/device/od2_tof_service.c": {
@@ -128,13 +128,13 @@
       }
     },
     "components/drivers/m0603/od2_m0603_link.c": {
-      "sha256": "960fb117693d7a0969804497de5f36a383bd6000f5d7e7a6d92b666d08bf4f0a",
+      "sha256": "101f920c659d38830109c5fe3c7941e30ce8570a5e87fd1859c1a09ad5c33e4f",
       "findings": {
-        "function:update_snapshot": "从电机实例取配置和遥测，锁内更新跨任务副本，再作日志；保持读取者无法改变 UART 状态。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。",
-        "function:update_speed_loop_progress_stall": "按实际运动、观测到的原始位置和时间窗判断速度环进度堵转，需保留 A 的启动宽限和制动结果。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。",
-        "function:execute_command": "唯一链路任务消费紧急/普通设备命令，转换到运动、回零、驱动参数和故障控制；不由 BLE/Control 直接写串口。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。",
-        "state": "通信邮箱、保护与轴反馈仍由 M0603 管理；只借入装配层选定的静态任务行，模块不持有 TCB、栈或优先级。 本次只把原 10 ms 轮询等待改由只读任务行提供，完整设备轮询及保护推进后记录心跳，静态变量集合与设备保护逻辑不变。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。",
-        "file": "M0603 通信所有者及其就地运动保护不可抢占性拆成多个写者；保留调度隔离，时序/最大等待交给台架。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。"
+        "function:update_snapshot": "从电机实例取配置和遥测，锁内更新跨任务副本，再作日志；保持读取者无法改变 UART 状态。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。 只分离准备、关入场与停机释放，实际创建/等待移入统一 Tasks；运动循环、邮箱、阻塞检测与配置保存行为不变。",
+        "function:update_speed_loop_progress_stall": "按实际运动、观测到的原始位置和时间窗判断速度环进度堵转，需保留 A 的启动宽限和制动结果。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。 只分离准备、关入场与停机释放，实际创建/等待移入统一 Tasks；运动循环、邮箱、阻塞检测与配置保存行为不变。",
+        "function:execute_command": "唯一链路任务消费紧急/普通设备命令，转换到运动、回零、驱动参数和故障控制；不由 BLE/Control 直接写串口。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。 只分离准备、关入场与停机释放，实际创建/等待移入统一 Tasks；运动循环、邮箱、阻塞检测与配置保存行为不变。",
+        "state": "通信邮箱、保护与轴反馈仍由 M0603 管理；只借入装配层选定的静态任务行，模块不持有 TCB、栈或优先级。 本次只把原 10 ms 轮询等待改由只读任务行提供，完整设备轮询及保护推进后记录心跳，静态变量集合与设备保护逻辑不变。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。 只分离准备、关入场与停机释放，实际创建/等待移入统一 Tasks；运动循环、邮箱、阻塞检测与配置保存行为不变。",
+        "file": "M0603 通信所有者及其就地运动保护不可抢占性拆成多个写者；保留调度隔离，时序/最大等待交给台架。 仅把机械常量的 include 从私有板卡头改为 od2_mechanics.h，数值、全部函数与状态不变。 只分离准备、关入场与停机释放，实际创建/等待移入统一 Tasks；运动循环、邮箱、阻塞检测与配置保存行为不变。"
       }
     },
     "components/drivers/m0603/m0603b223_proto.c": {
