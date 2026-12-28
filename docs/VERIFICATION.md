@@ -206,3 +206,5 @@ ESP-IDF 6.0.3 全新构建（1,388 步）及 8 套主机回归通过，含 99 �
 - ESP-IDF 6.0.3 正常构建、B 风格检查、36 套正式 Host 回归通过，254 个无 SDK 编译变体通过。主机差分保留 99 个 NVS 操作及 v2..v13 电机配置历史记录；Legacy/DeskMessage 字节、控制/回零/压力等真实路径的历史比较全部通过，仅在测试端转换旧源码名字。
 - 普通构建 app bin 945,776 B，与 4c2108e 正常构建大小相同；分区镜像 SHA-256 仍为 f6ab62d5812a25b53c76179a36823664ae673224f16cf0e7aea27377f9e6722b。6 个应用工作者、34,816 B 静态任务栈预算及资源/协议配置不变；版本、符号、日志名称变更会导致二进制字节不同。
 - 现行边界详见 [命名规范](development/module_naming.md)，旧外部线协议、NVS namespace/key/格式和产品身份保持。HTML 双页及六幅 SVG 重新生成，同步所有现行源码引用。未烧录及实机 P5 验收。
+
+身份归一补充：现行型号、硬件版本、设备 ID 格式统一由 [身份契约](../components/middleware/desk_ble_protocol/include/desk_ble_identity.h) 定义。新增 [真实身份差分](../tools/verification/check_ble_identity.py) 使用 d093cbf 原编码器，对 256 个 MAC 格式向量、1026 个编码容量与版本可用性向量逐字节比较；状态和输出长度、错误返回一致。ESP-IDF 6.0.3 编译及全部 37 套 Host 通过，应用普通构建 945,776 B；无新任务或平台依赖。

@@ -179,11 +179,15 @@ app_status_t ble_direct_protocol_encode_identity(uint8_t *bytes, size_t capacity
     const protobuf_field_t device_field   = { .number = 3U,
                                               .data   = (const uint8_t *)device_id_,
                                               .length = strlen(device_id_) };
-    const protobuf_field_t model_field    = { .number = 4U, .data = (const uint8_t *)"liber_od2", .length = 9U };
+    const protobuf_field_t model_field    = { .number = 4U,
+                                              .data   = (const uint8_t *)DESK_BLE_IDENTITY_EXPECTED_MODEL,
+                                              .length = sizeof(DESK_BLE_IDENTITY_EXPECTED_MODEL) - 1U };
     const protobuf_field_t version_field  = { .number = 5U,
                                               .data   = (const uint8_t *)version,
                                               .length = strlen(version) };
-    const protobuf_field_t hardware_field = { .number = 6U, .data = (const uint8_t *)"OD2_KEYBOARD", .length = 12U };
+    const protobuf_field_t hardware_field = { .number = 6U,
+                                              .data   = (const uint8_t *)DESK_BLE_IDENTITY_HARDWARE_REVISION,
+                                              .length = sizeof(DESK_BLE_IDENTITY_HARDWARE_REVISION) - 1U };
     const protobuf_field_t boot_field = { .number = 8U, .data = (const uint8_t *)boot_id_, .length = strlen(boot_id_) };
     bool                   ok         = write_varint(&writer, (1U << 3U) | 0U) && write_varint(&writer, 1U) &&
               write_varint(&writer, (2U << 3U) | 0U) && write_varint(&writer, 2U) &&
@@ -830,7 +834,7 @@ app_status_t ble_direct_protocol_start(void)
     uint8_t mac[6]                   = { 0 };
     (void)platform_bt_address(mac);
     (void)snprintf(
-        device_id_, sizeof(device_id_), "liber_od2_%02X%02X%02X%02X%02X%02X", (unsigned)mac[0], (unsigned)mac[1],
+        device_id_, sizeof(device_id_), DESK_BLE_IDENTITY_DEVICE_ID_FORMAT, (unsigned)mac[0], (unsigned)mac[1],
         (unsigned)mac[2], (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
     (void)snprintf(boot_id_, sizeof(boot_id_), "%016llx", (unsigned long long)platform_boot_nonce());
     if (!ble_ota_jobs_start()) {
