@@ -15,8 +15,8 @@
 #include "tof_service.h"
 #include "tray_device.h"
 
-static const char *TAG = "app_main";
-static bool        tray_store_started_;
+static const char *const TAG = "app_main";
+static bool              tray_store_started_;
 
 /** @copydoc app_task_owner_start_fast */
 app_status_t app_task_owner_start_fast(const osal_worker_t *worker)

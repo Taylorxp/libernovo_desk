@@ -21,13 +21,18 @@ enum {
     GN1650_DIGIT_COUNT      = 4U,
 };
 
-static const char *TAG = "gn1650";
-static bool        started_;
-static bool        display_valid_;
-static char        display_text_[3];
-static uint8_t     decimal_point_mask_;
-static uint32_t    read_failure_count_;
-static uint32_t    unknown_key_count_;
+static const char *const TAG = "gn1650";
+/** @brief 手控器驱动的启动、显示缓存与读键诊断计数。 */
+typedef struct gn1650_context {
+    uint32_t read_failure_count;
+    uint32_t unknown_key_count;
+    char     display_text[3];
+    uint8_t  decimal_point_mask;
+    bool     started;
+    bool     display_valid;
+} gn1650_context_t;
+
+static gn1650_context_t gn1650_context_;
 
 /* 产生两线协议起始条件。 */
 static void bus_start(void)
@@ -115,7 +120,7 @@ static uint8_t digit_command(uint8_t index)
 /* 按旧工程时序初始化总线、清四位 RAM 并打开显示。 */
 app_status_t drv_gn1650_start(void)
 {
-    if (started_) {
+    if (gn1650_context_.started) {
         return APP_OK;
     }
     if (!bsp_keypad_init()) {
@@ -134,12 +139,12 @@ app_status_t drv_gn1650_start(void)
         bsp_keypad_deinit();
         return APP_FAIL;
     }
-    started_       = true;
-    display_valid_ = true;
-    memcpy(display_text_, "   ", sizeof(display_text_));
-    decimal_point_mask_ = 0U;
-    read_failure_count_ = 0U;
-    unknown_key_count_  = 0U;
+    gn1650_context_.started       = true;
+    gn1650_context_.display_valid = true;
+    memcpy(gn1650_context_.display_text, "   ", sizeof(gn1650_context_.display_text));
+    gn1650_context_.decimal_point_mask = 0U;
+    gn1650_context_.read_failure_count = 0U;
+    gn1650_context_.unknown_key_count  = 0U;
     APP_LOGI(TAG, "Keypad initialized");
     return APP_OK;
 }
@@ -147,11 +152,11 @@ app_status_t drv_gn1650_start(void)
 /* 关闭显示并释放两线 GPIO。 */
 void drv_gn1650_stop(void)
 {
-    if (started_) {
+    if (gn1650_context_.started) {
         (void)write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_OFF);
     }
-    started_       = false;
-    display_valid_ = false;
+    gn1650_context_.started       = false;
+    gn1650_context_.display_valid = false;
     bsp_keypad_deinit();
 }
 
@@ -232,16 +237,16 @@ static uint8_t digit_segment_with_point(char value, bool is_decimal_point)
 /* 写入三位显示和固定为零的第四位 RAM，并按掩码点亮小数点。 */
 app_status_t drv_gn1650_display_text(const char text[3], uint8_t decimal_point_mask)
 {
-    if (!started_ || text == NULL) {
+    if (!gn1650_context_.started || text == NULL) {
         return APP_ERR_INVALID_STATE;
     }
     const uint8_t point_mask = (uint8_t)(decimal_point_mask & 0x07U);
     // 缓存同时比较文本和小数点掩码，避免小数点变化被去重逻辑吞掉。
-    if (display_valid_ && decimal_point_mask_ == point_mask &&
-        memcmp(display_text_, text, sizeof(display_text_)) == 0) {
+    if (gn1650_context_.display_valid && gn1650_context_.decimal_point_mask == point_mask &&
+        memcmp(gn1650_context_.display_text, text, sizeof(gn1650_context_.display_text)) == 0) {
         return APP_OK;
     }
-    display_valid_ = false;
+    gn1650_context_.display_valid = false;
     // 先按掩码生成三位段码，第四位 RAM 保持 0，DIG4 只作按键公共基线。
     const uint8_t segments[3] = {
         digit_segment_with_point(text[0], (point_mask & 0x01U) != 0U),
@@ -252,9 +257,9 @@ app_status_t drv_gn1650_display_text(const char text[3], uint8_t decimal_point_m
                    write_command(digit_command(2U), segments[2]) && write_command(digit_command(3U), 0U);
     written = written && write_command(GN1650_SYSTEM_COMMAND, GN1650_DISPLAY_ON);
     if (written) {
-        memcpy(display_text_, text, sizeof(display_text_));
-        decimal_point_mask_ = point_mask;
-        display_valid_      = true;
+        memcpy(gn1650_context_.display_text, text, sizeof(gn1650_context_.display_text));
+        gn1650_context_.decimal_point_mask = point_mask;
+        gn1650_context_.display_valid      = true;
         // 仅在画面实际变化时输出调试日志，缓存命中不会打印。
         APP_LOGD(TAG, "Display frame=%c%c%c dp_mask=0x%02X", text[0], text[1], text[2], (unsigned)point_mask);
     } else {
@@ -266,7 +271,7 @@ app_status_t drv_gn1650_display_text(const char text[3], uint8_t decimal_point_m
 /* 按原理图把 KI1～KI6 原始码映射为 SW1、SW3、SW5、SW2、SW4、SW6；bit6=0 表示全部释放。 */
 app_status_t drv_gn1650_read_keys(uint8_t *pressed_mask)
 {
-    if (!started_ || pressed_mask == NULL) {
+    if (!gn1650_context_.started || pressed_mask == NULL) {
         return APP_ERR_INVALID_STATE;
     }
     *pressed_mask = 0U;
@@ -275,9 +280,9 @@ app_status_t drv_gn1650_read_keys(uint8_t *pressed_mask)
     const uint8_t key_data     = read_byte();
     bus_stop();
     if (!acknowledged) {
-        ++read_failure_count_;
-        if (read_failure_count_ == 1U || read_failure_count_ % 100U == 0U) {
-            APP_LOGW(TAG, "Key read failed: count=%lu", (unsigned long)read_failure_count_);
+        ++gn1650_context_.read_failure_count;
+        if (gn1650_context_.read_failure_count == 1U || gn1650_context_.read_failure_count % 100U == 0U) {
+            APP_LOGW(TAG, "Key read failed: count=%lu", (unsigned long)gn1650_context_.read_failure_count);
         }
         return APP_FAIL;
     }
@@ -307,10 +312,11 @@ app_status_t drv_gn1650_read_keys(uint8_t *pressed_mask)
         *pressed_mask = APP_HAND_KEY_SW1 | APP_HAND_KEY_SW3;
         break;
     default:
-        ++unknown_key_count_;
-        if (unknown_key_count_ == 1U || unknown_key_count_ % 100U == 0U) {
+        ++gn1650_context_.unknown_key_count;
+        if (gn1650_context_.unknown_key_count == 1U || gn1650_context_.unknown_key_count % 100U == 0U) {
             APP_LOGW(
-                TAG, "Unknown key code: raw=0x%02X count=%lu", (unsigned)key_data, (unsigned long)unknown_key_count_);
+                TAG, "Unknown key code: raw=0x%02X count=%lu", (unsigned)key_data,
+                (unsigned long)gn1650_context_.unknown_key_count);
         }
         return APP_ERR_INVALID_RESPONSE;
     }

@@ -18,6 +18,7 @@
 | [文档来源与硬件资料索引](docs/DOCUMENTATION.md) | A/B 哪些资料仍适用，哪些是旧构型、重复手册或待确认料号 |
 | [验收矩阵](docs/VERIFICATION.md) | 哪些能在主机验证，哪些必须上板，怎样测并发尾延迟和栈/堆余量 |
 | [职责命名空间与产品身份边界](docs/development/module_naming.md) | 新文件、公开符号、任务名及兼容保留项 |
+| [静态状态与所有权](docs/development/static_state_ownership.md) | 逐模块上下文分组、原子/锁、初值及对象数量门禁 |
 | [B 同源编码规范](docs/development/coding_style.md) | 自有 C/H 的命名、注释和格式；排版以 [.clang-format](.clang-format) 为准 |
 
 ## 构建与核查

@@ -11,10 +11,10 @@
 #include "app_log.h"
 #include "drv_gp2ap04vt.h"
 
-static const char     *TAG   = "tof_service";
-static osal_critical_t lock_ = OSAL_CRITICAL_INITIALIZER;
-static tof_status_t    status_;
-static atomic_bool     started_;
+static const char *const TAG   = "tof_service";
+static osal_critical_t   lock_ = OSAL_CRITICAL_INITIALIZER;
+static tof_status_t      status_;
+static atomic_bool       started_;
 
 #define TOF_SLOT_CAPACITY (sizeof(status_.slots) / sizeof(status_.slots[0]))
 static tof_slot_health_t health_[TOF_SLOT_CAPACITY];

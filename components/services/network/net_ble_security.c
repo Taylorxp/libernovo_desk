@@ -8,8 +8,8 @@
 #include "nimble/ble.h"
 #include <stddef.h>
 
-static const char *TAG = "net_ble";
-void               net_ble_security_start(uint16_t connection)
+static const char *const TAG = "net_ble";
+void                     net_ble_security_start(uint16_t connection)
 {
     struct ble_gap_conn_desc description = { 0 };
     int                      status      = ble_gap_conn_find(connection, &description);

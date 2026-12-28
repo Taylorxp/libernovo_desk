@@ -34,3 +34,7 @@ tools\windows\dev.cmd -IdfVer 6.0.3 check
 此独立仓的 CI 只在 GitLab 页面主动创建流水线、再手动运行验证任务时执行该仓的 `check` 与 `host`；需要标签为 `od-desk` 的自有 Windows Runner、完整 Git 历史、上述 IDF 和 host 工具链。普通 push/tag 不触发发布；该文件没有 release、上传或设备操作。A 的原发布方案可用基线 `fb06f62:.gitlab-ci.yml` 查阅，不沿用旧 runner 的 IDF 6.0.1 路径。上述本地命令和 runner 实际运行是两类证据，后者未执行。
 
 通用编码规范和 `.clang-format` 与 B `f84945a8` 保持原字节一致；本仓不复制另一产品的架构/硬件配置。`check_style_contracts.py --self-test` 还可验证规则的正反用例。静态检查不代替每次评审对函数职责、参数、完整 Doxygen、状态同步和安全契约的人工判断。
+
+## 文件作用域状态门禁
+
+B §4.4 在本项目按自有 C 文件最多 5 个可变 static 对象执行硬门禁；日志 TAG 指针本身必须只读。运行 `python tools/py/check_style_contracts.py --self-test` 验证 5/6 个对象、只读 TAG 的正反例。归并必须依据职责、初值、生命周期和同步范围；详见 [静态状态规范](static_state_ownership.md)。

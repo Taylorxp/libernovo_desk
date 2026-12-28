@@ -5,8 +5,8 @@
 #define HOMING_SETTLE_TOUT_MS    2000U
 #define HOMING_BRAKE_RETRY_MS    100U
 #define HOMING_SETTLE_RETRY_MAX  2U
-static const char *TAG = "m0603b223";
-static bool        elapsed(uint32_t now_ms, uint32_t deadline_ms)
+static const char *const TAG = "m0603b223";
+static bool              elapsed(uint32_t now_ms, uint32_t deadline_ms)
 {
     return (int32_t)(now_ms - deadline_ms) >= 0;
 }

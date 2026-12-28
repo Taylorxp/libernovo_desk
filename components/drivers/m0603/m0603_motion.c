@@ -6,7 +6,7 @@
 #define TARGET_TOLERANCE_UM          1000
 #define POSITION_CREEP_MIN_SPEED_RAW 60
 #define TRAVEL_UM                    APP_TRAY_M0603B223_STROKE_UM
-static const char *TAG = "m0603b223";
+static const char *const TAG = "m0603b223";
 
 int16_t m0603_motion_desired_speed(motor_motion_t *motion, const m0603_motion_input_t *input, uint32_t now_ms)
 {

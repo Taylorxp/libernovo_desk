@@ -4,9 +4,9 @@
 #include "device_adapters.h"
 #include <stddef.h>
 
-static const char *TAG                  = "bsp_pressure";
-static int32_t     last_pressure_raw_a_ = -1;
-static int32_t     last_pressure_raw_b_ = -1;
+static const char *const TAG                  = "bsp_pressure";
+static int32_t           last_pressure_raw_a_ = -1;
+static int32_t           last_pressure_raw_b_ = -1;
 enum {
     PRESSURE_FILM_SAMPLE_COUNT      = 32U,
     PRESSURE_FILM_SAMPLE_TRIM_COUNT = 4U,

@@ -8,7 +8,7 @@
 #include "app_product_limits.h"
 #include "desk_ble_legacy.h"
 
-static const char *TAG = "ble_access_proto";
+static const char *const TAG = "ble_access_proto";
 
 /* 严格解析桌面运动字符串，未知值不得降级为停止或运动命令。 */
 static bool parse_desk_motion(const char *text, app_command_type_t *type)

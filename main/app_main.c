@@ -23,7 +23,7 @@
 #include "storage_backend.h"
 #include "tray_device.h"
 
-static const char *TAG = "app_main";
+static const char *const TAG = "app_main";
 
 /** @brief 组合根将设备传输超时从毫秒转换为 OSAL tick。 */
 static int console_read(void *buffer, uint32_t length, uint32_t wait_ms)

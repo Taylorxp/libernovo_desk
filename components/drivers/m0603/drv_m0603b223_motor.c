@@ -54,9 +54,9 @@
 #define MOTOR_CURRENT_RAW_FULL_SCALE      32767.0
 #define MOTOR_CURRENT_FULL_SCALE_MA       4000.0
 
-static const char     *TAG               = "m0603b223";
-static osal_critical_t uart_log_lock_    = OSAL_CRITICAL_INITIALIZER;
-static bool            uart_log_enabled_ = false;
+static const char *const TAG               = "m0603b223";
+static osal_critical_t   uart_log_lock_    = OSAL_CRITICAL_INITIALIZER;
+static bool              uart_log_enabled_ = false;
 
 typedef struct motor_comm {
     motor_tx_queue_t  tx;

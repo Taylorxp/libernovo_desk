@@ -2,6 +2,7 @@
 callbacks below are instruments, not simulations of RF throughput or FreeRTOS latency.
 """
 from pathlib import Path
+from state_fixtures import read_fixture_source
 import re
 import shutil
 import subprocess
@@ -100,7 +101,7 @@ int main(void){
 '''
 root = Path(__file__).resolve().parents[2]
 (source_path,) = (root / "components").rglob("ble_direct_protocol.c")
-source = source_path.read_text(encoding="utf-8")
+source = read_fixture_source(source_path)
 code = PRE + actual(source, "ble_direct_protocol_step") + "\n" + actual(source, "ble_direct_protocol_submit_frame") + POST
 cc = shutil.which("gcc") or shutil.which("clang")
 if not cc:

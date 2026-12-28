@@ -9,7 +9,7 @@
 #include "app_product_limits.h"
 #include "desk_ble_legacy.h"
 
-static const char *TAG = "ble_access_proto";
+static const char *const TAG = "ble_access_proto";
 
 static const char *desk_motion_text(const desk_snapshot_t *desk)
 {

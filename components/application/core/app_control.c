@@ -31,36 +31,56 @@ enum {
 
 /** @brief 有界命令历史，用于同一请求标识的幂等回执。 */
 
-static const char             *TAG = "app_control";
-static const app_control_io_t *io_;
+static const char *const TAG = "app_control";
+/** @brief Control 单写的 IO 端口、反馈续接、保护和维护门禁。 */
+typedef struct control_runtime_context {
+    const app_control_io_t *io;
+    tof_filter_t            tof_filter;
+    uint32_t                follow_resume_after_ms;
+    uint32_t                last_follow_desk_sample_ms;
+    uint32_t                last_follow_service_ms;
+    uint32_t                last_follow_heartbeat_ms;
+    bool                    motion_ready_logged;
+    bool                    pressure_protection_suppressed;
+    bool                    maintenance_active; /**< Control 独占软件运动准入，撤销后仍等后台释放。 */
+    bool                    tof_obstacle_triggered;
+} control_runtime_context_t;
+
+static control_runtime_context_t control_runtime_;
 /* 以下状态只由 Control 读写，worker 永不访问业务命令或设备。 */
 static app_control_settings_t settings_;
-static bool                   motion_ready_logged_;
-static bool                   pressure_protection_suppressed_;
-static bool                   maintenance_active_; /**< Control 独占软件运动准入，撤销后仍等后台释放。 */
 
-static control_operation_t desk_operation_;
-static control_operation_t keyboard_operation_;
-static control_operation_t gear_operation_;
-/* 保留开启请求到首轮终态，后续自动周期使用内部请求标识。 */
-static control_operation_t follow_operation_;
-static uint32_t            follow_completion_sequence_;
-static uint8_t             last_hand_saved_gear_;
-static uint32_t            hand_gear_save_sequence_;
-static bool                hand_child_lock_;
-static uint32_t            follow_resume_after_ms_;
+/** @brief 四类动作事务及跟随终态序号。 */
+typedef struct control_operations_context {
+    control_operation_t desk_operation;
+    control_operation_t keyboard_operation;
+    control_operation_t gear_operation;
+    /* 保留开启请求到首轮终态，后续自动周期使用内部请求标识。 */
+    control_operation_t follow_operation;
+    uint32_t            follow_completion_sequence;
+} control_operations_context_t;
 
-static uint32_t              last_follow_desk_sample_ms_;
-static uint32_t              last_follow_service_ms_;
-static uint32_t              last_follow_heartbeat_ms_;
-static uint32_t              state_change_sequence_;
-static command_history_t     command_history_;
-static app_command_outcome_t last_command_outcome_;
-static uint32_t              last_command_os_error_;
+static control_operations_context_t control_operations_;
+/** @brief Control 发布状态序号与手控显示/童锁事实。 */
+typedef struct control_observation_context {
+    uint32_t hand_gear_save_sequence;
+    uint32_t state_change_sequence;
+    uint8_t  last_hand_saved_gear;
+    bool     hand_child_lock;
+} control_observation_context_t;
+
+static control_observation_context_t control_observation_;
+
+/** @brief 有界命令历史及最近一次真实执行结果。 */
+typedef struct control_history_context {
+    command_history_t     command_history;
+    app_command_outcome_t last_command_outcome;
+    uint32_t              last_command_os_error;
+} control_history_context_t;
+
+static control_history_context_t control_history_;
 /* 非随动外伸 TOF 避障：三帧距离历史、触发锁存和外伸方向最小位移判定。 */
-static const float  tof_outward_min_delta_mm_ = 0.5F;
-static bool         tof_obstacle_triggered_;
-static tof_filter_t tof_filter_;
+static const float tof_outward_min_delta_mm_ = 0.5F;
 
 /** 一次 Control 续接所处理的命令和本轮单调时钟采样；同步使用，不延长命令指针寿命。 */
 typedef struct control_step {
@@ -85,13 +105,13 @@ static uint32_t prv_command_fingerprint(const app_command_t *command)
 /* 查找具有相同动作标识的历史命令；只有带动作标识的请求才参与全局幂等。 */
 static control_command_history_entry_t *prv_find_command_history(const app_command_t *command)
 {
-    return command_history_find(&command_history_, command);
+    return command_history_find(&control_history_.command_history, command);
 }
 
 /* 记录首次收到的命令结果，后续相同标识直接复用该结果。 */
 static void prv_record_command_history(const app_command_t *command, app_status_t error, uint32_t os_error)
 {
-    command_history_record(&command_history_, command, error, os_error);
+    command_history_record(&control_history_.command_history, command, error, os_error);
 }
 
 /* 判断桌面服务是否已具备受理运动命令的运行时状态。 */
@@ -105,7 +125,7 @@ static bool desk_motion_ready(void)
 static void refresh_follow_tof_snapshot(void)
 {
     tof_status_t tof = { 0 };
-    if (!io_->read_tof(&tof)) {
+    if (!control_runtime_.io->read_tof(&tof)) {
         return;
     }
     follow_service_set_tof_count(tof.slot_count);
@@ -117,20 +137,20 @@ static void refresh_follow_tof_snapshot(void)
 /* 清除非随动 TOF 三帧中值历史，外伸方向变化或目标丢失后重新积累。 */
 static void prv_reset_tof_distance_history(void)
 {
-    tof_filter_reset(&tof_filter_);
+    tof_filter_reset(&control_runtime_.tof_filter);
 }
 
 /* 读取新鲜 TOF 样本并做三帧中值滤波；明确近障立即返回，无有效样本返回 false。 */
 static bool prv_filtered_tof_distance(float *distance_mm, bool *too_close, uint32_t now_ms)
 {
     tof_status_t status = { 0 };
-    if (!distance_mm || !too_close || !io_->read_tof(&status)) {
+    if (!distance_mm || !too_close || !control_runtime_.io->read_tof(&status)) {
         prv_reset_tof_distance_history();
         return false;
     }
     app_distance_sample_t    sample = { 0 };
     const tof_filter_input_t input  = { .slots = status.slots, .slot_count = status.slot_count, .now_ms = now_ms };
-    if (!tof_filter_sample(&tof_filter_, &input, &sample))
+    if (!tof_filter_sample(&control_runtime_.tof_filter, &input, &sample))
         return false;
     *distance_mm = sample.distance_mm;
     *too_close   = sample.too_close;
@@ -152,10 +172,10 @@ static void publish_state_changed(uint32_t changed_mask)
     }
     const app_state_changed_event_t event = {
         .changed_mask = changed_mask,
-        .sequence     = ++state_change_sequence_,
+        .sequence     = ++control_observation_.state_change_sequence,
     };
     publish_view();
-    (void)io_->state(&event);
+    (void)control_runtime_.io->state(&event);
 }
 
 /* 将控制任务内的档位和速度配置复制为 BLE 可安全读取的快照。 */
@@ -163,21 +183,25 @@ static void fill_control_snapshot(app_control_snapshot_t *next)
 {
     app_control_settings_fill(&settings_, next);
     gear_fill(next);
-    next->gear_action.status   = gear_operation_.active ? APP_GEAR_ACTION_RUNNING : gear_operation_.result;
-    next->gear_action.os_error = gear_operation_.os_error;
-    (void)snprintf(next->gear_action.request_id, sizeof(next->gear_action.request_id), "%s", gear_operation_.action_id);
-    const control_operation_t *active = gear_operation_.active       ? &gear_operation_
-                                        : desk_operation_.active     ? &desk_operation_
-                                        : keyboard_operation_.active ? &keyboard_operation_
-                                                                     : NULL;
-    next->command_active              = active != NULL;
-    next->active_command_type         = active != NULL ? active->command_type : APP_CMD_NONE;
+    next->gear_action.status =
+        control_operations_.gear_operation.active ? APP_GEAR_ACTION_RUNNING : control_operations_.gear_operation.result;
+    next->gear_action.os_error = control_operations_.gear_operation.os_error;
+    (void)snprintf(
+        next->gear_action.request_id, sizeof(next->gear_action.request_id), "%s",
+        control_operations_.gear_operation.action_id);
+    const control_operation_t *active =
+        control_operations_.gear_operation.active       ? &control_operations_.gear_operation
+        : control_operations_.desk_operation.active     ? &control_operations_.desk_operation
+        : control_operations_.keyboard_operation.active ? &control_operations_.keyboard_operation
+                                                        : NULL;
+    next->command_active      = active != NULL;
+    next->active_command_type = active != NULL ? active->command_type : APP_CMD_NONE;
     (void)snprintf(
         next->active_command_id, sizeof(next->active_command_id), "%s", active != NULL ? active->action_id : "");
-    next->last_command_outcome  = last_command_outcome_;
-    next->last_command_os_error = last_command_os_error_;
+    next->last_command_outcome  = control_history_.last_command_outcome;
+    next->last_command_os_error = control_history_.last_command_os_error;
     /* 童锁由 Control 消费最近一次手控样本，快照没有第二个写者。 */
-    next->hand_child_lock = hand_child_lock_;
+    next->hand_child_lock = control_observation_.hand_child_lock;
 }
 
 /** @brief 仅控制所有者汇总本拍观察，保留独立设备时间与有效性。 */
@@ -187,7 +211,7 @@ static void publish_view(void)
     view.desk_valid        = desk_service_snapshot(&view.desk);
     view.keyboard_valid    = keyboard_service_snapshot(&view.keyboard);
     view.follow_valid      = follow_service_get_status(&view.follow);
-    (void)io_->read_tof(&view.tof);
+    (void)control_runtime_.io->read_tof(&view.tof);
     pressure_guard_snapshot(&view.pressure);
     fill_control_snapshot(&view.control);
     app_control_settings_fill_diag(&settings_, view.config);
@@ -200,19 +224,19 @@ static void publish_view(void)
                         .value           = restore->value,
                         .attempts        = restore->attempts,
     };
-    view.hand_saved_gear    = last_hand_saved_gear_;
-    view.hand_save_sequence = hand_gear_save_sequence_;
+    view.hand_saved_gear    = control_observation_.last_hand_saved_gear;
+    view.hand_save_sequence = control_observation_.hand_gear_save_sequence;
     view.keyboard_max_mm    = keyboard_service_command_max_mm();
     (void)snprintf(view.keyboard_model, sizeof(view.keyboard_model), "%s", keyboard_service_driver_identifier());
-    view.published_ms = io_->now_ms();
-    io_->publish_view(&view);
+    view.published_ms = control_runtime_.io->now_ms();
+    control_runtime_.io->publish_view(&view);
 }
 
 /* 记录手控器档位保存成功，供本机数码管显示反馈。 */
 static void note_hand_gear_save(uint8_t gear)
 {
-    last_hand_saved_gear_ = gear;
-    ++hand_gear_save_sequence_;
+    control_observation_.last_hand_saved_gear = gear;
+    ++control_observation_.hand_gear_save_sequence;
     publish_view();
     APP_LOGD(TAG, "Hand gear save notified gear=%u", (unsigned)gear);
 }
@@ -227,19 +251,19 @@ static void publish_result_value(const app_command_t *command, app_command_resul
     result.trace_id             = command->trace_id;
     result.command_type         = command->type;
     prv_record_command_history(command, error, os_error);
-    command_history_expect(&command_history_, command, result.terminal_expected);
-    last_command_os_error_ = os_error;
+    command_history_expect(&control_history_.command_history, command, result.terminal_expected);
+    control_history_.last_command_os_error = os_error;
     if (error != APP_OK) {
-        last_command_outcome_ = APP_COMMAND_OUTCOME_REJECTED;
+        control_history_.last_command_outcome = APP_COMMAND_OUTCOME_REJECTED;
     } else if (
         command_traits(command->type)->operation == APP_OPERATION_IMMEDIATE &&
         (!result.terminal_expected || command_traits(command->type)->scalar == APP_SCALAR_NONE)) {
-        last_command_outcome_ = APP_COMMAND_OUTCOME_COMPLETED;
+        control_history_.last_command_outcome = APP_COMMAND_OUTCOME_COMPLETED;
     } else {
-        last_command_outcome_ = APP_COMMAND_OUTCOME_NONE;
+        control_history_.last_command_outcome = APP_COMMAND_OUTCOME_NONE;
     }
     publish_view();
-    if (!io_->result(&result))
+    if (!control_runtime_.io->result(&result))
         APP_LOGD(TAG, "Receipt slot closed or stale: id=%lu", (unsigned long)result.request_id);
 }
 
@@ -268,7 +292,7 @@ static void replay_command_result(const app_command_t *command, const control_co
                                           .error             = history->error,
                                           .os_error          = history->os_error,
                                           .terminal_expected = history->terminal_valid };
-    if (!io_->result(&result))
+    if (!control_runtime_.io->result(&result))
         APP_LOGD(TAG, "Replay result slot closed or stale");
     if (history->terminal_valid) {
         operation_outcome_t outcome = { .source       = command->source,
@@ -279,7 +303,7 @@ static void replay_command_result(const app_command_t *command, const control_co
                                         .os_error     = history->terminal.os_error,
                                         .outcome      = history->terminal.outcome };
         (void)snprintf(outcome.action_id, sizeof(outcome.action_id), "%s", history->action_id);
-        if (!io_->outcome(&outcome))
+        if (!control_runtime_.io->outcome(&outcome))
             APP_LOGD(TAG, "Replay receipt slot closed or stale");
     }
 }
@@ -306,9 +330,9 @@ static void publish_operation_outcome(const control_operation_t *operation, app_
                         .outcome  = command_outcome,
     };
     (void)snprintf(outcome.action_id, sizeof(outcome.action_id), "%s", operation->action_id);
-    command_history_finish(&command_history_, &outcome);
+    command_history_finish(&control_history_.command_history, &outcome);
     publish_view();
-    if (!io_->outcome(&outcome))
+    if (!control_runtime_.io->outcome(&outcome))
         APP_LOGD(TAG, "Terminal receipt slot closed or stale: id=%lu", (unsigned long)outcome.request_id);
 }
 
@@ -317,10 +341,10 @@ static void finish_operation(control_operation_t *operation, app_status_t error,
 {
     if (!operation_finish(operation, error, os_error))
         return;
-    last_command_outcome_  = operation_outcome(error, os_error);
-    last_command_os_error_ = os_error;
+    control_history_.last_command_outcome  = operation_outcome(error, os_error);
+    control_history_.last_command_os_error = os_error;
     publish_operation_outcome(operation, error, os_error);
-    if (operation == &gear_operation_) {
+    if (operation == &control_operations_.gear_operation) {
         publish_view();
         APP_LOGI(
             TAG, "Gear operation finished status=%u os_error=0x%08lx", (unsigned)operation->result,
@@ -334,7 +358,7 @@ static void begin_operation(control_operation_t *operation, const app_command_t 
     if (!operation || !command)
         return;
     operation_begin(operation, command, now_ms);
-    if (operation == &gear_operation_) {
+    if (operation == &control_operations_.gear_operation) {
         publish_view();
         APP_LOGI(TAG, "Gear action started action_id=%s", operation->action_id);
     }
@@ -344,12 +368,13 @@ static void begin_operation(control_operation_t *operation, const app_command_t 
 static void prv_service_follow_outcome(void)
 {
     follow_service_status_t status = { 0 };
-    if (!follow_service_get_status(&status) || status.completion_sequence == follow_completion_sequence_) {
+    if (!follow_service_get_status(&status) ||
+        status.completion_sequence == control_operations_.follow_completion_sequence) {
         return;
     }
-    follow_completion_sequence_ = status.completion_sequence;
-    if (!follow_operation_.active) {
-        follow_operation_ = (control_operation_t){
+    control_operations_.follow_completion_sequence = status.completion_sequence;
+    if (!control_operations_.follow_operation.active) {
+        control_operations_.follow_operation = (control_operation_t){
             .active       = true,
             .source       = APP_SOURCE_UNKNOWN,
             .command_type = APP_CMD_FOLLOW_SET,
@@ -357,10 +382,10 @@ static void prv_service_follow_outcome(void)
     }
     APP_LOGI(
         TAG, "Follow outcome request_id=%lu sequence=%lu success=%u os_error=0x%08lx enabled=%u",
-        (unsigned long)follow_operation_.request_id, (unsigned long)status.completion_sequence,
+        (unsigned long)control_operations_.follow_operation.request_id, (unsigned long)status.completion_sequence,
         (unsigned)status.completion_success, (unsigned long)status.completion_os_error,
         (unsigned)status.follow_enabled);
-    finish_operation(&follow_operation_, status.completion_error, status.completion_os_error);
+    finish_operation(&control_operations_.follow_operation, status.completion_error, status.completion_os_error);
     /* 随动状态可由同一业务快照读取。 */
 }
 
@@ -380,7 +405,7 @@ static void cancel_follow_cycle(void)
     follow_service_cancel_cycle();
     prv_service_follow_outcome();
     /* 等待触发时也可能被用户接管，原开启请求必须收到取消终态。 */
-    finish_operation(&follow_operation_, APP_OK, APP_ERROR_CANCELED_BY_STOP);
+    finish_operation(&control_operations_.follow_operation, APP_OK, APP_ERROR_CANCELED_BY_STOP);
 }
 
 /* 新命令受理后结束旧随动周期；仅小桌板未被接管时停止旧随动输出。 */
@@ -396,23 +421,26 @@ static void abandon_follow_after_replacement(app_command_type_t replacement)
         (void)keyboard_service_stop_motion();
     }
     prv_service_follow_outcome();
-    finish_operation(&follow_operation_, APP_OK, canceled_by_stop ? APP_ERROR_CANCELED_BY_STOP : APP_ERROR_SUPERSEDED);
+    finish_operation(
+        &control_operations_.follow_operation, APP_OK,
+        canceled_by_stop ? APP_ERROR_CANCELED_BY_STOP : APP_ERROR_SUPERSEDED);
 }
 
 /* 根据桌面反馈完成目标、故障或超时判定。 */
 static void service_desk_operation(uint32_t now_ms, const desk_snapshot_t *desk)
 {
-    const operation_completion_t result = operation_desk_step(&desk_operation_, desk, now_ms);
+    const operation_completion_t result = operation_desk_step(&control_operations_.desk_operation, desk, now_ms);
     if (result.done)
-        finish_operation(&desk_operation_, result.error, result.os_error);
+        finish_operation(&control_operations_.desk_operation, result.error, result.os_error);
 }
 
 /* 根据键盘反馈完成目标、阻挡或超时判定。 */
 static void service_keyboard_operation(uint32_t now_ms, const keyboard_service_snapshot_t *keyboard)
 {
-    const operation_completion_t result = operation_tray_step(&keyboard_operation_, keyboard, now_ms);
+    const operation_completion_t result =
+        operation_tray_step(&control_operations_.keyboard_operation, keyboard, now_ms);
     if (result.done)
-        finish_operation(&keyboard_operation_, result.error, result.os_error);
+        finish_operation(&control_operations_.keyboard_operation, result.error, result.os_error);
 }
 
 /* 非随动外伸期间用 TOF 近障保护：距离不足或明确近障时停车并上报受阻，不锁存结构上限。 */
@@ -427,15 +455,15 @@ static void prv_guard_tof_outward(const keyboard_service_snapshot_t *keyboard, u
                                    keyboard->state != APP_KEYBOARD_HOMING && keyboard->motion_cycle_id == 0U &&
                                    keyboard->target_mm > keyboard->position_mm + tof_outward_min_delta_mm_;
     if (!is_outward_motion) {
-        if (tof_obstacle_triggered_) {
-            tof_obstacle_triggered_ = false;
+        if (control_runtime_.tof_obstacle_triggered) {
+            control_runtime_.tof_obstacle_triggered = false;
             APP_LOGI(TAG, "TOF obstacle guard rearmed");
         }
         prv_reset_tof_distance_history();
         return;
     }
     /* 同一轮外伸只停车一次，等待驱动停稳后再重新布防。 */
-    if (tof_obstacle_triggered_) {
+    if (control_runtime_.tof_obstacle_triggered) {
         return;
     }
     follow_service_status_t follow_status = { 0 };
@@ -451,15 +479,15 @@ static void prv_guard_tof_outward(const keyboard_service_snapshot_t *keyboard, u
     if (!too_close && distance_mm > safe_distance_mm) {
         return;
     }
-    tof_obstacle_triggered_ = true;
+    control_runtime_.tof_obstacle_triggered = true;
     (void)keyboard_service_stop_motion();
     APP_LOGW(
         TAG, "TOF obstacle stop: distance_mm=%.1f too_close=%u safe_mm=%.0f target_mm=%.2f position_mm=%.2f",
         (double)distance_mm, (unsigned)too_close, (double)safe_distance_mm, (double)keyboard->target_mm,
         (double)keyboard->position_mm);
     /* 普通位置操作以受阻终态结束，障碍移除后新命令可继续控制外伸。 */
-    if (keyboard_operation_.active) {
-        finish_operation(&keyboard_operation_, APP_FAIL, APP_ERROR_TOF_OBSTACLE);
+    if (control_operations_.keyboard_operation.active) {
+        finish_operation(&control_operations_.keyboard_operation, APP_FAIL, APP_ERROR_TOF_OBSTACLE);
     }
     /* 档位小桌板阶段命中时复用统一故障收尾，停桌面、清档位状态并避免阶段超时后重发同一目标。 */
     if (gear_keyboard_leg()) {
@@ -475,18 +503,19 @@ static app_status_t cancel_gear_request(const char *action_id)
         APP_LOGW(TAG, "Gear cancel ignored request_id=%s", action_id != NULL ? action_id : "");
         return APP_ERR_INVALID_STATE;
     }
-    if (!gear_operation_.active) {
+    if (!control_operations_.gear_operation.active) {
         /* 同一最近终态动作的延迟取消返回成功，避免客户端保留已停止目标。 */
-        if (gear_operation_.result != APP_GEAR_ACTION_IDLE && strcmp(action_id, gear_operation_.action_id) == 0) {
+        if (control_operations_.gear_operation.result != APP_GEAR_ACTION_IDLE &&
+            strcmp(action_id, control_operations_.gear_operation.action_id) == 0) {
             APP_LOGI(
                 TAG, "Gear cancel already satisfied request_id=%s status=%u", action_id,
-                (unsigned)gear_operation_.result);
+                (unsigned)control_operations_.gear_operation.result);
             return APP_OK;
         }
         APP_LOGW(TAG, "Gear cancel ignored request_id=%s", action_id);
         return APP_ERR_INVALID_STATE;
     }
-    if (strcmp(action_id, gear_operation_.action_id) != 0) {
+    if (strcmp(action_id, control_operations_.gear_operation.action_id) != 0) {
         APP_LOGW(TAG, "Gear cancel ignored request_id=%s", action_id);
         return APP_ERR_INVALID_STATE;
     }
@@ -578,8 +607,8 @@ static bool execute_command(const app_command_t *command, bool publish)
         APP_LOGI(TAG, "Duplicate command returned from history type=%u", (unsigned)command->type);
         return false;
     }
-    const uint32_t now_ms = io_->now_ms();
-    if (maintenance_active_ && command->type != APP_CMD_STATE_QUERY && !app_command_is_stop(command)) {
+    const uint32_t now_ms = control_runtime_.io->now_ms();
+    if (control_runtime_.maintenance_active && command->type != APP_CMD_STATE_QUERY && !app_command_is_stop(command)) {
         if (publish)
             publish_result(command, APP_ERR_INVALID_STATE, APP_ERROR_BUSY);
         return false;
@@ -626,8 +655,8 @@ static bool execute_command(const app_command_t *command, bool publish)
         return false;
     }
     /* 桌面服务首次可受理时记录一次就绪日志，便于核对显示与按键同步。 */
-    if (is_guarded_motion && (traits->flags & APP_TRAIT_DESK_MOTION) && !motion_ready_logged_) {
-        motion_ready_logged_ = true;
+    if (is_guarded_motion && (traits->flags & APP_TRAIT_DESK_MOTION) && !control_runtime_.motion_ready_logged) {
+        control_runtime_.motion_ready_logged = true;
         APP_LOGI(TAG, "Desk motion input ready");
     }
     if (command->type == APP_CMD_KEYBOARD_POSITION || command->type == APP_CMD_KEYBOARD_HOME) {
@@ -702,19 +731,19 @@ static void after_dispatch(control_step_t step, bool publish, app_status_t error
         gear_abandon(command->type);
         if (cancels_automatic_cycle) {
             abandon_follow_after_replacement(command->type);
-            follow_resume_after_ms_ = now_ms + CONTROL_FOLLOW_RESUME_DELAY_MS;
+            control_runtime_.follow_resume_after_ms = now_ms + CONTROL_FOLLOW_RESUME_DELAY_MS;
         }
     }
     const uint32_t finish_error = app_command_is_stop(command) ? APP_ERROR_CANCELED_BY_STOP : APP_ERROR_SUPERSEDED;
     if (command->type == APP_CMD_DESK_GEAR_RUN) {
-        finish_operation(&desk_operation_, APP_OK, APP_ERROR_SUPERSEDED);
-        finish_operation(&keyboard_operation_, APP_OK, APP_ERROR_SUPERSEDED);
+        finish_operation(&control_operations_.desk_operation, APP_OK, APP_ERROR_SUPERSEDED);
+        finish_operation(&control_operations_.keyboard_operation, APP_OK, APP_ERROR_SUPERSEDED);
     }
     if (traits->operation == APP_OPERATION_DESK) {
-        finish_operation(&desk_operation_, APP_OK, finish_error);
+        finish_operation(&control_operations_.desk_operation, APP_OK, finish_error);
     }
     if (traits->operation == APP_OPERATION_TRAY) {
-        finish_operation(&keyboard_operation_, APP_OK, finish_error);
+        finish_operation(&control_operations_.keyboard_operation, APP_OK, finish_error);
     }
     if (command->type == APP_CMD_DESK_GEAR_RUN) {
         APP_LOGI(
@@ -722,7 +751,7 @@ static void after_dispatch(control_step_t step, bool publish, app_status_t error
             (unsigned)command->int_value, (unsigned long)command->request_id);
         if (!(command->intent_flags & APP_INTENT_SUPPRESS_REBROADCAST)) {
             const app_mesh_gear_event_t gear_event = { .gear = (uint8_t)command->int_value };
-            (void)io_->gear(&gear_event);
+            (void)control_runtime_.io->gear(&gear_event);
         }
     }
     if (traits->scalar != APP_SCALAR_NONE) {
@@ -762,20 +791,21 @@ static void finish_effects(control_step_t step, app_status_t error, uint32_t os_
     (void)desk_service_snapshot(&pressure_desk);
     pressure_guard_note_motion(command, &pressure_desk);
     if (traits->operation == APP_OPERATION_DESK) {
-        begin_operation(&desk_operation_, command, now_ms);
+        begin_operation(&control_operations_.desk_operation, command, now_ms);
     } else if (traits->operation == APP_OPERATION_TRAY) {
-        begin_operation(&keyboard_operation_, command, now_ms);
+        begin_operation(&control_operations_.keyboard_operation, command, now_ms);
         if (command->type == APP_CMD_KEYBOARD_HOME) {
-            keyboard_operation_.target_mm = 0.0F;
+            control_operations_.keyboard_operation.target_mm = 0.0F;
         } else {
-            keyboard_operation_.target_mm = fminf(command->float_value, keyboard_service_command_max_mm());
+            control_operations_.keyboard_operation.target_mm =
+                fminf(command->float_value, keyboard_service_command_max_mm());
         }
     } else if (traits->operation == APP_OPERATION_GEAR) {
-        begin_operation(&gear_operation_, command, now_ms);
+        begin_operation(&control_operations_.gear_operation, command, now_ms);
     } else if (traits->operation == APP_OPERATION_FOLLOW && command->bool_value) {
         /* 先发布受理结果，再等待本轮完成，不能立即成功并丢失原请求标识。 */
-        finish_operation(&follow_operation_, APP_OK, APP_ERROR_SUPERSEDED);
-        begin_operation(&follow_operation_, command, now_ms);
+        finish_operation(&control_operations_.follow_operation, APP_OK, APP_ERROR_SUPERSEDED);
+        begin_operation(&control_operations_.follow_operation, command, now_ms);
         APP_LOGI(TAG, "Follow request retained request_id=%lu", (unsigned long)command->request_id);
     } else {
         control_operation_t immediate = { 0 };
@@ -789,7 +819,8 @@ static bool pressure_controls_are_idle(void)
 {
     const bool gear_active = gear_is_active();
 
-    return !gear_active && !gear_operation_.active && !desk_operation_.active && !keyboard_operation_.active;
+    return !gear_active && !control_operations_.gear_operation.active && !control_operations_.desk_operation.active &&
+           !control_operations_.keyboard_operation.active;
 }
 
 /** @brief 当前控制拍首个阻止维护的原因；保持原判定及短路顺序。 */
@@ -854,7 +885,7 @@ app_maintenance_reason_t app_control_maintenance_reason(uint32_t now_ms)
 
 void app_control_maintenance_set(bool active)
 {
-    maintenance_active_ = active;
+    control_runtime_.maintenance_active = active;
     keyboard_service_suspend_auto_home(active);
 }
 
@@ -863,9 +894,9 @@ static void takeover_by_pressure_protection(const pressure_guard_action_t *actio
 {
     /* 急停桌面或原生回退都会终止当前桌面动作，需结束其操作记录。 */
     if (action->stop_desk || action->retract_desk) {
-        finish_operation(&desk_operation_, APP_OK, APP_ERROR_CANCELED_BY_STOP);
+        finish_operation(&control_operations_.desk_operation, APP_OK, APP_ERROR_CANCELED_BY_STOP);
     }
-    finish_operation(&keyboard_operation_, APP_OK, APP_ERROR_CANCELED_BY_STOP);
+    finish_operation(&control_operations_.keyboard_operation, APP_OK, APP_ERROR_CANCELED_BY_STOP);
     gear_cancel();
     /* 压力保护只取消当前随动周期并重置基准，跟随模式保持开启，仅用户主动操作才关闭。 */
     cancel_follow_cycle();
@@ -906,7 +937,7 @@ static void prv_sync_pressure_protection(const desk_snapshot_t *desk, uint32_t n
     const bool              follow_status_valid = follow_service_get_status(&follow);
     /* 只有桌高变化触发随动周期后才关闭，未触发随动的桌面运动全程保持压力膜防撞。 */
     const bool follow_active = follow_status_valid && follow.follow_enabled && follow.cycle_active;
-    bool       suppressed    = pressure_protection_suppressed_;
+    bool       suppressed    = control_runtime_.pressure_protection_suppressed;
 
     if (!suppressed) {
         suppressed = follow_active;
@@ -914,10 +945,10 @@ static void prv_sync_pressure_protection(const desk_snapshot_t *desk, uint32_t n
         /* 桌面已停且随动周期已结束，恢复越限保护并重新累计连续确认采样。 */
         suppressed = false;
     }
-    if (suppressed == pressure_protection_suppressed_) {
+    if (suppressed == control_runtime_.pressure_protection_suppressed) {
         return;
     }
-    pressure_protection_suppressed_ = suppressed;
+    control_runtime_.pressure_protection_suppressed = suppressed;
     pressure_guard_set_protection_enabled(!suppressed);
     APP_LOGI(
         TAG, "Pressure protection switch suppressed=%u follow_enabled=%u cycle=%u desk_moving=%u at %lu ms",
@@ -931,7 +962,7 @@ void app_control_complete_persistence(const app_persist_request_t *request, app_
     const app_setting_write_t *write = app_control_settings_complete(&settings_, request, error);
     if (!write)
         return;
-    const uint32_t now = io_->now_ms();
+    const uint32_t now = control_runtime_.io->now_ms();
     if (command_traits(write->command.type)->flags & APP_TRAIT_PREWRITE) {
         if (error == APP_OK && request->type == APP_CMD_DESK_GEAR_SAVE) {
             gear_apply_saved(request);
@@ -966,7 +997,7 @@ bool app_control_process(const app_command_t *command, bool canceled)
 /** @copydoc app_control_hand_lock */
 void app_control_hand_lock(bool locked)
 {
-    hand_child_lock_ = locked;
+    control_observation_.hand_child_lock = locked;
     publish_view();
 }
 
@@ -983,14 +1014,15 @@ static void service_startup_restore(const keyboard_service_snapshot_t *keyboard,
 {
     if (settings_.tray_restore.state != APP_TRAY_RESTORE_PENDING)
         return;
-    const bool ready = !maintenance_active_ && !pressure_active && !app_control_settings_pending(&settings_) &&
-                       pressure_controls_are_idle() && follow_service_schedule_mode() != APP_FOLLOW_SCHEDULE_ACTIVE &&
-                       !keyboard_service_is_homing() && keyboard_service_is_ready() && keyboard->online &&
-                       keyboard->origin_valid && keyboard->position_valid && !keyboard->moving && !keyboard->fault &&
-                       !keyboard->fault_latched && !keyboard->homing_failed && !keyboard->outer_limit_reached &&
-                       keyboard->idle_mode_verified && keyboard->velocity_sampled_ms != 0U &&
-                       now_ms - keyboard->velocity_sampled_ms <= 500U && keyboard->position_sampled_ms != 0U &&
-                       now_ms - keyboard->position_sampled_ms <= 500U && fabsf(keyboard->velocity_rpm) <= 0.01F;
+    const bool ready = !control_runtime_.maintenance_active && !pressure_active &&
+                       !app_control_settings_pending(&settings_) && pressure_controls_are_idle() &&
+                       follow_service_schedule_mode() != APP_FOLLOW_SCHEDULE_ACTIVE && !keyboard_service_is_homing() &&
+                       keyboard_service_is_ready() && keyboard->online && keyboard->origin_valid &&
+                       keyboard->position_valid && !keyboard->moving && !keyboard->fault && !keyboard->fault_latched &&
+                       !keyboard->homing_failed && !keyboard->outer_limit_reached && keyboard->idle_mode_verified &&
+                       keyboard->velocity_sampled_ms != 0U && now_ms - keyboard->velocity_sampled_ms <= 500U &&
+                       keyboard->position_sampled_ms != 0U && now_ms - keyboard->position_sampled_ms <= 500U &&
+                       fabsf(keyboard->velocity_rpm) <= 0.01F;
     if (app_control_settings_restore_step(&settings_, now_ms, ready)) {
         const app_tray_restore_t *restore = &settings_.tray_restore;
         if (restore->state == APP_TRAY_RESTORE_APPLIED) {
@@ -1032,36 +1064,38 @@ void app_control_tick(uint32_t now_ms)
     const bool pressure_active = pressure_action.active;
     service_desk_operation(now_ms, &desk);
     service_keyboard_operation(now_ms, &keyboard);
-    const bool                   keyboard_manual_active  = keyboard_operation_.active;
-    const follow_schedule_mode_t follow_schedule         = follow_service_schedule_mode();
-    const bool                   follow_resumed          = (int32_t)(now_ms - follow_resume_after_ms_) >= 0;
+    const bool                   keyboard_manual_active = control_operations_.keyboard_operation.active;
+    const follow_schedule_mode_t follow_schedule        = follow_service_schedule_mode();
+    const bool                   follow_resumed = (int32_t)(now_ms - control_runtime_.follow_resume_after_ms) >= 0;
     const bool                   immediate_follow_update = follow_service_has_immediate_update();
-    const bool desk_sample_changed = desk.height_valid && desk.sampled_ms != last_follow_desk_sample_ms_;
+    const bool                   desk_sample_changed =
+        desk.height_valid && desk.sampled_ms != control_runtime_.last_follow_desk_sample_ms;
     const bool follow_heartbeat_due =
         follow_schedule == APP_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE &&
-        (last_follow_heartbeat_ms_ == 0U || now_ms - last_follow_heartbeat_ms_ >= CONTROL_FOLLOW_HEARTBEAT_MS);
-    const bool active_follow_due =
-        follow_schedule == APP_FOLLOW_SCHEDULE_ACTIVE &&
-        (last_follow_service_ms_ == 0U || now_ms - last_follow_service_ms_ >= APP_FOLLOW_ACTIVE_TICK_MS);
+        (control_runtime_.last_follow_heartbeat_ms == 0U ||
+         now_ms - control_runtime_.last_follow_heartbeat_ms >= CONTROL_FOLLOW_HEARTBEAT_MS);
+    const bool active_follow_due = follow_schedule == APP_FOLLOW_SCHEDULE_ACTIVE &&
+                                   (control_runtime_.last_follow_service_ms == 0U ||
+                                    now_ms - control_runtime_.last_follow_service_ms >= APP_FOLLOW_ACTIVE_TICK_MS);
     /* 压力膜保护接管期间暂停随动调度，避免与急停和回升竞争。 */
     const bool service_follow =
-        !maintenance_active_ && follow_schedule != APP_FOLLOW_SCHEDULE_OFF && !keyboard_manual_active &&
+        !control_runtime_.maintenance_active && follow_schedule != APP_FOLLOW_SCHEDULE_OFF && !keyboard_manual_active &&
         !pressure_active && follow_resumed &&
         (immediate_follow_update || (follow_schedule == APP_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE && desk_sample_changed) ||
          follow_heartbeat_due || active_follow_due);
     if (service_follow) {
         refresh_follow_tof_snapshot();
-        last_follow_desk_sample_ms_ = desk.sampled_ms;
-        last_follow_service_ms_     = now_ms;
-        last_follow_heartbeat_ms_   = now_ms;
+        control_runtime_.last_follow_desk_sample_ms = desk.sampled_ms;
+        control_runtime_.last_follow_service_ms     = now_ms;
+        control_runtime_.last_follow_heartbeat_ms   = now_ms;
         follow_service_update(&desk, &keyboard, now_ms);
     } else if (follow_schedule == APP_FOLLOW_SCHEDULE_OFF) {
-        last_follow_heartbeat_ms_ = 0U;
+        control_runtime_.last_follow_heartbeat_ms = 0U;
     }
     /* 取消路径与正常调度均经过同一终态消费入口。 */
     prv_service_follow_outcome();
     /* 保护事务进行中不推进档位，避免与急停竞争。 */
-    if (!maintenance_active_ && !pressure_active) {
+    if (!control_runtime_.maintenance_active && !pressure_active) {
         gear_tick();
     }
     service_startup_restore(&keyboard, pressure_active || desk.moving, now_ms);
@@ -1072,20 +1106,20 @@ void app_control_tick(uint32_t now_ms)
 static bool gear_action_active(uint32_t *started_ms)
 {
     if (started_ms)
-        *started_ms = gear_operation_.started_ms;
-    return gear_operation_.active;
+        *started_ms = control_operations_.gear_operation.started_ms;
+    return control_operations_.gear_operation.active;
 }
 
 /** @brief 档位模块只报告终态，Control 统一关联请求标识并发布。 */
 static void gear_action_finish(app_status_t error, uint32_t os_error)
 {
-    finish_operation(&gear_operation_, error, os_error);
+    finish_operation(&control_operations_.gear_operation, error, os_error);
 }
 
 /** @brief 档位时钟使用同一已注入的单调来源。 */
 static uint32_t gear_now_ms(void)
 {
-    return io_->now_ms();
+    return control_runtime_.io->now_ms();
 }
 
 static const gear_io_t gear_io_ = {
@@ -1101,8 +1135,8 @@ bool app_control_prepare(const app_control_config_t *config, const app_control_i
     if (!config || !io || !io->now_ms || !io->read_tof || !io->publish_view || !io->result || !io->outcome ||
         !io->state || !io->gear || !io->persist)
         return false;
-    io_              = io;
-    command_history_ = (command_history_t){ 0 };
+    control_runtime_.io              = io;
+    control_history_.command_history = (command_history_t){ 0 };
     app_control_settings_init(&settings_, config, io->persist);
     const app_status_t pressure_error =
         pressure_guard_start(config->pressure_read, config->pressure_delta_raw, config->pressure_restore_error);
@@ -1115,7 +1149,7 @@ bool app_control_prepare(const app_control_config_t *config, const app_control_i
     if (follow_service_set_height_delta(config->keyboard_follow_height_delta_mm) == APP_OK)
         app_control_settings_applied(&settings_, APP_CMD_FOLLOW_HEIGHT_DELTA, config->keyboard_follow_height_delta_mm);
     gear_configure(config->gear_height_mm, config->gear_keyboard_tenth_mm, &gear_io_);
-    hand_child_lock_ = false;
+    control_observation_.hand_child_lock = false;
     app_control_settings_restore_begin(&settings_, io->now_ms(), apply_restored_tray_speed);
     if (settings_.tray_restore.state == APP_TRAY_RESTORE_FAILED)
         APP_LOGW(TAG, "Startup tray speed intent invalid rpm=%u", (unsigned)config->keyboard_speed_rpm);
@@ -1143,36 +1177,38 @@ bool app_control_prepare(const app_control_config_t *config, const app_control_i
 /** @copydoc app_control_activate */
 void app_control_activate(bool persistence_online)
 {
-    maintenance_active_ = false;
+    control_runtime_.maintenance_active = false;
     app_control_settings_online(&settings_, persistence_online);
-    motion_ready_logged_            = false;
-    pressure_protection_suppressed_ = false;
+    control_runtime_.motion_ready_logged            = false;
+    control_runtime_.pressure_protection_suppressed = false;
     /* 复位非随动 TOF 避障历史和触发锁存，重复启动不继承旧状态。 */
-    tof_obstacle_triggered_ = false;
+    control_runtime_.tof_obstacle_triggered = false;
     prv_reset_tof_distance_history();
-    last_follow_heartbeat_ms_             = 0U;
-    last_follow_service_ms_               = 0U;
-    last_follow_desk_sample_ms_           = 0U;
-    follow_resume_after_ms_               = 0U;
-    follow_operation_                     = (control_operation_t){ 0 };
-    follow_service_status_t follow_status = { 0 };
+    control_runtime_.last_follow_heartbeat_ms   = 0U;
+    control_runtime_.last_follow_service_ms     = 0U;
+    control_runtime_.last_follow_desk_sample_ms = 0U;
+    control_runtime_.follow_resume_after_ms     = 0U;
+    control_operations_.follow_operation        = (control_operation_t){ 0 };
+    follow_service_status_t follow_status       = { 0 };
     if (follow_service_get_status(&follow_status)) {
-        follow_completion_sequence_ = follow_status.completion_sequence;
+        control_operations_.follow_completion_sequence = follow_status.completion_sequence;
     }
     publish_view();
-    APP_LOGI(TAG, "Follow outcome tracking started sequence=%lu", (unsigned long)follow_completion_sequence_);
+    APP_LOGI(
+        TAG, "Follow outcome tracking started sequence=%lu",
+        (unsigned long)control_operations_.follow_completion_sequence);
 }
 
 /** @copydoc app_control_deactivate */
 void app_control_deactivate(void)
 {
-    maintenance_active_ = false;
+    control_runtime_.maintenance_active = false;
     app_control_settings_online(&settings_, false);
     app_control_settings_restore_cancel(&settings_);
     pressure_guard_stop();
-    pressure_protection_suppressed_ = false;
+    control_runtime_.pressure_protection_suppressed = false;
     /* 停止控制组件时清除非随动 TOF 避障状态，避免下次启动误用旧样本。 */
-    tof_obstacle_triggered_ = false;
+    control_runtime_.tof_obstacle_triggered = false;
     prv_reset_tof_distance_history();
     /* 任务退出后取消随动并结束未完成请求，防止重复启动继承旧请求。 */
     cancel_follow_cycle();

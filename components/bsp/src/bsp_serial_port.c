@@ -19,9 +19,9 @@ enum {
     SERIAL_PORT_RX_BUFFER_BYTES = 256U,
 };
 
-static const char *TAG = "bsp_serial_port";
-static bool        started_;
-static bool        installed_;
+static const char *const TAG = "bsp_serial_port";
+static bool              started_;
+static bool              installed_;
 
 /* 安装驱动并启用驱动发送模式；重复调用保持幂等，供 console 启动时调用。 */
 app_status_t bsp_serial_port_start(void)

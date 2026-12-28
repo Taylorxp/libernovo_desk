@@ -39,7 +39,7 @@ static const boot_spec_t specs_[APP_BOOT_STEP_COUNT] = {
     [APP_BOOT_USB_TASK]          = { "usb_task",          COMPONENT(SYSTEM)                                },
 };
 #undef COMPONENT
-static const char           *TAG = "app_supervisor";
+static const char *const     TAG = "app_supervisor";
 static app_boot_step_view_t  steps_[APP_BOOT_STEP_COUNT];
 static app_component_state_t states_[APP_COMPONENT_COUNT];
 static app_status_t          errors_[APP_COMPONENT_COUNT];

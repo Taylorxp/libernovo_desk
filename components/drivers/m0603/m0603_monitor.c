@@ -4,7 +4,7 @@
 #include <math.h>
 #include <stddef.h>
 
-static const char *TAG = "m0603_link";
+static const char *const TAG = "m0603_link";
 enum {
     /* 母线遇阻只看电流本身，连续 2 个新鲜母线样本超阈值即确认，缩短触发延迟。 */
     BUS_STALL_CONFIRM_SAMPLES = 2U,

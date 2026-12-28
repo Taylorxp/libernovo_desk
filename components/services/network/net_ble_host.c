@@ -53,28 +53,47 @@ enum {
     BLE_MTU_RETRY_MS         = 500U,
 };
 
-static const char *TAG = "net_ble";
-/* 由组合根安装，整个固件生命周期内有效；SDK Host 不依赖业务状态实现。 */
-static const net_ble_host_hooks_t *hooks_;
-static StaticSemaphore_t           sync_storage_;
-static SemaphoreHandle_t           sync_signal_;
+static const char *const TAG = "net_ble";
+/** @brief NimBLE Host 生命周期、固定信号量资源与设备名称。 */
+typedef struct host_lifecycle_context {
+    /* 由组合根安装，整个固件生命周期内有效；SDK Host 不依赖业务状态实现。 */
+    const net_ble_host_hooks_t *hooks;
+    StaticSemaphore_t           sync_storage;
+    SemaphoreHandle_t           sync_signal;
+    char                        device_name[16];
+    atomic_bool                 started;
+    /* 生命周期入口由组合根串行调用。若 SDK 未确认停机，禁止回收/复用旧事件。 */
+    bool stop_pending;
+} host_lifecycle_context_t;
+
+static host_lifecycle_context_t host_lifecycle_;
 /** @brief GAP 所有者更新会话身份并在锁外告知接入层。 */
 static void advance_session(uint16_t handle)
 {
-    hooks_->session_changed(net_ble_session_advance(handle));
+    host_lifecycle_.hooks->session_changed(net_ble_session_advance(handle));
 }
-static bool                  notify_exhaustion_logged_;
-static atomic_uint_least16_t mtu_;
-static bool                  mtu_exchange_requested_;
-/* MTU 延迟重试由现有维护事件推进，不新增任务或队列。 */
-static uint32_t    mtu_retry_due_ms_;
-static bool        mtu_retry_pending_;
-static atomic_bool started_;
-static char        device_name_[16];
-/* Host 事件串行执行断线和存储删除，临界区仅保护跨任务阶段。 */
-static struct ble_npl_event unpair_event_;
-static portMUX_TYPE         unpair_lock_ = portMUX_INITIALIZER_UNLOCKED;
-static app_unpair_owner_t   unpair_;
+static bool notify_exhaustion_logged_;
+/** @brief 真实 MTU 缓存、连接代内探测与延时重试。 */
+typedef struct host_mtu_context {
+    /* MTU 延迟重试由现有维护事件推进，不新增任务或队列。 */
+    uint32_t              mtu_retry_due_ms;
+    atomic_uint_least16_t mtu;
+    bool                  mtu_exchange_requested;
+    bool                  mtu_retry_pending;
+} host_mtu_context_t;
+
+static host_mtu_context_t host_mtu_;
+/** @brief Host 唤醒事件、解绑 owner 及原临界区；锁内不运行 SDK。 */
+typedef struct host_maintenance_context {
+    /* Host 事件串行执行断线和存储删除，临界区仅保护跨任务阶段。 */
+    struct ble_npl_event unpair_event;
+    portMUX_TYPE         unpair_lock;
+    app_unpair_owner_t   unpair;
+} host_maintenance_context_t;
+
+static host_maintenance_context_t host_maintenance_ = {
+    .unpair_lock = portMUX_INITIALIZER_UNLOCKED,
+};
 
 /* 同一静态 Host 事件承载 TX 和维护唤醒；业务负载与回执不会随唤醒合并。 */
 bool net_npl_eventq_try_put(struct ble_npl_eventq *queue, struct ble_npl_event *event);
@@ -94,7 +113,8 @@ static struct {
 } io_;
 static bool wake_host(void)
 {
-    return atomic_load(&io_.open) && net_npl_eventq_try_put(nimble_port_get_dflt_eventq(), &unpair_event_);
+    return atomic_load(&io_.open) &&
+           net_npl_eventq_try_put(nimble_port_get_dflt_eventq(), &host_maintenance_.unpair_event);
 }
 static void schedule_maintenance(void)
 {
@@ -105,12 +125,12 @@ static void schedule_maintenance(void)
 /* 查询阶段时不持有 Host 锁，避免协议任务与 GAP 回调交叉阻塞。 */
 net_ble_unpair_phase_t net_ble_unpair_phase(uint32_t *generation)
 {
-    portENTER_CRITICAL(&unpair_lock_);
-    const net_ble_unpair_phase_t phase = unpair_.status.phase;
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    const net_ble_unpair_phase_t phase = host_maintenance_.unpair.status.phase;
     if (generation != NULL) {
-        *generation = unpair_.status.generation;
+        *generation = host_maintenance_.unpair.status.generation;
     }
-    portEXIT_CRITICAL(&unpair_lock_);
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     return phase;
 }
 
@@ -118,18 +138,18 @@ void net_ble_unpair_status(net_ble_unpair_status_t *out)
 {
     if (out == NULL)
         return;
-    portENTER_CRITICAL(&unpair_lock_);
-    *out = unpair_.status;
-    portEXIT_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    *out = host_maintenance_.unpair.status;
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     if (out->reason == NULL)
         out->reason = "not_started";
 }
 
 static void reset_unpair_(void)
 {
-    portENTER_CRITICAL(&unpair_lock_);
-    app_unpair_reset(&unpair_);
-    portEXIT_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    app_unpair_reset(&host_maintenance_.unpair);
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
 }
 
 /** @brief 在阶段锁外执行 SDK 工作；事件重复或队列暂满由既有 Host 唤醒机制处理。 */
@@ -151,35 +171,36 @@ static void report_unpair_(uint32_t generation, app_unpair_event_t event, uint32
                                          .session    = event == NET_BLE_UNPAIR_PREPARED_ONLINE
                                                            ? net_ble_session_generation()
                                                            : 0U };
-    portENTER_CRITICAL(&unpair_lock_);
-    const unsigned work = started_ ? app_unpair_report(&unpair_, &result) : NET_BLE_UNPAIR_NO_WORK;
-    portEXIT_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    const unsigned work =
+        host_lifecycle_.started ? app_unpair_report(&host_maintenance_.unpair, &result) : NET_BLE_UNPAIR_NO_WORK;
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     apply_unpair_work_(work);
 }
 
 /**
  * @brief 断开会话与解绑请求受理共享线性化点，禁止在线请求越过断链取消变成离线清理。
- * @note 锁顺序 unpair_lock_ -> session_lock_；session_advance 只更新事实，不触发 hook/SDK。
+ * @note 锁顺序 host_maintenance_.unpair_lock -> session_lock_；session_advance 只更新事实，不触发 hook/SDK。
  */
 static net_ble_unpair_phase_t close_session_(void)
 {
-    portENTER_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
     const bool                   was_connected = net_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE;
-    const net_ble_unpair_phase_t phase         = unpair_.status.phase;
+    const net_ble_unpair_phase_t phase         = host_maintenance_.unpair.status.phase;
     const uint32_t               session       = net_ble_session_advance(BLE_HS_CONN_HANDLE_NONE);
     unsigned                     work          = NET_BLE_UNPAIR_NO_WORK;
-    if (was_connected && started_) {
+    if (was_connected && host_lifecycle_.started) {
         const app_unpair_result_t result = {
-            .generation = unpair_.status.generation,
+            .generation = host_maintenance_.unpair.status.generation,
             .event      = NET_BLE_UNPAIR_DISCONNECTED,
         };
-        work = app_unpair_report(&unpair_, &result);
+        work = app_unpair_report(&host_maintenance_.unpair, &result);
     }
-    mtu_                    = BLE_ATT_MTU_DFLT;
-    mtu_exchange_requested_ = false;
-    mtu_retry_pending_      = false;
-    portEXIT_CRITICAL(&unpair_lock_);
-    hooks_->session_changed(session);
+    host_mtu_.mtu                    = BLE_ATT_MTU_DFLT;
+    host_mtu_.mtu_exchange_requested = false;
+    host_mtu_.mtu_retry_pending      = false;
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
+    host_lifecycle_.hooks->session_changed(session);
     apply_unpair_work_(work);
     return phase;
 }
@@ -194,13 +215,13 @@ static uint16_t prv_sync_negotiated_mtu(uint16_t connection)
     if (host_mtu < BLE_ATT_MTU_DFLT) {
         host_mtu = BLE_ATT_MTU_DFLT;
     }
-    portENTER_CRITICAL(&unpair_lock_);
-    const uint16_t cached_mtu = mtu_;
-    if (host_mtu > mtu_) {
-        mtu_ = host_mtu;
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    const uint16_t cached_mtu = host_mtu_.mtu;
+    if (host_mtu > host_mtu_.mtu) {
+        host_mtu_.mtu = host_mtu;
     }
-    const uint16_t negotiated_mtu = mtu_;
-    portEXIT_CRITICAL(&unpair_lock_);
+    const uint16_t negotiated_mtu = host_mtu_.mtu;
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     if (host_mtu > cached_mtu) {
         APP_LOGI(
             TAG, "BLE MTU synchronized conn=%u mtu=%u cached=%u", (unsigned)connection, (unsigned)negotiated_mtu,
@@ -221,12 +242,12 @@ static bool gatt_subscribed(void)
 
 static app_status_t gatt_identity(uint8_t *bytes, size_t capacity, size_t *length)
 {
-    return hooks_->identity(bytes, capacity, length);
+    return host_lifecycle_.hooks->identity(bytes, capacity, length);
 }
 
 static app_status_t gatt_receive(const uint8_t *bytes, size_t length)
 {
-    return hooks_->receive(bytes, length);
+    return host_lifecycle_.hooks->receive(bytes, length);
 }
 
 static const net_ble_gatt_port_t gatt_port_ = {
@@ -265,13 +286,13 @@ static int prv_on_mtu_exchange(uint16_t connection, const struct ble_gatt_error 
     if (connection != net_ble_session_connection()) {
         return 0;
     }
-    const int status        = error != NULL ? error->status : 0;
-    mtu_exchange_requested_ = status == BLE_HS_EALREADY;
+    const int status                 = error != NULL ? error->status : 0;
+    host_mtu_.mtu_exchange_requested = status == BLE_HS_EALREADY;
     if (status == 0 && mtu >= DESK_BLE_ATT_MTU_MIN_BYTES) {
-        portENTER_CRITICAL(&unpair_lock_);
-        mtu_               = mtu;
-        mtu_retry_pending_ = false;
-        portEXIT_CRITICAL(&unpair_lock_);
+        portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+        host_mtu_.mtu               = mtu;
+        host_mtu_.mtu_retry_pending = false;
+        portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     } else if (status != BLE_HS_EALREADY) {
         /* 交换失败只记录结果，交回订阅或后续维护路径重新尝试。 */
         APP_LOGW(
@@ -286,7 +307,7 @@ static int prv_on_mtu_exchange(uint16_t connection, const struct ble_gatt_error 
 static void prv_request_mtu_exchange(uint16_t connection)
 {
     if (connection != net_ble_session_connection() ||
-        prv_sync_negotiated_mtu(connection) >= DESK_BLE_ATT_MTU_MIN_BYTES || mtu_exchange_requested_) {
+        prv_sync_negotiated_mtu(connection) >= DESK_BLE_ATT_MTU_MIN_BYTES || host_mtu_.mtu_exchange_requested) {
         return;
     }
     struct ble_gap_conn_desc description = { 0 };
@@ -297,14 +318,14 @@ static void prv_request_mtu_exchange(uint16_t connection)
             find_status, (unsigned)description.sec_state.encrypted);
         return;
     }
-    const int status        = ble_gattc_exchange_mtu(connection, prv_on_mtu_exchange, NULL);
-    mtu_exchange_requested_ = status == 0 || status == BLE_HS_EALREADY;
-    portENTER_CRITICAL(&unpair_lock_);
-    mtu_retry_pending_ = status != 0 && status != BLE_HS_EALREADY;
-    if (mtu_retry_pending_) {
-        mtu_retry_due_ms_ = (uint32_t)(esp_timer_get_time() / 1000) + BLE_MTU_RETRY_MS;
+    const int status                 = ble_gattc_exchange_mtu(connection, prv_on_mtu_exchange, NULL);
+    host_mtu_.mtu_exchange_requested = status == 0 || status == BLE_HS_EALREADY;
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    host_mtu_.mtu_retry_pending = status != 0 && status != BLE_HS_EALREADY;
+    if (host_mtu_.mtu_retry_pending) {
+        host_mtu_.mtu_retry_due_ms = (uint32_t)(esp_timer_get_time() / 1000) + BLE_MTU_RETRY_MS;
     }
-    portEXIT_CRITICAL(&unpair_lock_);
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     /* 无日志或运行时过滤也须同步协商后的缓存，不能把状态更新放在日志实参。 */
     const uint16_t negotiated_mtu = prv_sync_negotiated_mtu(connection);
     APP_LOGI(
@@ -342,7 +363,7 @@ static int start_advertising(void)
 {
     if (net_ble_unpair_phase(NULL) != NET_BLE_UNPAIR_IDLE || net_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE)
         return 0;
-    return net_ble_adv_start(device_name_, gap_event);
+    return net_ble_adv_start(host_lifecycle_.device_name, gap_event);
 }
 
 /** @brief Host 专属资源操作：连接存在时只请求断开，后续事件中才删除本机记录。 */
@@ -368,10 +389,10 @@ static void unpair_host_event(struct ble_npl_event *event)
 {
     (void)event;
     net_ble_unpair_status_t state;
-    portENTER_CRITICAL(&unpair_lock_);
-    const bool started   = started_;
-    const bool have_work = app_unpair_take_host(&unpair_, &state);
-    portEXIT_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    const bool started   = host_lifecycle_.started;
+    const bool have_work = app_unpair_take_host(&host_maintenance_.unpair, &state);
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     if (!started) {
         return;
     }
@@ -385,7 +406,7 @@ static void unpair_host_event(struct ble_npl_event *event)
         (unsigned)phase, state.reason, (unsigned)state.deadline_armed, (unsigned long)state.deadline_ms);
     /* 通知之前可以补查 MTU；排空和删除后不能增加传输。 */
     if (phase == NET_BLE_UNPAIR_IDLE || phase == NET_BLE_UNPAIR_PREPARING || phase == NET_BLE_UNPAIR_READY) {
-        if (net_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE && mtu_ < DESK_BLE_ATT_MTU_MIN_BYTES) {
+        if (net_ble_session_connection() != BLE_HS_CONN_HANDLE_NONE && host_mtu_.mtu < DESK_BLE_ATT_MTU_MIN_BYTES) {
             prv_request_mtu_exchange(net_ble_session_connection());
         }
     }
@@ -420,11 +441,11 @@ static void unpair_host_event(struct ble_npl_event *event)
 /* 手控器仅排队请求，已有请求合并；Host 未启动时明确拒绝。 */
 esp_err_t net_ble_host_request_unpair(void)
 {
-    portENTER_CRITICAL(&unpair_lock_);
-    const bool started = started_;
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    const bool started = host_lifecycle_.started;
     if (started)
-        app_unpair_begin(&unpair_);
-    portEXIT_CRITICAL(&unpair_lock_);
+        app_unpair_begin(&host_maintenance_.unpair);
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     if (!started) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -436,11 +457,12 @@ esp_err_t net_ble_host_request_unpair(void)
 net_ble_unpair_work_t net_ble_unpair_poll(uint32_t now_ms)
 {
     const bool mtu_ready = net_ble_negotiated_mtu() >= DESK_BLE_ATT_MTU_MIN_BYTES;
-    portENTER_CRITICAL(&unpair_lock_);
-    const unsigned work       = started_ ? app_unpair_tick(&unpair_, now_ms, mtu_ready) : NET_BLE_UNPAIR_NO_WORK;
-    const uint32_t generation = unpair_.status.generation;
-    const uint32_t session    = unpair_.notice_session;
-    portEXIT_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    const unsigned work       = host_lifecycle_.started ? app_unpair_tick(&host_maintenance_.unpair, now_ms, mtu_ready)
+                                                        : NET_BLE_UNPAIR_NO_WORK;
+    const uint32_t generation = host_maintenance_.unpair.status.generation;
+    const uint32_t session    = host_maintenance_.unpair.notice_session;
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     apply_unpair_work_(work);
     return (net_ble_unpair_work_t){ .generation     = generation,
                                     .notice_session = session,
@@ -479,18 +501,18 @@ static void host_tx_drained(uint32_t generation)
 uint32_t net_ble_host_take_unpair_success(void)
 {
     bool pending = false;
-    portENTER_CRITICAL(&unpair_lock_);
-    pending = app_unpair_take_success(&unpair_);
-    portEXIT_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    pending = app_unpair_take_success(&host_maintenance_.unpair);
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     return pending ? 1U : 0U;
 }
 /* 仅协议任务调用，复用 Host 事件以获得该任务自身的栈高水位。 */
 /* 资源统计复用同一 Host 事件，不启动额外重试任务。 */
 void net_ble_log_host_resources(void)
 {
-    portENTER_CRITICAL(&unpair_lock_);
-    const bool started = started_;
-    portEXIT_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    const bool started = host_lifecycle_.started;
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     if (started) {
         schedule_maintenance();
     }
@@ -500,16 +522,16 @@ void net_ble_log_host_resources(void)
 void net_ble_mtu_poll(uint32_t now_ms)
 {
     bool post = false;
-    portENTER_CRITICAL(&unpair_lock_);
-    if (started_ && mtu_retry_pending_ && (int32_t)(now_ms - mtu_retry_due_ms_) >= 0) {
-        mtu_retry_pending_ = false;
-        post               = true;
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    if (host_lifecycle_.started && host_mtu_.mtu_retry_pending && (int32_t)(now_ms - host_mtu_.mtu_retry_due_ms) >= 0) {
+        host_mtu_.mtu_retry_pending = false;
+        post                        = true;
     }
-    portEXIT_CRITICAL(&unpair_lock_);
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
     /* 快成员只读缓存。GAP MTU 通知遗漏时，让 Host 回查一次实际连接，
      * 不在手控共享上下文中取得 ble_att_mtu 的内部锁。 */
     static uint32_t last_probe;
-    if (started_ && net_ble_session_subscribed() && mtu_ < DESK_BLE_ATT_MTU_MIN_BYTES &&
+    if (host_lifecycle_.started && net_ble_session_subscribed() && host_mtu_.mtu < DESK_BLE_ATT_MTU_MIN_BYTES &&
         now_ms - last_probe >= BLE_MTU_RETRY_MS) {
         last_probe = now_ms;
         post       = true;
@@ -552,18 +574,18 @@ static int gap_event(struct ble_gap_event *event, void *argument)
                 APP_LOGI(TAG, "BLE unpair rejected incoming connection status=%d", status);
                 break;
             }
-            mtu_ = BLE_ATT_MTU_DFLT;
+            host_mtu_.mtu = BLE_ATT_MTU_DFLT;
             (void)net_ble_session_set_subscription(net_ble_session_connection(), false);
-            mtu_exchange_requested_ = false;
-            portENTER_CRITICAL(&unpair_lock_);
-            mtu_retry_pending_ = false;
-            portEXIT_CRITICAL(&unpair_lock_);
+            host_mtu_.mtu_exchange_requested = false;
+            portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+            host_mtu_.mtu_retry_pending = false;
+            portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
             struct ble_gap_conn_desc description = { 0 };
             if (ble_gap_conn_find(net_ble_session_connection(), &description) == 0) {
                 prv_log_connection_state("BLE connected", &description, 0);
             }
 #if CONFIG_APP_ENABLE_BLE_MESH
-            hooks_->mesh_link(true);
+            host_lifecycle_.hooks->mesh_link(true);
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
             net_ble_security_start(net_ble_session_connection());
             prv_request_mtu_exchange(net_ble_session_connection());
@@ -578,7 +600,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         if (is_active_connection) {
             const net_ble_unpair_phase_t phase = close_session_();
 #if CONFIG_APP_ENABLE_BLE_MESH
-            hooks_->mesh_link(false);
+            host_lifecycle_.hooks->mesh_link(false);
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
             if (phase == NET_BLE_UNPAIR_IDLE && ble_hs_synced())
                 (void)start_advertising();
@@ -589,14 +611,14 @@ static int gap_event(struct ble_gap_event *event, void *argument)
         return net_ble_security_repeat_pairing(&event->repeat_pairing);
     case BLE_GAP_EVENT_MTU:
         if (event->mtu.conn_handle == net_ble_session_connection()) {
-            portENTER_CRITICAL(&unpair_lock_);
-            if (event->mtu.value > mtu_) {
-                mtu_ = event->mtu.value;
+            portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+            if (event->mtu.value > host_mtu_.mtu) {
+                host_mtu_.mtu = event->mtu.value;
             }
-            mtu_exchange_requested_ = false;
-            mtu_retry_pending_      = false;
-            const uint16_t mtu      = mtu_;
-            portEXIT_CRITICAL(&unpair_lock_);
+            host_mtu_.mtu_exchange_requested = false;
+            host_mtu_.mtu_retry_pending      = false;
+            const uint16_t mtu               = host_mtu_.mtu;
+            portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
             APP_LOGI(TAG, "BLE MTU updated conn=%u mtu=%u", (unsigned)net_ble_session_connection(), (unsigned)mtu);
         }
         break;
@@ -646,7 +668,7 @@ static int gap_event(struct ble_gap_event *event, void *argument)
                 TAG, "BLE response subscription conn=%u enabled=%u mtu=%u", (unsigned)net_ble_session_connection(),
                 (unsigned)net_ble_session_subscribed(), (unsigned)mtu);
             if (net_ble_session_subscribed()) {
-                hooks_->request_state();
+                host_lifecycle_.hooks->request_state();
                 prv_request_mtu_exchange(net_ble_session_connection());
             }
         }
@@ -660,8 +682,8 @@ static int gap_event(struct ble_gap_event *event, void *argument)
 /* Host 同步后释放启动时序信号。 */
 static void host_sync(void)
 {
-    if (sync_signal_ != NULL) {
-        xSemaphoreGive(sync_signal_);
+    if (host_lifecycle_.sync_signal != NULL) {
+        xSemaphoreGive(host_lifecycle_.sync_signal);
     }
 }
 
@@ -774,7 +796,7 @@ bool net_ble_host_take_notify(esp_err_t *result, uint32_t *completed)
 
 uint16_t net_ble_negotiated_mtu(void)
 {
-    return atomic_load(&mtu_);
+    return atomic_load(&host_mtu_.mtu);
 }
 
 bool net_ble_can_notify(void)
@@ -795,7 +817,7 @@ bool net_ble_can_queue_state(void)
 
 const char *net_ble_device_name(void)
 {
-    return device_name_;
+    return host_lifecycle_.device_name;
 }
 
 #if CONFIG_APP_ENABLE_BLE_MESH
@@ -817,30 +839,28 @@ static esp_err_t prv_start_mesh(void)
     APP_LOGI(
         TAG, "BLE Mesh static random address=%02X:%02X:%02X:%02X:%02X:%02X", (unsigned)address[5], (unsigned)address[4],
         (unsigned)address[3], (unsigned)address[2], (unsigned)address[1], (unsigned)address[0]);
-    return hooks_->mesh_start();
+    return host_lifecycle_.hooks->mesh_start();
 }
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
 
-/* 生命周期入口由组合根串行调用。若 SDK 未确认停机，禁止回收/复用旧事件。 */
-static bool stop_pending_;
 static bool stop_host_port(void)
 {
     const int result = nimble_port_stop();
     if (result != 0) {
-        stop_pending_ = true;
+        host_lifecycle_.stop_pending = true;
         APP_LOGE(TAG, "Host stop not confirmed (%d); event retained, restart prohibited", result);
         return false;
     }
-    stop_pending_ = false;
+    host_lifecycle_.stop_pending = false;
     advance_session(BLE_HS_CONN_HANDLE_NONE);
-    mtu_ = BLE_ATT_MTU_DFLT;
+    host_mtu_.mtu = BLE_ATT_MTU_DFLT;
     (void)net_ble_session_set_subscription(net_ble_session_connection(), false);
     net_ble_adv_reset();
-    mtu_exchange_requested_ = false;
-    portENTER_CRITICAL(&unpair_lock_);
-    mtu_retry_pending_ = false;
-    portEXIT_CRITICAL(&unpair_lock_);
-    ble_npl_event_deinit(&unpair_event_);
+    host_mtu_.mtu_exchange_requested = false;
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    host_mtu_.mtu_retry_pending = false;
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
+    ble_npl_event_deinit(&host_maintenance_.unpair_event);
     nimble_port_deinit();
     reset_unpair_();
     return true;
@@ -853,11 +873,11 @@ esp_err_t net_ble_host_start(const net_ble_host_hooks_t *hooks)
         !hooks->mesh_link) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (stop_pending_ || (hooks_ && hooks_ != hooks)) {
+    if (host_lifecycle_.stop_pending || (host_lifecycle_.hooks && host_lifecycle_.hooks != hooks)) {
         return ESP_ERR_INVALID_STATE;
     }
-    hooks_ = hooks;
-    if (started_) {
+    host_lifecycle_.hooks = hooks;
+    if (host_lifecycle_.started) {
         return ESP_OK;
     }
     bool is_mesh_ready = false;
@@ -868,15 +888,16 @@ esp_err_t net_ble_host_start(const net_ble_host_hooks_t *hooks)
         return ESP_FAIL;
     }
     const int name_length = snprintf(
-        device_name_, sizeof(device_name_), "OD_%02X%02X%02X%02X%02X%02X", (unsigned)mac[0], (unsigned)mac[1],
-        (unsigned)mac[2], (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
-    if (name_length < 0 || (size_t)name_length >= sizeof(device_name_)) {
+        host_lifecycle_.device_name, sizeof(host_lifecycle_.device_name), "OD_%02X%02X%02X%02X%02X%02X",
+        (unsigned)mac[0], (unsigned)mac[1], (unsigned)mac[2], (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+    if (name_length < 0 || (size_t)name_length >= sizeof(host_lifecycle_.device_name)) {
         APP_LOGE(
-            TAG, "Device name formatting failed length=%d capacity=%u", name_length, (unsigned)sizeof(device_name_));
+            TAG, "Device name formatting failed length=%d capacity=%u", name_length,
+            (unsigned)sizeof(host_lifecycle_.device_name));
         return ESP_FAIL;
     }
-    sync_signal_ = xSemaphoreCreateBinaryStatic(&sync_storage_);
-    if (sync_signal_ == NULL || nimble_port_init() != ESP_OK) {
+    host_lifecycle_.sync_signal = xSemaphoreCreateBinaryStatic(&host_lifecycle_.sync_storage);
+    if (host_lifecycle_.sync_signal == NULL || nimble_port_init() != ESP_OK) {
         return ESP_FAIL;
     }
 #if CONFIG_APP_ENABLE_BLE_MESH && CONFIG_BLE_MESH_USE_BLE_50
@@ -886,7 +907,7 @@ esp_err_t net_ble_host_start(const net_ble_host_hooks_t *hooks)
     ble_svc_gap_init();
     ble_svc_gatt_init();
 #endif /* CONFIG_APP_ENABLE_BLE_MESH && CONFIG_BLE_MESH_USE_BLE_50 */
-    if (ble_svc_gap_device_name_set(device_name_) != 0) {
+    if (ble_svc_gap_device_name_set(host_lifecycle_.device_name) != 0) {
         nimble_port_deinit();
         return ESP_FAIL;
     }
@@ -902,30 +923,30 @@ esp_err_t net_ble_host_start(const net_ble_host_hooks_t *hooks)
         nimble_port_deinit();
         return ESP_FAIL;
     }
-    ble_npl_event_init(&unpair_event_, io_host_event, NULL);
+    ble_npl_event_init(&host_maintenance_.unpair_event, io_host_event, NULL);
     atomic_store(&io_.maintenance, false);
     atomic_store(&io_.drain, false);
     atomic_store(&io_.state, IO_IDLE);
     atomic_store(&io_.open, true);
-    if (hooks_->direct_start() != ESP_OK) {
+    if (host_lifecycle_.hooks->direct_start() != ESP_OK) {
         atomic_store(&io_.open, false);
-        ble_npl_event_deinit(&unpair_event_);
+        ble_npl_event_deinit(&host_maintenance_.unpair_event);
         nimble_port_deinit();
         return ESP_FAIL;
     }
     ble_store_config_init();
-    APP_LOGD(TAG, "BLE unpair state initialized event_bytes=%u", (unsigned)sizeof(unpair_event_));
+    APP_LOGD(TAG, "BLE unpair state initialized event_bytes=%u", (unsigned)sizeof(host_maintenance_.unpair_event));
     nimble_port_freertos_init(host_task);
-    if (xSemaphoreTake(sync_signal_, pdMS_TO_TICKS(BLE_HOST_SYNC_TIMEOUT_MS)) != pdTRUE) {
+    if (xSemaphoreTake(host_lifecycle_.sync_signal, pdMS_TO_TICKS(BLE_HOST_SYNC_TIMEOUT_MS)) != pdTRUE) {
         atomic_store(&io_.open, false);
-        hooks_->direct_stop();
+        host_lifecycle_.hooks->direct_stop();
         (void)stop_host_port();
         return ESP_ERR_TIMEOUT;
     }
 #if CONFIG_APP_ENABLE_BLE_MESH
     const uint16_t  direct_preferred_mtu = ble_att_preferred_mtu();
     const esp_err_t mesh_error           = prv_start_mesh();
-    hooks_->mesh_status(mesh_error);
+    host_lifecycle_.hooks->mesh_status(mesh_error);
     const int mtu_result = ble_att_set_preferred_mtu(direct_preferred_mtu);
     if (mtu_result != 0) {
         APP_LOGW(TAG, "BLE preferred MTU restore failed result=%d mtu=%u", mtu_result, (unsigned)direct_preferred_mtu);
@@ -939,42 +960,42 @@ esp_err_t net_ble_host_start(const net_ble_host_hooks_t *hooks)
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
     if (start_advertising() != 0) {
 #if CONFIG_APP_ENABLE_BLE_MESH
-        hooks_->mesh_stop();
+        host_lifecycle_.hooks->mesh_stop();
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
         atomic_store(&io_.open, false);
-        hooks_->direct_stop();
+        host_lifecycle_.hooks->direct_stop();
         // 先等 Host 退出，再释放新增的 NPL 事件；失败回滚与正常停止保持对称。
         (void)stop_host_port();
         return ESP_FAIL;
     }
-    portENTER_CRITICAL(&unpair_lock_);
-    started_ = true;
-    portEXIT_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    host_lifecycle_.started = true;
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
 #if CONFIG_APP_ENABLE_BLE_MESH
-    APP_LOGI(TAG, "BLE started name=%s mode=%s", device_name_, is_mesh_ready ? "direct+mesh" : "direct");
+    APP_LOGI(TAG, "BLE started name=%s mode=%s", host_lifecycle_.device_name, is_mesh_ready ? "direct+mesh" : "direct");
 #else
-    APP_LOGI(TAG, "BLE started name=%s direct", device_name_);
+    APP_LOGI(TAG, "BLE started name=%s direct", host_lifecycle_.device_name);
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
     return ESP_OK;
 }
 
 void net_ble_host_stop(void)
 {
-    if (stop_pending_) {
+    if (host_lifecycle_.stop_pending) {
         (void)stop_host_port();
         return;
     }
-    if (!started_) {
+    if (!host_lifecycle_.started) {
         return;
     }
     // 先拒绝新手势，Host 停止后再复位维护状态。
-    portENTER_CRITICAL(&unpair_lock_);
-    started_ = false;
-    portEXIT_CRITICAL(&unpair_lock_);
+    portENTER_CRITICAL(&host_maintenance_.unpair_lock);
+    host_lifecycle_.started = false;
+    portEXIT_CRITICAL(&host_maintenance_.unpair_lock);
 #if CONFIG_APP_ENABLE_BLE_MESH
-    hooks_->mesh_stop();
+    host_lifecycle_.hooks->mesh_stop();
 #endif /* CONFIG_APP_ENABLE_BLE_MESH */
     atomic_store(&io_.open, false);
-    hooks_->direct_stop();
+    host_lifecycle_.hooks->direct_stop();
     (void)stop_host_port();
 }

@@ -5,6 +5,7 @@ reboot and time are instrumented fakes: this is a lifecycle/contract test, not a
 signature, RF, partition, timing or power-loss test. Requires C11 GCC/Clang with pthreads.
 """
 from pathlib import Path
+from state_fixtures import read_fixture_source
 import re
 import shutil
 import subprocess
@@ -24,7 +25,7 @@ def unique(name: str) -> Path:
 jobs = unique("ble_ota_jobs.c")
 protocol = unique("ble_direct_protocol.c")
 # Use the three production transitions, not a copy of their timing or side effects.
-source = protocol.read_text(encoding="utf-8")
+source = read_fixture_source(protocol)
 def entry(name):
     found = re.search(r"^static\s+void\s+" + name + r"\s*\([^;{}]*\)\s*\{.*?^}", source, re.M | re.S)
     if not found:

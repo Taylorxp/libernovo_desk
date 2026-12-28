@@ -14,7 +14,7 @@
 #define ASSIST_MAX_CURRENT_RAW   1500
 #define ASSIST_CURRENT_SLEW_RAW  200
 #define ASSIST_REVERSE_ZERO_MS   150U
-static const char *TAG = "m0603b223";
+static const char *const TAG = "m0603b223";
 
 static bool elapsed(uint32_t now_ms, uint32_t deadline_ms)
 {

@@ -1,5 +1,6 @@
 '''Differential production homing, position and motion-curve state from pre-extraction baseline.'''
 from pathlib import Path
+from state_fixtures import read_fixture_source
 from legacy_names import rename_legacy_source
 import re,shutil,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[2];C=ROOT/'components';D=C/'drivers/m0603'
@@ -246,7 +247,7 @@ print("PASS: 13,440 coordinator transition vectors: state, results, IO order, wr
 
 # Execute real telemetry + published link copy + Device maintenance getter from the
 # production sources. Other telemetry-only inputs are faked; no UART/GPIO is accessed.
-LINK = (D / "drv_m0603_link.c").read_text(encoding="utf8")
+LINK = read_fixture_source((D / "drv_m0603_link.c"))
 ADAPTER = (C / "hardware/device/m0603_device_adapter.c").read_text(encoding="utf8")
 # The shared reason references must remain immutable after the worker or driver stop.
 # All production call sites either use literals or the driver's literal lookup.

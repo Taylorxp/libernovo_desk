@@ -1,5 +1,6 @@
 """Verify consolidated identity constants against actual pre-consolidation wire encoder."""
 from pathlib import Path
+from state_fixtures import read_fixture_source
 import re
 import shutil
 import subprocess
@@ -7,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "components/application/access/ble/ble_direct_protocol.c"
-CURRENT = SOURCE.read_text(encoding="utf-8")
+CURRENT = read_fixture_source(SOURCE)
 PREVIOUS = subprocess.check_output(
     ["git", "-c", f"safe.directory={ROOT.as_posix()}", "-C", str(ROOT), "show",
      "d093cbf:components/application/access/ble/ble_direct_protocol.c"], encoding="utf-8"

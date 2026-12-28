@@ -19,14 +19,19 @@ enum {
     CONSOLE_MAX_COMMANDS = 20U,
 };
 
-static const app_console_transport_t  *serial_transport_;
-static const char                     *TAG = "app_console";
-static const app_console_command_t    *commands_[CONSOLE_MAX_COMMANDS];
-static size_t                          command_count_;
-static app_console_byte_handler_fn     byte_handler_;
-static app_console_protocol_control_fn protocol_control_;
-static app_console_protocol_service_fn protocol_service_;
-static atomic_bool                     started_;
+/** @brief 文本命令表与 USB 字节/可选协议入口；启动前装配。 */
+typedef struct console_registration_context {
+    const app_console_transport_t  *serial_transport;
+    const app_console_command_t    *commands[CONSOLE_MAX_COMMANDS];
+    size_t                          command_count;
+    app_console_byte_handler_fn     byte_handler;
+    app_console_protocol_control_fn protocol_control;
+    app_console_protocol_service_fn protocol_service;
+} console_registration_context_t;
+
+static console_registration_context_t console_registration_;
+static const char *const              TAG = "app_console";
+static atomic_bool                    started_;
 
 /* 输出提示符并立即刷新，便于串口工具稳定显示。 */
 static void print_prompt(void)
@@ -45,13 +50,13 @@ static void print_help(void)
     puts("  version         - show firmware version");
     puts("  reboot          - restart ESP32-S3");
     puts("  proto           - enable or disable the binary debug protocol");
-    for (size_t index = 0U; index < command_count_; ++index) {
-        const size_t name_length = strlen(commands_[index]->name);
-        printf("  %s", commands_[index]->name);
+    for (size_t index = 0U; index < console_registration_.command_count; ++index) {
+        const size_t name_length = strlen(console_registration_.commands[index]->name);
+        printf("  %s", console_registration_.commands[index]->name);
         for (size_t padding = name_length; padding < 15U; ++padding) {
             putchar(' ');
         }
-        printf(" - %s\r\n", commands_[index]->help);
+        printf(" - %s\r\n", console_registration_.commands[index]->help);
     }
     putchar('\r');
     putchar('\n');
@@ -72,15 +77,15 @@ static void handle_proto_command(char *line)
 {
     char      action[8] = { 0 };
     const int fields    = line != NULL ? sscanf(line, "%*s %7s", action) : 0;
-    if (protocol_control_ == NULL) {
+    if (console_registration_.protocol_control == NULL) {
         puts("proto: not supported");
         fflush(stdout);
         return;
     }
     if (fields == 1 && strcasecmp(action, "on") == 0) {
-        puts(protocol_control_(true) ? "proto: on" : "proto: start failed");
+        puts(console_registration_.protocol_control(true) ? "proto: on" : "proto: start failed");
     } else if (fields == 1 && strcasecmp(action, "off") == 0) {
-        (void)protocol_control_(false);
+        (void)console_registration_.protocol_control(false);
         puts("proto: off");
     } else {
         puts("usage: proto on|off");
@@ -132,9 +137,9 @@ static void dispatch_line(char *line)
         handle_proto_command(line);
         return;
     }
-    for (size_t index = 0U; index < command_count_; ++index) {
-        if (strcmp(command, commands_[index]->name) == 0) {
-            commands_[index]->handler(line);
+    for (size_t index = 0U; index < console_registration_.command_count; ++index) {
+        if (strcmp(command, console_registration_.commands[index]->name) == 0) {
+            console_registration_.commands[index]->handler(line);
             return;
         }
     }
@@ -162,16 +167,17 @@ void app_console_step(app_console_session_t *session, uint32_t period_ms)
 {
     uint8_t value = 0U;
     /* 每次只等到下一个服务期限。输入持续到达时也会回到这里检查，避免状态帧被饿死。 */
-    uint32_t wait_ms = protocol_service_ != NULL ? protocol_service_() : UINT32_MAX;
+    uint32_t wait_ms =
+        console_registration_.protocol_service != NULL ? console_registration_.protocol_service() : UINT32_MAX;
     if (wait_ms > period_ms) {
         wait_ms = period_ms;
     }
-    const int received = serial_transport_->read(&value, 1U, wait_ms);
+    const int received = console_registration_.serial_transport->read(&value, 1U, wait_ms);
     if (!started_ || received <= 0) {
         return;
     }
     /* 二进制协议优先消费字节；返回 true 时不回显、不进入文本行。 */
-    if (byte_handler_ != NULL && byte_handler_(value)) {
+    if (console_registration_.byte_handler != NULL && console_registration_.byte_handler(value)) {
         return;
     }
     if (value == '\n' && session->skip_lf) {
@@ -209,25 +215,25 @@ void app_console_step(app_console_session_t *session, uint32_t period_ms)
 void app_console_end(void)
 {
     /* 退出请求不是强杀：完成当前写/解析后关闭 D2。 */
-    if (protocol_control_ != NULL)
-        (void)protocol_control_(false);
+    if (console_registration_.protocol_control != NULL)
+        (void)console_registration_.protocol_control(false);
 }
 
 /* 注册唯一原始字节处理器；仅在终端启动前的组装阶段调用。 */
 void app_console_set_byte_handler(app_console_byte_handler_fn handler)
 {
-    byte_handler_ = handler;
+    console_registration_.byte_handler = handler;
 }
 
 /* 注入协议开关回调；console 只负责命令文本，不依赖协议组件。 */
 void app_console_set_protocol_control(app_console_protocol_control_fn control)
 {
-    protocol_control_ = control;
+    console_registration_.protocol_control = control;
 }
 
 void app_console_set_protocol_service(app_console_protocol_service_fn service)
 {
-    protocol_service_ = service;
+    console_registration_.protocol_service = service;
 }
 
 app_status_t app_console_register_command(const app_console_command_t *command)
@@ -236,30 +242,31 @@ app_status_t app_console_register_command(const app_console_command_t *command)
         command->name[0] == '\0' || started_) {
         return APP_ERR_INVALID_ARG;
     }
-    if (command_count_ >= CONSOLE_MAX_COMMANDS) {
+    if (console_registration_.command_count >= CONSOLE_MAX_COMMANDS) {
         return APP_ERR_NO_MEM;
     }
-    for (size_t index = 0U; index < command_count_; ++index) {
-        if (strcmp(command->name, commands_[index]->name) == 0) {
+    for (size_t index = 0U; index < console_registration_.command_count; ++index) {
+        if (strcmp(command->name, console_registration_.commands[index]->name) == 0) {
             return APP_ERR_INVALID_STATE;
         }
     }
-    commands_[command_count_++] = command;
+    console_registration_.commands[console_registration_.command_count++] = command;
     return APP_OK;
 }
 
 bool app_console_bind_transport(const app_console_transport_t *port)
 {
     if (!port || !port->start || !port->stop || !port->read || !port->write ||
-        (serial_transport_ && serial_transport_ != port))
+        (console_registration_.serial_transport && console_registration_.serial_transport != port))
         return false;
-    serial_transport_ = port;
+    console_registration_.serial_transport = port;
     return true;
 }
 
 app_status_t app_console_write_binary(const uint8_t *data, size_t length, uint32_t wait_ms)
 {
-    return serial_transport_ ? serial_transport_->write(data, length, wait_ms) : APP_ERR_INVALID_STATE;
+    return console_registration_.serial_transport ? console_registration_.serial_transport->write(data, length, wait_ms)
+                                                  : APP_ERR_INVALID_STATE;
 }
 
 app_status_t app_console_prepare(void)
@@ -267,7 +274,7 @@ app_status_t app_console_prepare(void)
     if (started_) {
         return APP_OK;
     }
-    if (!serial_transport_ || serial_transport_->start() != APP_OK) {
+    if (!console_registration_.serial_transport || console_registration_.serial_transport->start() != APP_OK) {
         return APP_FAIL;
     }
     started_ = true;
@@ -284,6 +291,6 @@ void app_console_request_stop(void)
 
 void app_console_release(void)
 {
-    if (serial_transport_)
-        serial_transport_->stop();
+    if (console_registration_.serial_transport)
+        console_registration_.serial_transport->stop();
 }

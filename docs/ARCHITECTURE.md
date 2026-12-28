@@ -6,7 +6,7 @@
 
 ## 当前实现速览
 
-**阅读地图：** 本文负责层级、唯一状态所有者、依赖及任务生命周期；[通信契约](COMMUNICATION.md) 负责逐通路的生产/消费、容量、并发、失败与回执；[离线 HTML 架构](architecture.html) / [通信 HTML](communication.html) 提供带动图的阅读版，Markdown 是内容真源。模块命名按 [职责命名规则](development/module_naming.md)：应用、业务、设备、驱动、基础机制各自采用语义命名空间，不使用产品前缀作为 C 标识符。
+**阅读地图：** 本文负责层级、唯一状态所有者、依赖及任务生命周期；[通信契约](COMMUNICATION.md) 负责逐通路的生产/消费、容量、并发、失败与回执；[离线 HTML 架构](architecture.html) / [通信 HTML](communication.html) 提供带动图的阅读版，Markdown 是内容真源。模块命名按 [职责命名规则](development/module_naming.md)：应用、业务、设备、驱动、基础机制各自采用语义命名空间，不使用产品前缀作为 C 标识符。按 [静态状态所有权专项](development/static_state_ownership.md) 将文件作用域可变对象归入职责明确的上下文，原锁、原子和复位边界保留，自有 C 文件每个不超过五个可变 static 对象。
 
 ![OD2 运行关系：接入、Exchange、Control 与硬件边界](diagrams/architecture.svg)
 

@@ -6,7 +6,7 @@
 #define MODE_SWITCH_POWER_OFF_DELAY_MS  50U
 #define MODE_FAILED_RETRY_MS            500U
 #define ID_SETTLE_MS                    50U
-static const char *TAG = "m0603b223";
+static const char *const TAG = "m0603b223";
 
 static bool elapsed(uint32_t now_ms, uint32_t deadline_ms)
 {

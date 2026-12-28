@@ -1,9 +1,10 @@
 '''Exercise the real ordered eligibility, Control lease service, reason retention, and shutdown.'''
 from pathlib import Path
+from state_fixtures import read_fixture_source
 import re,shutil,subprocess,tempfile
 C=Path(__file__).resolve().parents[2]/'components'
-task=(C/'application/tasks/src/control_task/app_control_task.c').read_text(encoding='utf8')
-core=(C/'application/core/app_control.c').read_text(encoding='utf8')
+task=read_fixture_source((C/'application/tasks/src/control_task/app_control_task.c'))
+core=read_fixture_source((C/'application/core/app_control.c'))
 entry=re.search(r'^static void service_maintenance\(.*?^}',task,re.M|re.S).group()
 reason=re.search(r'^app_maintenance_reason_t app_control_maintenance_reason\(.*?^}',core,re.M|re.S).group()
 close=re.search(r'^void app_control_close_ingress\(.*?^}',task,re.M|re.S).group()

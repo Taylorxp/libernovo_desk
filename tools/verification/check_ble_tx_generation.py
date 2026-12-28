@@ -4,6 +4,7 @@ A deterministic millisecond clock and fake mbuf/SDK consume accepted fragments; 
 a contract/lifetime check, not radio timing, hardware delivery or a NimBLE integration test.
 """
 from pathlib import Path
+from state_fixtures import read_fixture_source
 import re
 import shutil
 import subprocess
@@ -345,7 +346,7 @@ with tempfile.TemporaryDirectory(prefix="od2-async-tx-") as tmp:
     (d/"esp_timer.h").write_text("#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n", encoding="utf-8")
     (d/"esp_log.h").write_text(
         "#pragma once\n#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGD(...) ((void)0)\n#define ESP_LOGE(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n", encoding="utf-8")
-    host=locate("net_ble_host.c").read_text(encoding="utf-8")
+    host=read_fixture_source(locate("net_ble_host.c"))
     box=re.search(r"^enum\s*\{\s*IO_IDLE.*?^\}\s*io_;",host,re.M|re.S)
     if not box: raise RuntimeError("Missing production Host IO mailbox")
     (d/"try_put.inc").write_text((ROOT/"cmake"/"net_npl_try_post.inc").read_text(encoding="utf-8"),encoding="utf-8")
@@ -425,7 +426,7 @@ int main(void){
 """
 with tempfile.TemporaryDirectory(prefix="od2-log-mtu-") as tmp:
     d=Path(tmp)
-    host=locate("net_ble_host.c").read_text(encoding="utf-8")
+    host=read_fixture_source(locate("net_ble_host.c"))
     (d/"mtu.inc").write_text("\n".join(function(host,f) for f in ("prv_sync_negotiated_mtu","prv_request_mtu_exchange")),encoding="utf-8")
     (d/"probe.c").write_text(MTU,encoding="utf-8")
     (d/"esp_log.h").write_text("#pragma once\n#define ESP_LOGI(...) do {if(log_enabled)log_sink(__VA_ARGS__);}while(0)\n",encoding="utf-8")

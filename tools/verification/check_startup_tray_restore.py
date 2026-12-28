@@ -1,8 +1,9 @@
 '''Actual Core restore scheduling and Keyboard domain startup using fake device/clock/persistence.'''
 from pathlib import Path
+from state_fixtures import read_fixture_source
 import re,shutil,subprocess,tempfile
 C=Path(__file__).resolve().parents[2]/'components'
-core=(C/'application/core/app_control.c').read_text(encoding='utf8')
+core=read_fixture_source((C/'application/core/app_control.c'))
 parts=[re.search(r'^static [A-Za-z_]\w*[ \t]+\b'+name+r'\s*\([^;{}]*\)\s*\{.*?^}',core,re.M|re.S).group() for name in ('apply_restored_tray_speed','service_startup_restore')]
 H=r'''
 #include <assert.h>

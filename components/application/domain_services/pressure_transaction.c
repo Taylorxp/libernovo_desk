@@ -15,9 +15,9 @@ enum {
     PRESSURE_FILM_RETRACT_STABLE_MS       = 300,  /**< 回退后桌高稳定确认时间，单位 ms。 */
     PRESSURE_FILM_RETRACT_STILL_MM        = 1,    /**< 桌高变化不超过该值视为静止，单位 mm。 */
 };
-static const char *TAG            = "pressure_guard";
-static const float tray_still_mm_ = 0.1F;
-bool               pressure_desk_feedback_fresh(const desk_snapshot_t *desk, uint32_t now_ms, uint32_t max_age_ms)
+static const char *const TAG            = "pressure_guard";
+static const float       tray_still_mm_ = 0.1F;
+bool                     pressure_desk_feedback_fresh(const desk_snapshot_t *desk, uint32_t now_ms, uint32_t max_age_ms)
 {
     if (desk == NULL || !desk->online || !desk->height_valid) {
         return false;

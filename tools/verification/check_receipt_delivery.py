@@ -1,8 +1,9 @@
 '''Actual Direct association and receipt completion; mocked wireless/Exchange boundary.'''
 from pathlib import Path
+from state_fixtures import read_fixture_source
 import re,shutil,subprocess,tempfile
 C=Path(__file__).resolve().parents[2]/'components'
-source=(C/'application/access/ble/ble_direct_protocol.c').read_text(encoding='utf8')
+source=read_fixture_source((C/'application/access/ble/ble_direct_protocol.c'))
 names=('prune_pending_requests','remember_request','find_pending','forget_request','finish_receipt_tx')
 defs=[]
 for name in names:

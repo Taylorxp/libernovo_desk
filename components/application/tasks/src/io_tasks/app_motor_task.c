@@ -5,7 +5,7 @@
 #include "app_task_table.h"
 #include "tray_device.h"
 
-static const char *TAG = "m0603_link";
+static const char *const TAG = "m0603_link";
 
 static osal_critical_t         stats_lock_ = OSAL_CRITICAL_INITIALIZER;
 static app_motor_cycle_stats_t cycle_;

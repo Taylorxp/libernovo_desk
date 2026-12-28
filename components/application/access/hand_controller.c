@@ -38,33 +38,66 @@ enum {
     HAND_CHILD_LOCK_CHORD_MASK = APP_HAND_KEY_SW1 | APP_HAND_KEY_SW3,
 };
 
-static const keypad_port_t *keypad_;
-static const char          *TAG = "hand_ctrl";
-static bool                 started_;
-static uint8_t              stable_mask_;
-static uint8_t              last_raw_mask_;
-static uint8_t              last_reported_mask_;
-static uint32_t             raw_changed_ms_;
-static uint32_t             direction_refresh_ms_;
-static uint32_t             combo_started_ms_;
-static bool                 child_locked_;
-static bool                 combo_handled_;
-static bool                 wait_all_released_;
-static uint8_t              gear_press_key_;
-static uint32_t             gear_press_started_ms_;
-static bool                 gear_long_handled_;
-static uint32_t             gear_save_sequence_;
-static uint32_t             gear_save_flash_started_ms_;
-static uint8_t              gear_save_display_gear_;
-static uint32_t             down_at_bottom_since_ms_;
-static uint32_t             reset_display_sample_ms_;
-static bool                 reset_display_active_;
-static bool                 reset_reported_for_press_;
-static uint32_t             follow_display_until_ms_;
-static bool                 follow_display_valid_;
-static bool                 follow_toggle_armed_;
-static bool                 child_lock_display_active_;
-static uint32_t             child_lock_display_until_ms_;
+/** @brief 组合键计时及童锁、释放和跟随手势互锁。 */
+typedef struct hand_input_gesture {
+    uint32_t combo_started_ms;
+    bool     child_locked;
+    bool     combo_handled;
+    bool     wait_all_released;
+    bool     follow_toggle_armed;
+} hand_input_gesture_t;
+
+/** @brief 手控输入端口、消抖、手势与手势互锁；快池单写。 */
+typedef struct hand_input_context {
+    const keypad_port_t *keypad;
+    uint32_t             raw_changed_ms;
+    uint32_t             direction_refresh_ms;
+
+    hand_input_gesture_t gesture;
+    uint8_t              stable_mask;
+    uint8_t              last_raw_mask;
+    uint8_t              last_reported_mask;
+    bool                 started;
+} hand_input_context_t;
+
+static hand_input_context_t hand_input_;
+static const char *const    TAG = "hand_ctrl";
+/** @brief 档位手势、保存结果和显示提示状态。 */
+typedef struct hand_gear_context {
+    uint32_t gear_press_started_ms;
+    uint32_t gear_save_sequence;
+    uint32_t gear_save_flash_started_ms;
+    uint8_t  gear_press_key;
+    uint8_t  gear_save_display_gear;
+    bool     gear_long_handled;
+} hand_gear_context_t;
+
+static hand_gear_context_t hand_gear_;
+/** @brief 底部复位手势及其显示状态。 */
+typedef struct hand_reset_context {
+    uint32_t down_at_bottom_since_ms;
+    uint32_t reset_display_sample_ms;
+    bool     reset_display_active;
+    bool     reset_reported_for_press;
+} hand_reset_context_t;
+
+static hand_reset_context_t hand_reset_;
+/** @brief 手控显示缓存、提示期限与日志节流。 */
+typedef struct hand_display_context {
+    uint32_t follow_display_until_ms;
+    uint32_t child_lock_display_until_ms;
+    /* 手控器任务完成按键采样、门限和显示刷新。 */
+    uint32_t resource_logged_ms;
+    char     last_display_text[4];
+    uint8_t  last_decimal_point_mask;
+    uint8_t  last_fault_display_code; /**< 最近一次已打印日志的故障码，0 表示无故障。 */
+    bool     follow_display_valid;
+    bool     child_lock_display_active;
+} hand_display_context_t;
+
+static hand_display_context_t hand_display_ = {
+    .last_display_text = { ' ', ' ', ' ', '\0' },
+};
 /* SW5 手势只由手控器任务推进，不在按键路径执行 BLE 编码或 NVS 操作。 */
 static struct {
     uint32_t pressed_ms;
@@ -75,9 +108,6 @@ static struct {
     bool     direct_cleared;
     bool     mesh_left;
 } unpair_gesture_;
-static char    last_display_text_[4] = { ' ', ' ', ' ', '\0' };
-static uint8_t last_decimal_point_mask_;
-static uint8_t last_fault_display_code_; /**< 最近一次已打印日志的故障码，0 表示无故障。 */
 
 /* 发布统一命令，所有输入源共用相同控制路径。 */
 static void publish_command(const app_command_t *source_command)
@@ -106,39 +136,40 @@ static void publish_simple_command(app_command_type_t type, int32_t int_value, b
 /* 按住方向键期间续发运动请求，确保控制入口就绪后无需松开再按。 */
 static void refresh_direction_hold(uint32_t now_ms)
 {
-    if (child_locked_ || wait_all_released_) {
+    if (hand_input_.gesture.child_locked || hand_input_.gesture.wait_all_released) {
         return;
     }
-    const uint8_t direction_mask = (uint8_t)(stable_mask_ & (APP_HAND_KEY_SW1 | APP_HAND_KEY_SW3));
+    const uint8_t direction_mask = (uint8_t)(hand_input_.stable_mask & (APP_HAND_KEY_SW1 | APP_HAND_KEY_SW3));
     if (direction_mask != APP_HAND_KEY_SW1 && direction_mask != APP_HAND_KEY_SW3) {
         return;
     }
-    if (direction_refresh_ms_ != 0U && now_ms - direction_refresh_ms_ < HAND_DIRECTION_REFRESH_MS) {
+    if (hand_input_.direction_refresh_ms != 0U &&
+        now_ms - hand_input_.direction_refresh_ms < HAND_DIRECTION_REFRESH_MS) {
         return;
     }
-    direction_refresh_ms_ = now_ms;
+    hand_input_.direction_refresh_ms = now_ms;
     publish_simple_command(direction_mask == APP_HAND_KEY_SW1 ? APP_CMD_DESK_UP : APP_CMD_DESK_DOWN, 0, true);
 }
 
 /* 在保存成功后的限定时段内刷新 5-X 闪烁，结束或无反馈时返回 false。 */
 static bool update_gear_save_flash(uint32_t now_ms)
 {
-    if (gear_save_display_gear_ == 0U) {
+    if (hand_gear_.gear_save_display_gear == 0U) {
         return false;
     }
-    const uint32_t phase = (now_ms - gear_save_flash_started_ms_) / HAND_GEAR_SAVE_FLASH_PHASE_MS;
+    const uint32_t phase = (now_ms - hand_gear_.gear_save_flash_started_ms) / HAND_GEAR_SAVE_FLASH_PHASE_MS;
     if (phase >= HAND_GEAR_SAVE_FLASH_COUNT * 2U) {
-        gear_save_display_gear_ = 0U;
+        hand_gear_.gear_save_display_gear = 0U;
         return false;
     }
     char text[4] = { ' ', ' ', ' ', '\0' };
     if ((phase & 1U) == 0U) {
         text[0] = '5';
         text[1] = '-';
-        text[2] = (char)('0' + gear_save_display_gear_);
+        text[2] = (char)('0' + hand_gear_.gear_save_display_gear);
     }
     // 档位保存反馈不点亮小数点。
-    (void)keypad_->display(text, 0U);
+    (void)hand_input_.keypad->display(text, 0U);
     return true;
 }
 
@@ -147,13 +178,13 @@ static void poll_gear_save_result(uint32_t now_ms)
 {
     uint8_t  gear     = 0U;
     uint32_t sequence = 0U;
-    if (!app_exchange_read_hand_save(&gear, &sequence) || sequence == gear_save_sequence_) {
+    if (!app_exchange_read_hand_save(&gear, &sequence) || sequence == hand_gear_.gear_save_sequence) {
         return;
     }
-    gear_save_sequence_ = sequence;
+    hand_gear_.gear_save_sequence = sequence;
     if (gear >= 1U && gear <= 3U) {
-        gear_save_display_gear_     = gear;
-        gear_save_flash_started_ms_ = now_ms;
+        hand_gear_.gear_save_display_gear     = gear;
+        hand_gear_.gear_save_flash_started_ms = now_ms;
         APP_LOGD(TAG, "Gear save display gear=%u", (unsigned)gear);
     }
 }
@@ -161,30 +192,30 @@ static void poll_gear_save_result(uint32_t now_ms)
 /* 在桌高到底并持续按下降键满五秒后进入 RST；收到新高度样本即恢复桌高。 */
 static void update_reset_display_state(const desk_snapshot_t *desk, uint32_t now_ms)
 {
-    if (reset_display_active_ && desk != NULL && desk->height_valid &&
-        (int32_t)(desk->sampled_ms - reset_display_sample_ms_) > 0) {
-        reset_display_active_ = false;
+    if (hand_reset_.reset_display_active && desk != NULL && desk->height_valid &&
+        (int32_t)(desk->sampled_ms - hand_reset_.reset_display_sample_ms) > 0) {
+        hand_reset_.reset_display_active = false;
         APP_LOGI(TAG, "Desk reset display restored by fresh height sample");
     }
     // 新键位下降键为 SW3，这里沿用 origin/main 的到底判定逻辑但必须换成 SW3，否则 RST 永不触发。
-    const bool down_pressed = (stable_mask_ & APP_HAND_KEY_SW3) != 0U;
+    const bool down_pressed = (hand_input_.stable_mask & APP_HAND_KEY_SW3) != 0U;
     if (!down_pressed) {
-        down_at_bottom_since_ms_  = 0U;
-        reset_reported_for_press_ = false;
+        hand_reset_.down_at_bottom_since_ms  = 0U;
+        hand_reset_.reset_reported_for_press = false;
         return;
     }
     if (desk == NULL || !desk->height_valid || desk->height_mm > HAND_DESK_BOTTOM_HEIGHT_MM) {
-        down_at_bottom_since_ms_ = 0U;
+        hand_reset_.down_at_bottom_since_ms = 0U;
         return;
     }
-    if (down_at_bottom_since_ms_ == 0U) {
-        down_at_bottom_since_ms_ = now_ms;
+    if (hand_reset_.down_at_bottom_since_ms == 0U) {
+        hand_reset_.down_at_bottom_since_ms = now_ms;
     }
-    if (!reset_reported_for_press_ && now_ms - down_at_bottom_since_ms_ >= HAND_RESET_HOLD_MS) {
-        reset_reported_for_press_ = true;
-        reset_display_active_     = true;
-        reset_display_sample_ms_  = desk->sampled_ms;
-        follow_display_valid_     = false;
+    if (!hand_reset_.reset_reported_for_press && now_ms - hand_reset_.down_at_bottom_since_ms >= HAND_RESET_HOLD_MS) {
+        hand_reset_.reset_reported_for_press = true;
+        hand_reset_.reset_display_active     = true;
+        hand_reset_.reset_display_sample_ms  = desk->sampled_ms;
+        hand_display_.follow_display_valid   = false;
         APP_LOGI(TAG, "Desk reset mode entered height_mm=%ld", (long)desk->height_mm);
     }
 }
@@ -192,9 +223,9 @@ static void update_reset_display_state(const desk_snapshot_t *desk, uint32_t now
 /* 启动童锁 LOC 提示窗口，2 秒内数码管独占显示后回落桌高。 */
 static void begin_child_lock_display(uint32_t now_ms)
 {
-    child_lock_display_active_   = true;
-    child_lock_display_until_ms_ = now_ms + HAND_CHILD_LOCK_DISPLAY_MS;
-    APP_LOGD(TAG, "Child lock display started until_ms=%lu", (unsigned long)child_lock_display_until_ms_);
+    hand_display_.child_lock_display_active   = true;
+    hand_display_.child_lock_display_until_ms = now_ms + HAND_CHILD_LOCK_DISPLAY_MS;
+    APP_LOGD(TAG, "Child lock display started until_ms=%lu", (unsigned long)hand_display_.child_lock_display_until_ms);
 }
 
 /* 显示优先级：清配对 bLE、童锁 LOC、RST、桌面故障短提示、档位保存反馈、随动状态，否则显示变精度桌高。 */
@@ -203,55 +234,55 @@ static void update_display(uint32_t now_ms)
     if (unpair_gesture_.flashing) {
         const uint32_t phase = (now_ms - unpair_gesture_.flash_started_ms) / HAND_UNPAIR_FLASH_MS;
         if (phase < HAND_UNPAIR_FLASH_PHASES) {
-            (void)keypad_->display((phase & 1U) == 0U ? "bLE" : "   ", 0U);
+            (void)hand_input_.keypad->display((phase & 1U) == 0U ? "bLE" : "   ", 0U);
             return;
         }
         unpair_gesture_.flashing = false;
         APP_LOGD(TAG, "BLE unpair display finished phases=%u", (unsigned)phase);
     }
     // 童锁提示窗口：上锁成功或锁定期间任意按键触发，2 秒内独占显示 LOC，到期自动回落。
-    if (child_lock_display_active_) {
-        if ((int32_t)(now_ms - child_lock_display_until_ms_) < 0) {
-            (void)keypad_->display("LOC", 0U);
+    if (hand_display_.child_lock_display_active) {
+        if ((int32_t)(now_ms - hand_display_.child_lock_display_until_ms) < 0) {
+            (void)hand_input_.keypad->display("LOC", 0U);
             return;
         }
-        child_lock_display_active_ = false;
+        hand_display_.child_lock_display_active = false;
         APP_LOGD(TAG, "Child lock display finished");
     }
     desk_snapshot_t desk = { 0 };
     (void)app_exchange_read_desk(&desk);
     update_reset_display_state(&desk, now_ms);
-    if (reset_display_active_) {
-        (void)keypad_->display("RST", 0U);
+    if (hand_reset_.reset_display_active) {
+        (void)hand_input_.keypad->display("RST", 0U);
         return;
     }
     // 只提示桌面控制器故障；小桌板电机故障仍由 BLE/串口上报，暂不上三数码管。
     // 最近一次错误帧后固定窗口内短提示，窗口外回到桌高，不锁存故障。
     if (desk.error_valid && desk.error_code != 0U && now_ms - desk.error_sampled_ms <= HAND_DESK_FAULT_DISPLAY_MS) {
         const char *fault_text = desk.display_fault[0] != '\0' ? desk.display_fault : "ERR";
-        if (last_fault_display_code_ != desk.error_code) {
-            last_fault_display_code_ = desk.error_code;
+        if (hand_display_.last_fault_display_code != desk.error_code) {
+            hand_display_.last_fault_display_code = desk.error_code;
             APP_LOGI(TAG, "Desk fault display code=0x%02X text=%s", (unsigned)desk.error_code, fault_text);
         }
-        (void)keypad_->display(fault_text, 0U);
+        (void)hand_input_.keypad->display(fault_text, 0U);
         return;
     }
     if (!desk.error_valid || desk.error_code == 0U) {
         // 故障已清除时复位日志去重状态，下次同一故障仍能打印一次。
-        last_fault_display_code_ = 0U;
+        hand_display_.last_fault_display_code = 0U;
     }
     if (update_gear_save_flash(now_ms)) {
         return;
     }
-    if (follow_display_valid_ && (int32_t)(now_ms - follow_display_until_ms_) < 0) {
+    if (hand_display_.follow_display_valid && (int32_t)(now_ms - hand_display_.follow_display_until_ms) < 0) {
         follow_service_status_t status  = { 0 };
         const bool              enabled = app_exchange_read_follow(&status) && status.follow_enabled;
-        (void)keypad_->display(enabled ? "ON " : "OFF", 0U);
+        (void)hand_input_.keypad->display(enabled ? "ON " : "OFF", 0U);
         return;
     }
-    follow_display_valid_      = false;
-    char    text[4]            = { ' ', ' ', ' ', '\0' };
-    uint8_t decimal_point_mask = 0U;
+    hand_display_.follow_display_valid = false;
+    char    text[4]                    = { ' ', ' ', ' ', '\0' };
+    uint8_t decimal_point_mask         = 0U;
     if (!desk.height_valid) {
         memcpy(text, "---", sizeof(text));
     } else if (desk.height_mm < 1000) {
@@ -268,55 +299,56 @@ static void update_display(uint32_t now_ms)
         (void)snprintf(text, sizeof(text), "%03u", height_cm);
     }
     // 仅在显示内容变化时打印，避免 10 ms 轮询刷屏。
-    if (last_decimal_point_mask_ != decimal_point_mask ||
-        memcmp(last_display_text_, text, sizeof(last_display_text_)) != 0) {
+    if (hand_display_.last_decimal_point_mask != decimal_point_mask ||
+        memcmp(hand_display_.last_display_text, text, sizeof(hand_display_.last_display_text)) != 0) {
         APP_LOGD(
             TAG, "Display height_mm=%ld text=%s dp_mask=0x%02X", (long)desk.height_mm, text,
             (unsigned)decimal_point_mask);
-        memcpy(last_display_text_, text, sizeof(last_display_text_));
-        last_decimal_point_mask_ = decimal_point_mask;
+        memcpy(hand_display_.last_display_text, text, sizeof(hand_display_.last_display_text));
+        hand_display_.last_decimal_point_mask = decimal_point_mask;
     }
-    (void)keypad_->display(text, decimal_point_mask);
+    (void)hand_input_.keypad->display(text, decimal_point_mask);
 }
 
 /* 第一次短按松手显示当前随动状态，窗口内第二次短按松手切换模式。 */
 static void handle_follow_press(uint32_t now_ms)
 {
-    if (reset_display_active_) {
+    if (hand_reset_.reset_display_active) {
         return;
     }
     follow_service_status_t status = { 0 };
     if (!app_exchange_read_follow(&status)) {
         return;
     }
-    if (follow_toggle_armed_ && follow_display_valid_ && (int32_t)(now_ms - follow_display_until_ms_) < 0) {
+    if (hand_input_.gesture.follow_toggle_armed && hand_display_.follow_display_valid &&
+        (int32_t)(now_ms - hand_display_.follow_display_until_ms) < 0) {
         const bool next_enabled = !status.follow_enabled;
         publish_simple_command(APP_CMD_FOLLOW_SET, 0, next_enabled);
-        follow_toggle_armed_ = false;
+        hand_input_.gesture.follow_toggle_armed = false;
         APP_LOGD(TAG, "Follow toggle requested enabled=%u", (unsigned)next_enabled);
     } else {
-        follow_toggle_armed_ = true;
+        hand_input_.gesture.follow_toggle_armed = true;
         APP_LOGD(TAG, "Follow mode preview enabled=%u", (unsigned)status.follow_enabled);
     }
-    follow_display_valid_    = true;
-    follow_display_until_ms_ = now_ms + HAND_FOLLOW_STATUS_DISPLAY_MS;
+    hand_display_.follow_display_valid    = true;
+    hand_display_.follow_display_until_ms = now_ms + HAND_FOLLOW_STATUS_DISPLAY_MS;
 }
 
 /* 单次长按同时提交直连清配对和 Mesh 退网，两项完成后再显示成功。 */
 static void trigger_ble_clear(uint32_t now_ms)
 {
     (void)now_ms;
-    unpair_gesture_.handled         = true;
-    unpair_gesture_.flashing        = false;
-    unpair_gesture_.direct_cleared  = false;
-    unpair_gesture_.mesh_left       = false;
-    follow_toggle_armed_            = false;
-    follow_display_valid_           = false;
-    gear_save_display_gear_         = 0U;
-    reset_display_active_           = false;
-    const app_status_t direct_error = ble_access_request_unpair();
-    const app_status_t mesh_error   = ble_access_request_mesh_reset();
-    unpair_gesture_.mesh_left       = mesh_error == APP_ERR_NOT_SUPPORTED;
+    unpair_gesture_.handled                 = true;
+    unpair_gesture_.flashing                = false;
+    unpair_gesture_.direct_cleared          = false;
+    unpair_gesture_.mesh_left               = false;
+    hand_input_.gesture.follow_toggle_armed = false;
+    hand_display_.follow_display_valid      = false;
+    hand_gear_.gear_save_display_gear       = 0U;
+    hand_reset_.reset_display_active        = false;
+    const app_status_t direct_error         = ble_access_request_unpair();
+    const app_status_t mesh_error           = ble_access_request_mesh_reset();
+    unpair_gesture_.mesh_left               = mesh_error == APP_ERR_NOT_SUPPORTED;
     APP_LOGI(
         TAG, "BLE clear gesture key=SW5 direct=%s mesh=%s", app_status_name(direct_error), app_status_name(mesh_error));
 }
@@ -327,9 +359,10 @@ static void tick_follow_press(uint32_t now_ms)
     if (!unpair_gesture_.armed) {
         return;
     }
-    if (child_locked_ || wait_all_released_ || stable_mask_ != APP_HAND_KEY_SW5) {
+    if (hand_input_.gesture.child_locked || hand_input_.gesture.wait_all_released ||
+        hand_input_.stable_mask != APP_HAND_KEY_SW5) {
         unpair_gesture_.armed = false;
-        APP_LOGD(TAG, "SW5 gesture cancelled mask=%u", (unsigned)stable_mask_);
+        APP_LOGD(TAG, "SW5 gesture cancelled mask=%u", (unsigned)hand_input_.stable_mask);
         return;
     }
     if (!unpair_gesture_.handled && now_ms - unpair_gesture_.pressed_ms >= HAND_UNPAIR_HOLD_MS) {
@@ -352,41 +385,41 @@ static uint8_t gear_for_key(uint8_t key)
 /* 记录档位键按下时刻，松开或达到 350 ms 时再决定短按或长按。 */
 static void begin_gear_press(uint8_t key, uint32_t now_ms)
 {
-    gear_press_key_        = key;
-    gear_press_started_ms_ = now_ms;
-    gear_long_handled_     = false;
+    hand_gear_.gear_press_key        = key;
+    hand_gear_.gear_press_started_ms = now_ms;
+    hand_gear_.gear_long_handled     = false;
     APP_LOGD(TAG, "Gear key armed gear=%u", (unsigned)gear_for_key(key));
 }
 
 /* 推进档位键短按运行和长按保存判定。 */
 static void tick_gear_press(uint32_t now_ms)
 {
-    if (gear_press_key_ == 0U) {
+    if (hand_gear_.gear_press_key == 0U) {
         return;
     }
-    if (child_locked_) {
-        gear_press_key_ = 0U;
+    if (hand_input_.gesture.child_locked) {
+        hand_gear_.gear_press_key = 0U;
         return;
     }
-    const uint8_t gear = gear_for_key(gear_press_key_);
-    if ((stable_mask_ & gear_press_key_) == 0U) {
-        if (!gear_long_handled_) {
-            const bool is_long_press = now_ms - gear_press_started_ms_ >= HAND_GEAR_LONG_PRESS_MS;
+    const uint8_t gear = gear_for_key(hand_gear_.gear_press_key);
+    if ((hand_input_.stable_mask & hand_gear_.gear_press_key) == 0U) {
+        if (!hand_gear_.gear_long_handled) {
+            const bool is_long_press = now_ms - hand_gear_.gear_press_started_ms >= HAND_GEAR_LONG_PRESS_MS;
             publish_simple_command(is_long_press ? APP_CMD_DESK_GEAR_SAVE : APP_CMD_DESK_GEAR_RUN, (int32_t)gear, true);
             APP_LOGD(TAG, "Gear release action gear=%u long=%u", (unsigned)gear, (unsigned)is_long_press);
         }
-        gear_press_key_    = 0U;
-        gear_long_handled_ = false;
+        hand_gear_.gear_press_key    = 0U;
+        hand_gear_.gear_long_handled = false;
         return;
     }
-    if (stable_mask_ != gear_press_key_) {
-        gear_press_key_    = 0U;
-        gear_long_handled_ = false;
+    if (hand_input_.stable_mask != hand_gear_.gear_press_key) {
+        hand_gear_.gear_press_key    = 0U;
+        hand_gear_.gear_long_handled = false;
         return;
     }
-    if (!gear_long_handled_ && now_ms - gear_press_started_ms_ >= HAND_GEAR_LONG_PRESS_MS) {
+    if (!hand_gear_.gear_long_handled && now_ms - hand_gear_.gear_press_started_ms >= HAND_GEAR_LONG_PRESS_MS) {
         publish_simple_command(APP_CMD_DESK_GEAR_SAVE, (int32_t)gear, true);
-        gear_long_handled_ = true;
+        hand_gear_.gear_long_handled = true;
         APP_LOGD(TAG, "Gear long press saved gear=%u", (unsigned)gear);
     }
 }
@@ -418,31 +451,31 @@ static const char *key_name_for_mask(uint8_t mask)
 static void handle_press(uint8_t key, uint32_t now_ms)
 {
     const uint8_t lock_chord    = (uint8_t)HAND_CHILD_LOCK_CHORD_MASK;
-    const bool    is_lock_chord = (stable_mask_ & lock_chord) == lock_chord;
-    const bool    is_blocked    = child_locked_ || wait_all_released_;
+    const bool    is_lock_chord = (hand_input_.stable_mask & lock_chord) == lock_chord;
+    const bool    is_blocked    = hand_input_.gesture.child_locked || hand_input_.gesture.wait_all_released;
     // 每个稳定按下边沿输出一次键名，blocked 表示本次输入被童锁或切换释放门控忽略。
     APP_LOGI(
         TAG, "Key pressed key=%s mask=0x%02X blocked=%u", key_name_for_mask(key), (unsigned)key, (unsigned)is_blocked);
     if (is_blocked || is_lock_chord) {
         // 童锁期间任意按键触发 LOC 提示；仅释放门控（未锁定）时不提示，避免解锁后误显示。
-        if (child_locked_) {
+        if (hand_input_.gesture.child_locked) {
             begin_child_lock_display(now_ms);
         }
         return;
     }
     if (key == APP_HAND_KEY_SW1) {
         publish_simple_command(APP_CMD_DESK_UP, 0, true);
-        last_reported_mask_   = key;
-        direction_refresh_ms_ = now_ms;
+        hand_input_.last_reported_mask   = key;
+        hand_input_.direction_refresh_ms = now_ms;
     } else if (key == APP_HAND_KEY_SW3) {
         publish_simple_command(APP_CMD_DESK_DOWN, 0, true);
-        last_reported_mask_   = key;
-        direction_refresh_ms_ = now_ms;
+        hand_input_.last_reported_mask   = key;
+        hand_input_.direction_refresh_ms = now_ms;
     } else if (key == APP_HAND_KEY_SW2 || key == APP_HAND_KEY_SW4 || key == APP_HAND_KEY_SW6) {
         begin_gear_press(key, now_ms);
     } else if (key == APP_HAND_KEY_SW5) {
         // 短按延后到松手，保证长按不会先改变随动模式。
-        unpair_gesture_.armed      = stable_mask_ == APP_HAND_KEY_SW5;
+        unpair_gesture_.armed      = hand_input_.stable_mask == APP_HAND_KEY_SW5;
         unpair_gesture_.handled    = false;
         unpair_gesture_.pressed_ms = now_ms;
         APP_LOGD(TAG, "SW5 gesture armed=%u", (unsigned)unpair_gesture_.armed);
@@ -455,7 +488,8 @@ static void handle_press(uint8_t key, uint32_t now_ms)
 static void handle_release(uint8_t key, uint32_t now_ms)
 {
     if ((key & APP_HAND_KEY_SW5) != 0U && unpair_gesture_.armed) {
-        if (!child_locked_ && !wait_all_released_ && !unpair_gesture_.handled && stable_mask_ == 0U) {
+        if (!hand_input_.gesture.child_locked && !hand_input_.gesture.wait_all_released && !unpair_gesture_.handled &&
+            hand_input_.stable_mask == 0U) {
             if (now_ms - unpair_gesture_.pressed_ms >= HAND_UNPAIR_HOLD_MS) {
                 trigger_ble_clear(now_ms);
             } else {
@@ -467,26 +501,26 @@ static void handle_release(uint8_t key, uint32_t now_ms)
     // 每个稳定释放边沿输出一次键名，便于确认单键和组合键的触发时序。
     APP_LOGI(TAG, "Key released key=%s mask=0x%02X", key_name_for_mask(key), (unsigned)key);
     // 被童锁或切换释放门控屏蔽的按键没有产生本机运动，释放时不得打断远程动作。
-    if (child_locked_ || wait_all_released_) {
+    if (hand_input_.gesture.child_locked || hand_input_.gesture.wait_all_released) {
         return;
     }
     if ((key & (APP_HAND_KEY_SW1 | APP_HAND_KEY_SW3)) != 0U) {
         publish_simple_command(APP_CMD_DESK_STOP, 0, false);
-        last_reported_mask_   = 0U;
-        direction_refresh_ms_ = 0U;
+        hand_input_.last_reported_mask   = 0U;
+        hand_input_.direction_refresh_ms = 0U;
     }
 }
 
 /* 切换童锁：锁定时停止本机动作并关闭随动，解锁只停止动作，重启默认解锁。 */
 static void toggle_child_lock(uint32_t now_ms)
 {
-    const bool is_locked = !child_locked_;
-    child_locked_        = is_locked;
-    combo_handled_       = true;
-    wait_all_released_   = true;
-    last_reported_mask_  = 0U;
-    gear_press_key_      = 0U;
-    gear_long_handled_   = false;
+    const bool is_locked                  = !hand_input_.gesture.child_locked;
+    hand_input_.gesture.child_locked      = is_locked;
+    hand_input_.gesture.combo_handled     = true;
+    hand_input_.gesture.wait_all_released = true;
+    hand_input_.last_reported_mask        = 0U;
+    hand_gear_.gear_press_key             = 0U;
+    hand_gear_.gear_long_handled          = false;
     // 锁定和解锁都先停止本机发起的桌面与小桌板动作。
     publish_simple_command(APP_CMD_DESK_STOP, 0, false);
     publish_simple_command(APP_CMD_KEYBOARD_STOP, 0, false);
@@ -504,68 +538,67 @@ static void toggle_child_lock(uint32_t now_ms)
 static void tick_gestures(uint32_t now_ms)
 {
     const uint8_t lock_chord    = (uint8_t)HAND_CHILD_LOCK_CHORD_MASK;
-    const bool    is_lock_chord = (stable_mask_ & lock_chord) == lock_chord;
-    if (wait_all_released_) {
+    const bool    is_lock_chord = (hand_input_.stable_mask & lock_chord) == lock_chord;
+    if (hand_input_.gesture.wait_all_released) {
         // 切换后等待全部按键释放，期间只屏蔽输入，不重复下发停止命令。
-        if (stable_mask_ == 0U) {
-            wait_all_released_ = false;
-            combo_started_ms_  = 0U;
-            combo_handled_     = false;
+        if (hand_input_.stable_mask == 0U) {
+            hand_input_.gesture.wait_all_released = false;
+            hand_input_.gesture.combo_started_ms  = 0U;
+            hand_input_.gesture.combo_handled     = false;
         }
         return;
     }
     if (is_lock_chord) {
-        direction_refresh_ms_ = 0U;
-        if (combo_started_ms_ == 0U) {
-            combo_started_ms_ = now_ms;
-            combo_handled_    = false;
+        hand_input_.direction_refresh_ms = 0U;
+        if (hand_input_.gesture.combo_started_ms == 0U) {
+            hand_input_.gesture.combo_started_ms = now_ms;
+            hand_input_.gesture.combo_handled    = false;
             // 组合键优先于普通按键，先停止动作再开始 3 秒计时。
             APP_LOGI(TAG, "Child lock chord armed keys=%s", key_name_for_mask(lock_chord));
             publish_simple_command(APP_CMD_DESK_STOP, 0, false);
             publish_simple_command(APP_CMD_KEYBOARD_STOP, 0, false);
-            last_reported_mask_   = 0U;
-            gear_press_key_       = 0U;
-            gear_long_handled_    = false;
-            direction_refresh_ms_ = 0U;
-        } else if (!combo_handled_ && now_ms - combo_started_ms_ >= HAND_LONG_PRESS_MS) {
+            hand_input_.last_reported_mask   = 0U;
+            hand_gear_.gear_press_key        = 0U;
+            hand_gear_.gear_long_handled     = false;
+            hand_input_.direction_refresh_ms = 0U;
+        } else if (
+            !hand_input_.gesture.combo_handled && now_ms - hand_input_.gesture.combo_started_ms >= HAND_LONG_PRESS_MS) {
             toggle_child_lock(now_ms);
         }
         return;
     }
-    combo_started_ms_ = 0U;
-    if (child_locked_) {
+    hand_input_.gesture.combo_started_ms = 0U;
+    if (hand_input_.gesture.child_locked) {
         return;
     }
-    if ((stable_mask_ & (APP_HAND_KEY_SW1 | APP_HAND_KEY_SW3)) == APP_HAND_KEY_SW1 &&
-        (last_reported_mask_ & APP_HAND_KEY_SW1) == 0U) {
+    if ((hand_input_.stable_mask & (APP_HAND_KEY_SW1 | APP_HAND_KEY_SW3)) == APP_HAND_KEY_SW1 &&
+        (hand_input_.last_reported_mask & APP_HAND_KEY_SW1) == 0U) {
         publish_simple_command(APP_CMD_DESK_UP, 0, true);
-        last_reported_mask_   = APP_HAND_KEY_SW1;
-        direction_refresh_ms_ = now_ms;
+        hand_input_.last_reported_mask   = APP_HAND_KEY_SW1;
+        hand_input_.direction_refresh_ms = now_ms;
     } else if (
-        (stable_mask_ & (APP_HAND_KEY_SW1 | APP_HAND_KEY_SW3)) == APP_HAND_KEY_SW3 &&
-        (last_reported_mask_ & APP_HAND_KEY_SW3) == 0U) {
+        (hand_input_.stable_mask & (APP_HAND_KEY_SW1 | APP_HAND_KEY_SW3)) == APP_HAND_KEY_SW3 &&
+        (hand_input_.last_reported_mask & APP_HAND_KEY_SW3) == 0U) {
         publish_simple_command(APP_CMD_DESK_DOWN, 0, true);
-        last_reported_mask_   = APP_HAND_KEY_SW3;
-        direction_refresh_ms_ = now_ms;
+        hand_input_.last_reported_mask   = APP_HAND_KEY_SW3;
+        hand_input_.direction_refresh_ms = now_ms;
     }
 }
 
-/* 手控器任务完成按键采样、门限和显示刷新。 */
-static uint32_t resource_logged_ms_;
 /** @brief 手控器单写者步骤；10ms 到期由快池负责，不在成员内睡眠。 */
 void hand_controller_step(uint32_t now_ms)
 {
     poll_gear_save_result(now_ms);
     uint8_t raw_mask = 0U;
-    (void)keypad_->read_keys(&raw_mask);
-    if (raw_mask != last_raw_mask_) {
-        last_raw_mask_  = raw_mask;
-        raw_changed_ms_ = now_ms;
+    (void)hand_input_.keypad->read_keys(&raw_mask);
+    if (raw_mask != hand_input_.last_raw_mask) {
+        hand_input_.last_raw_mask  = raw_mask;
+        hand_input_.raw_changed_ms = now_ms;
     }
-    if (now_ms - raw_changed_ms_ >= HAND_DEBOUNCE_MS && raw_mask != stable_mask_) {
-        const uint8_t pressed  = (uint8_t)(raw_mask & (uint8_t)~stable_mask_);
-        const uint8_t released = (uint8_t)(stable_mask_ & (uint8_t)~raw_mask);
-        stable_mask_           = raw_mask;
+    if (now_ms - hand_input_.raw_changed_ms >= HAND_DEBOUNCE_MS && raw_mask != hand_input_.stable_mask) {
+        const uint8_t pressed   = (uint8_t)(raw_mask & (uint8_t)~hand_input_.stable_mask);
+        const uint8_t released  = (uint8_t)(hand_input_.stable_mask & (uint8_t)~raw_mask);
+        hand_input_.stable_mask = raw_mask;
         if (pressed != 0U) {
             handle_press(pressed, now_ms);
         }
@@ -596,8 +629,8 @@ void hand_controller_step(uint32_t now_ms)
     }
     update_display(now_ms);
     /* 复用现有任务栈，调试时观察两次以上资源统计确认最深路径余量。 */
-    if (now_ms - resource_logged_ms_ >= 30000U) {
-        resource_logged_ms_ = now_ms;
+    if (now_ms - hand_display_.resource_logged_ms >= 30000U) {
+        hand_display_.resource_logged_ms = now_ms;
         APP_LOGD(
             TAG, "Resources heap=%u min_heap=%u stack_hwm=%u",
             (unsigned)osal_heap_free_bytes(OSAL_HEAP_BYTE_ACCESSIBLE),
@@ -608,47 +641,47 @@ void hand_controller_step(uint32_t now_ms)
 
 app_status_t hand_controller_start(const keypad_port_t *port)
 {
-    if (started_) {
+    if (hand_input_.started) {
         return APP_OK;
     }
     if (!port || !port->start || !port->stop || !port->read_keys || !port->display) {
         return APP_ERR_INVALID_ARG;
     }
-    keypad_                          = port;
-    const app_status_t display_error = keypad_->start();
+    hand_input_.keypad               = port;
+    const app_status_t display_error = hand_input_.keypad->start();
     if (display_error != APP_OK) {
         return display_error;
     }
-    started_                     = true;
-    gear_press_key_              = 0U;
-    gear_long_handled_           = false;
-    direction_refresh_ms_        = 0U;
-    down_at_bottom_since_ms_     = 0U;
-    reset_display_sample_ms_     = 0U;
-    reset_display_active_        = false;
-    reset_reported_for_press_    = false;
-    follow_display_until_ms_     = 0U;
-    follow_display_valid_        = false;
-    follow_toggle_armed_         = false;
-    child_lock_display_active_   = false;
-    child_lock_display_until_ms_ = 0U;
-    last_fault_display_code_     = 0U;
+    hand_input_.started                       = true;
+    hand_gear_.gear_press_key                 = 0U;
+    hand_gear_.gear_long_handled              = false;
+    hand_input_.direction_refresh_ms          = 0U;
+    hand_reset_.down_at_bottom_since_ms       = 0U;
+    hand_reset_.reset_display_sample_ms       = 0U;
+    hand_reset_.reset_display_active          = false;
+    hand_reset_.reset_reported_for_press      = false;
+    hand_display_.follow_display_until_ms     = 0U;
+    hand_display_.follow_display_valid        = false;
+    hand_input_.gesture.follow_toggle_armed   = false;
+    hand_display_.child_lock_display_active   = false;
+    hand_display_.child_lock_display_until_ms = 0U;
+    hand_display_.last_fault_display_code     = 0U;
     // 童锁不持久化，启动和重新启动均恢复解锁并同步到控制快照。
     memset(&unpair_gesture_, 0, sizeof(unpair_gesture_));
     APP_LOGD(TAG, "SW5 gesture reset bytes=%u", (unsigned)sizeof(unpair_gesture_));
-    child_locked_      = false;
-    wait_all_released_ = false;
-    combo_started_ms_  = 0U;
-    combo_handled_     = false;
+    hand_input_.gesture.child_locked      = false;
+    hand_input_.gesture.wait_all_released = false;
+    hand_input_.gesture.combo_started_ms  = 0U;
+    hand_input_.gesture.combo_handled     = false;
     app_exchange_hand_lock(false);
     uint8_t saved_gear = 0U;
-    (void)app_exchange_read_hand_save(&saved_gear, &gear_save_sequence_);
-    gear_save_display_gear_ = 0U;
-    resource_logged_ms_     = 0U;
+    (void)app_exchange_read_hand_save(&saved_gear, &hand_gear_.gear_save_sequence);
+    hand_gear_.gear_save_display_gear = 0U;
+    hand_display_.resource_logged_ms  = 0U;
 
     if (!app_access_work_enable(APP_ACCESS_HAND)) {
-        started_ = false;
-        keypad_->stop();
+        hand_input_.started = false;
+        hand_input_.keypad->stop();
         return APP_ERR_NO_MEM;
     }
     return APP_OK;
@@ -656,29 +689,29 @@ app_status_t hand_controller_start(const keypad_port_t *port)
 
 void hand_controller_stop(void)
 {
-    if (!started_) {
+    if (!hand_input_.started) {
         return;
     }
     app_access_work_disable(APP_ACCESS_HAND);
-    started_                = false;
-    gear_press_key_         = 0U;
-    gear_long_handled_      = false;
-    direction_refresh_ms_   = 0U;
-    gear_save_display_gear_ = 0U;
+    hand_input_.started               = false;
+    hand_gear_.gear_press_key         = 0U;
+    hand_gear_.gear_long_handled      = false;
+    hand_input_.direction_refresh_ms  = 0U;
+    hand_gear_.gear_save_display_gear = 0U;
     // 合并 origin/main：停止时同时清理 RST/随动显示状态和本地童锁状态。
-    down_at_bottom_since_ms_  = 0U;
-    reset_display_active_     = false;
-    reset_reported_for_press_ = false;
-    follow_display_valid_     = false;
-    follow_toggle_armed_      = false;
-    last_fault_display_code_  = 0U;
-    child_locked_             = false;
+    hand_reset_.down_at_bottom_since_ms     = 0U;
+    hand_reset_.reset_display_active        = false;
+    hand_reset_.reset_reported_for_press    = false;
+    hand_display_.follow_display_valid      = false;
+    hand_input_.gesture.follow_toggle_armed = false;
+    hand_display_.last_fault_display_code   = 0U;
+    hand_input_.gesture.child_locked        = false;
     // 停止时清除未到期的 LOC 提示窗口，重启后重新触发。
-    child_lock_display_active_ = false;
+    hand_display_.child_lock_display_active = false;
     // 停止时丢弃未完成手势和显示，重启后重新计时。
     memset(&unpair_gesture_, 0, sizeof(unpair_gesture_));
-    APP_LOGD(TAG, "SW5 gesture stopped status=%u", (unsigned)started_);
-    wait_all_released_ = false;
+    APP_LOGD(TAG, "SW5 gesture stopped status=%u", (unsigned)hand_input_.started);
+    hand_input_.gesture.wait_all_released = false;
     app_exchange_hand_lock(false);
-    keypad_->stop();
+    hand_input_.keypad->stop();
 }

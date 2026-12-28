@@ -23,8 +23,8 @@ typedef struct ota_state {
     char     image_version[65];
 } ota_state_t;
 
-static const char *TAG = "ble_ota";
-static ota_state_t ota_;
+static const char *const TAG = "ble_ota";
+static ota_state_t       ota_;
 
 /** @brief 非阻塞等待 Control 发放许可，不能使用旧快照自行批准。 */
 static app_status_t take_maintenance(void)

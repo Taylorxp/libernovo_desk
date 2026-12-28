@@ -1,5 +1,6 @@
 """Run production Control admission/continuations and actual fixed routes, with fake device/NVS I/O."""
 from pathlib import Path
+from state_fixtures import read_fixture_source
 import re
 import shutil
 import subprocess
@@ -15,10 +16,10 @@ def locate(filename):
     return found[0]
 
 
-control = locate("app_control.c").read_text(encoding="utf-8")
-task = locate("app_control_task.c").read_text(encoding="utf-8")
-gear = locate("gear.c").read_text(encoding="utf-8")
-hand = locate("hand_controller.c").read_text(encoding="utf-8")
+control = read_fixture_source(locate("app_control.c"))
+task = read_fixture_source(locate("app_control_task.c"))
+gear = read_fixture_source(locate("gear.c"))
+hand = read_fixture_source(locate("hand_controller.c"))
 functions = ["prv_command_fingerprint", "prv_find_command_history", "prv_record_command_history",
              "desk_motion_ready","is_reserved_gear_command","publish_result_value","publish_result","publish_result_only",
              "replay_command_result","publish_operation_outcome","finish_operation","begin_operation",

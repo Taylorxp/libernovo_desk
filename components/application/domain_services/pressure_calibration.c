@@ -9,7 +9,7 @@ enum {
     PRESSURE_FILM_MANUAL_CALIBRATION_TIMEOUT_MS = 2000,
 };
 
-static const char *TAG = "pressure_guard";
+static const char *const TAG = "pressure_guard";
 
 void pressure_calibration_reset(pressure_film_calibration_t *calibration)
 {

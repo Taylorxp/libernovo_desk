@@ -6,8 +6,8 @@
 #define SPEED_PI_CONFIG_RETRY_MS  200U
 #define SPEED_PI_CONFIG_RETRY_MAX 3U
 #define SPEED_PI_SELECTOR_BASE    0x50U
-static const char *TAG = "m0603b223";
-static bool        elapsed(uint32_t now_ms, uint32_t deadline_ms)
+static const char *const TAG = "m0603b223";
+static bool              elapsed(uint32_t now_ms, uint32_t deadline_ms)
 {
     return (int32_t)(now_ms - deadline_ms) >= 0;
 }

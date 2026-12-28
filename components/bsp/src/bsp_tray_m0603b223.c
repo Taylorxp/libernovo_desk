@@ -12,7 +12,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-static const char             *TAG = "bsp_tray";
+static const char *const       TAG = "bsp_tray";
 static bool                    bridge_ready_;
 static bool                    motor_ready_;
 static const bsp_uart_config_t tray_uart_ = {

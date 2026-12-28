@@ -9,7 +9,7 @@
 #include "bsp_pressure_film.h"
 #include "bsp_tray.h"
 
-static const char *TAG = "bsp_platform";
+static const char *const TAG = "bsp_platform";
 
 bsp_platform_init_result_t bsp_platform_init(void)
 {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the production unpair owner and its Host/GAP adapters against a fake radio clock."""
 from pathlib import Path
+from state_fixtures import read_fixture_source
 import re
 import shutil
 import subprocess
@@ -8,8 +9,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 NETWORK = ROOT / "components/services/network"
-HOST = (NETWORK / "net_ble_host.c").read_text(encoding="utf-8")
-PROTOCOL = (ROOT / "components/application/access/ble/ble_direct_protocol.c").read_text(encoding="utf-8")
+HOST = read_fixture_source((NETWORK / "net_ble_host.c"))
+PROTOCOL = read_fixture_source((ROOT / "components/application/access/ble/ble_direct_protocol.c"))
 
 
 def function(text, name):

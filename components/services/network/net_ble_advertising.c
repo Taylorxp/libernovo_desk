@@ -31,7 +31,7 @@ _Static_assert(
     BLE_ADV_INSTANCE != CONFIG_BLE_MESH_ADV_INST_ID && BLE_ADV_INSTANCE != CONFIG_BLE_MESH_PROXY_ADV_INST_ID,
     "OD2 direct advertising instance conflicts with BLE Mesh");
 
-static const char *TAG = "net_ble";
+static const char *const TAG = "net_ble";
 typedef enum adv_resource_state {
     ADV_IDLE,
     ADV_READY,

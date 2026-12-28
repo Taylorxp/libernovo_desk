@@ -10,9 +10,17 @@ enum {
     BLE_IDENTITY_LIMIT = 512U,
     BLE_FRAME_LIMIT    = 509U
 };
-static const net_ble_gatt_port_t *port_;
-static uint16_t                   identity_handle_, request_handle_, response_handle_;
-static uint8_t                    identity_buffer_[BLE_IDENTITY_LIMIT], request_buffer_[BLE_FRAME_LIMIT];
+/** @brief GATT 固定注册句柄及受 Host 所有的收发缓冲。 */
+typedef struct gatt_context {
+    const net_ble_gatt_port_t *port;
+    uint16_t                   identity_handle;
+    uint16_t                   request_handle;
+    uint16_t                   response_handle;
+    uint8_t                    identity_buffer[BLE_IDENTITY_LIMIT];
+    uint8_t                    request_buffer[BLE_FRAME_LIMIT];
+} gatt_context_t;
+
+static gatt_context_t gatt_context_;
 
 static const ble_uuid128_t service_uuid_ =
     BLE_UUID128_INIT(0x7c, 0x11, 0x4a, 0xea, 0x77, 0x00, 0x92, 0xa2, 0x0e, 0x48, 0x90, 0xd7, 0xd2, 0x66, 0x9e, 0x92);
@@ -29,12 +37,14 @@ identity_access(uint16_t connection, uint16_t attribute, struct ble_gatt_access_
 {
     (void)attribute;
     (void)argument;
-    if (!port_->connection_matches(connection) || context->op != BLE_GATT_ACCESS_OP_READ_CHR) {
+    if (!gatt_context_.port->connection_matches(connection) || context->op != BLE_GATT_ACCESS_OP_READ_CHR) {
         return BLE_ATT_ERR_READ_NOT_PERMITTED;
     }
     size_t length = 0U;
-    if (port_->identity(identity_buffer_, sizeof(identity_buffer_), &length) != APP_OK || context->offset > length ||
-        os_mbuf_append(context->om, identity_buffer_ + context->offset, length - context->offset) != 0) {
+    if (gatt_context_.port->identity(gatt_context_.identity_buffer, sizeof(gatt_context_.identity_buffer), &length) !=
+            APP_OK ||
+        context->offset > length ||
+        os_mbuf_append(context->om, gatt_context_.identity_buffer + context->offset, length - context->offset) != 0) {
         return BLE_ATT_ERR_UNLIKELY;
     }
     return 0;
@@ -45,19 +55,21 @@ static int request_access(uint16_t connection, uint16_t attribute, struct ble_ga
 {
     (void)attribute;
     (void)argument;
-    if (!port_->connection_matches(connection) || !port_->subscribed() || context->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
+    if (!gatt_context_.port->connection_matches(connection) || !gatt_context_.port->subscribed() ||
+        context->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
         return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     }
-    const uint16_t mtu = port_->mtu(connection);
+    const uint16_t mtu = gatt_context_.port->mtu(connection);
     if (mtu < DESK_BLE_ATT_MTU_MIN_BYTES) {
         return BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     const uint16_t length = OS_MBUF_PKTLEN(context->om);
-    if (length == 0U || length > sizeof(request_buffer_) ||
-        os_mbuf_copydata(context->om, 0, length, request_buffer_) != 0) {
+    if (length == 0U || length > sizeof(gatt_context_.request_buffer) ||
+        os_mbuf_copydata(context->om, 0, length, gatt_context_.request_buffer) != 0) {
         return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     }
-    return port_->receive(request_buffer_, length) == APP_OK ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    return gatt_context_.port->receive(gatt_context_.request_buffer, length) == APP_OK ? 0
+                                                                                       : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
 static const struct ble_gatt_svc_def services_[] = {
@@ -70,19 +82,19 @@ static const struct ble_gatt_svc_def services_[] = {
                     .uuid       = &identity_uuid_.u,
                     .access_cb  = identity_access,
                     .flags      = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
-                    .val_handle = &identity_handle_,
+                    .val_handle = &gatt_context_.identity_handle,
                 },
                 {
                     .uuid       = &request_uuid_.u,
                     .access_cb  = request_access,
                     .flags      = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC,
-                    .val_handle = &request_handle_,
+                    .val_handle = &gatt_context_.request_handle,
                 },
                 {
                     .uuid       = &response_uuid_.u,
                     .access_cb  = request_access,
                     .flags      = BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC,
-                    .val_handle = &response_handle_,
+                    .val_handle = &gatt_context_.response_handle,
                 },
                 { 0 },
             }, },
@@ -92,9 +104,9 @@ static const struct ble_gatt_svc_def services_[] = {
 bool net_ble_gatt_register(const net_ble_gatt_port_t *port)
 {
     if (!port || !port->connection_matches || !port->subscribed || !port->mtu || !port->identity || !port->receive ||
-        (port_ && port_ != port))
+        (gatt_context_.port && gatt_context_.port != port))
         return false;
-    port_ = port;
+    gatt_context_.port = port;
     return ble_gatts_count_cfg(services_) == 0 && ble_gatts_add_svcs(services_) == 0;
 }
 
@@ -105,5 +117,5 @@ const ble_uuid128_t *net_ble_gatt_service_uuid(void)
 
 uint16_t net_ble_gatt_response_handle(void)
 {
-    return response_handle_;
+    return gatt_context_.response_handle;
 }

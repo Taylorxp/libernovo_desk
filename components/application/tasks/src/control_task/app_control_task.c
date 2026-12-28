@@ -20,13 +20,25 @@
 #include "keyboard_service.h"
 #include "tof_service.h"
 
-static const char               *TAG = "app_control";
-static const osal_worker_t      *task_;
-static atomic_bool               started_;
-static bool                      persistence_online_;
-static atomic_bool               closing_;
-static osal_critical_t           cycle_lock_ = OSAL_CRITICAL_INITIALIZER;
-static app_control_cycle_stats_t cycle_stats_;
+static const char *const TAG = "app_control";
+/** @brief 任务生命周期、后台偏好成员归属与关闭标记。 */
+typedef struct control_task_context {
+    const osal_worker_t *task;
+    atomic_bool          started;
+    atomic_bool          closing;
+    bool                 persistence_online;
+} control_task_context_t;
+
+static control_task_context_t control_task_context_;
+/** @brief 控制周期只读统计与原临界区。 */
+typedef struct control_cycle_view_context {
+    osal_critical_t           cycle_lock;
+    app_control_cycle_stats_t cycle_stats;
+} control_cycle_view_context_t;
+
+static control_cycle_view_context_t control_cycle_view_ = {
+    .cycle_lock = OSAL_CRITICAL_INITIALIZER,
+};
 
 /** @brief 保持原单调时钟来源，毫秒低 32 位。 */
 static uint32_t now_ms(void)
@@ -69,10 +81,10 @@ static bool start_persistence(void)
 /** @brief 已完成所有持久化结果后，关闭入场并解绑后台。 */
 static void stop_persistence(void)
 {
-    if (persistence_online_) {
+    if (control_task_context_.persistence_online) {
         app_persist_jobs_stop();
         app_work_pool_unbind(APP_WORK_PREFS);
-        persistence_online_ = false;
+        control_task_context_.persistence_online = false;
     }
 }
 
@@ -144,9 +156,9 @@ void app_control_cycle_statistics(app_control_cycle_stats_t *stats)
 {
     if (!stats)
         return;
-    osal_critical_enter(&cycle_lock_);
-    *stats = cycle_stats_;
-    osal_critical_exit(&cycle_lock_);
+    osal_critical_enter(&control_cycle_view_.cycle_lock);
+    *stats = control_cycle_view_.cycle_stats;
+    osal_critical_exit(&control_cycle_view_.cycle_lock);
 }
 
 /** @copydoc app_control_run */
@@ -156,8 +168,8 @@ void app_control_run(void *context)
     uint32_t               last_resource_ms = 0U;
     app_control_schedule_t schedule;
     app_control_schedule_init(&schedule, now_ms(), worker->period_ms);
-    while (started_ || app_control_pending()) {
-        if (closing_)
+    while (control_task_context_.started || app_control_pending()) {
+        if (control_task_context_.closing)
             app_control_maintenance_set(true);
         bool locked;
         if (app_exchange_take_hand_lock(&locked))
@@ -169,7 +181,7 @@ void app_control_run(void *context)
             desk_service_tick(now);
             keyboard_service_tick(now);
             app_control_tick(now);
-            if (!closing_)
+            if (!control_task_context_.closing)
                 service_maintenance(now);
             if (last_resource_ms == 0U || now - last_resource_ms >= 30000U) {
                 last_resource_ms = now;
@@ -182,11 +194,11 @@ void app_control_run(void *context)
             osal_worker_heartbeat(worker);
             const uint64_t elapsed = (uint64_t)(osal_now_us() - start_us);
             app_control_schedule_cycle(&schedule, now, elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed);
-            osal_critical_enter(&cycle_lock_);
-            cycle_stats_ = schedule.stats;
-            osal_critical_exit(&cycle_lock_);
+            osal_critical_enter(&control_cycle_view_.cycle_lock);
+            control_cycle_view_.cycle_stats = schedule.stats;
+            osal_critical_exit(&control_cycle_view_.cycle_lock);
         }
-        if (closing_) {
+        if (control_task_context_.closing) {
             osal_delay_ticks(1U);
             continue;
         }
@@ -227,29 +239,30 @@ static bool prepare(pressure_read_t pressure_read)
 /** @copydoc app_control_task_prepare */
 app_status_t app_control_task_prepare(const osal_worker_t *worker, pressure_read_t pressure_read)
 {
-    if (!worker || worker->entry != app_control_run || (task_ && task_ != worker))
+    if (!worker || worker->entry != app_control_run ||
+        (control_task_context_.task && control_task_context_.task != worker))
         return APP_ERR_INVALID_ARG;
-    if (!task_)
-        task_ = worker;
-    if (started_)
+    if (!control_task_context_.task)
+        control_task_context_.task = worker;
+    if (control_task_context_.started)
         return APP_OK;
     if (!prepare(pressure_read))
         return APP_ERR_INVALID_ARG;
-    persistence_online_ = start_persistence();
-    closing_            = false;
-    osal_critical_enter(&cycle_lock_);
-    cycle_stats_ = (app_control_cycle_stats_t){ 0 };
-    osal_critical_exit(&cycle_lock_);
+    control_task_context_.persistence_online = start_persistence();
+    control_task_context_.closing            = false;
+    osal_critical_enter(&control_cycle_view_.cycle_lock);
+    control_cycle_view_.cycle_stats = (app_control_cycle_stats_t){ 0 };
+    osal_critical_exit(&control_cycle_view_.cycle_lock);
     app_exchange_open(APP_ENDPOINT_CONTROL, true);
-    started_ = true;
-    app_control_activate(persistence_online_);
+    control_task_context_.started = true;
+    app_control_activate(control_task_context_.persistence_online);
     return APP_OK;
 }
 
 /** @copydoc app_control_close_ingress */
 void app_control_close_ingress(void)
 {
-    closing_ = true;
+    control_task_context_.closing = true;
     app_exchange_open(APP_ENDPOINT_CONTROL, false);
     const app_maintenance_view_t view = app_maintenance_read();
     app_maintenance_revoke_reason(view.token, APP_MAINT_REASON_SHUTDOWN);
@@ -259,10 +272,10 @@ void app_control_close_ingress(void)
 /** @copydoc app_control_request_stop */
 void app_control_request_stop(void)
 {
-    if (!started_)
+    if (!control_task_context_.started)
         return;
     app_control_close_ingress();
-    started_ = false;
+    control_task_context_.started = false;
 }
 
 void app_control_release(void)

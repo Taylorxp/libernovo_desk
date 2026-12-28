@@ -9,7 +9,7 @@
 
 #include "app_log.h"
 
-static const char            *TAG            = "ble_ota_port";
+static const char *const      TAG            = "ble_ota_port";
 static esp_ota_handle_t       ota_handle_    = 0;
 static const esp_partition_t *ota_partition_ = NULL;
 static psa_hash_operation_t   sha256_;

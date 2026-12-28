@@ -9,7 +9,7 @@
 #include "osal_api.h"
 
 #define FRAME_INTERVAL_MS 10U
-static const char *TAG = "m0603b223";
+static const char *const TAG = "m0603b223";
 
 static osal_critical_t      rx_lock_ = OSAL_CRITICAL_INITIALIZER;
 static drv_m0603_rx_stats_t rx_stats_;

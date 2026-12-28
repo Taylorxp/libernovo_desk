@@ -10,7 +10,7 @@
 #define POSITION_SCALE               APP_TRAY_M0603B223_POSITION_TICKS_PER_REV
 #define DEFAULT_MAX_SPEED_RAW        400
 #define HARD_MAX_SPEED_RAW           2100
-static const char *TAG = "m0603b223";
+static const char *const TAG = "m0603b223";
 
 static int32_t position_sample_delta(uint16_t previous_raw, uint16_t current_raw)
 {

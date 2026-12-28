@@ -35,6 +35,13 @@ def findings(path: Path, source: str) -> list[str]:
         errors.append(f"legacy static-name prefix: {name}")
     if path.suffix == ".c":
         _, variables = source_structure(source)
+        # This project adopts B §4.4's limit as a production gate: regroup by
+        # ownership rather than grandfathering dispersed global state.
+        if len(variables) > 5:
+            errors.append(f"file-scope mutable static count {len(variables)} > 5; consolidate by responsibility")
+        if "TAG" in variables:
+            errors.append("log TAG pointer must be immutable (static const char *const TAG)")
+
         for name in sorted(set(variables)):
             if not name.endswith("_") and name != "TAG":
                 errors.append(f"file-scope mutable static must end with _: {name}")
@@ -51,8 +58,14 @@ def self_test() -> None:
     impl = "/** @file sample.c @brief Implementation. */\n"
     assert findings(Path("sample.c"), impl + "static int count;\n")
     assert findings(Path("sample.c"), impl + "static int s_count;\n")
-    assert not findings(Path("sample.c"), impl + 'static int count_;\nstatic const char *TAG = "s_name";\n')
+    assert not findings(Path("sample.c"), impl + 'static int count_;\nstatic const char *const TAG = "s_name";\n')
     assert findings(Path("other.c"), impl + "static int count_;\n")
+    five = "".join(f"static int v{i}_;\n" for i in range(5))
+    assert not findings(Path("sample.c"), impl + five)
+    assert any("count 6 > 5" in x for x in findings(Path("sample.c"), impl + five + "static int v5_;\n"))
+    assert any("TAG pointer" in x for x in findings(Path("sample.c"), impl + 'static const char *TAG = "tag";\n'))
+    assert not findings(Path("sample.c"), impl + five + 'static const char *const TAG = "tag";\n')
+
 
 
 def main() -> int:
