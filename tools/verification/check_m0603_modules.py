@@ -1,5 +1,6 @@
 """Validate real M0603 transport plus differential assist state/output versus pre-split source."""
 from pathlib import Path
+from legacy_names import rename_legacy_source
 import re
 import shutil
 import subprocess
@@ -7,7 +8,7 @@ import tempfile
 
 R=Path(__file__).resolve().parents[2]
 D=R/"components/drivers/m0603"
-base=subprocess.check_output(["git","-C",str(R),"show","2c5943c:components/drivers/m0603/drv_m0603b223_motor.c"],encoding="utf-8")
+base=rename_legacy_source(subprocess.check_output(["git","-C",str(R),"show","2c5943c:components/drivers/m0603/drv_m0603b223_motor.c"],encoding="utf-8"))
 def fn(name):
     m=re.search(r"^static [^\n]+\b"+name+r"\([^;\n]*\)\n\{.*?^\}",base,re.M|re.S)
     assert m,name
@@ -22,7 +23,7 @@ REFERENCE=r"""
 #define MOTOR_LOOP_MODE_CURRENT 1
 static struct {
     motor_assist_t assist;
-    od2_m0603_config_t config;
+    drv_m0603_config_t config;
     drv_m0603b223_telemetry_t telemetry;
     struct {int desired_mode;} control;
     struct {bool moving,settling,fault_latched;} motion;
@@ -35,7 +36,7 @@ static bool enqueue_control(int16_t current,bool brake){return send_(current,bra
 """+constants+"\n"+"\n".join(fn(x) for x in (
 "elapsed","reset_assist_tracking","assist_speed_magnitude","assist_speed_sign","update_assist_speed_filter",
 "slew_assist_current","update_assist_control_state","process_current_assist"))+r"""
-void reference_step(motor_assist_t *a,const od2_m0603_config_t *cfg,drv_m0603b223_telemetry_t *t,
+void reference_step(motor_assist_t *a,const drv_m0603_config_t *cfg,drv_m0603b223_telemetry_t *t,
                     bool allowed,bool limit,uint32_t now,m0603_assist_output_fn output){
     motor_.assist=*a;motor_.config=*cfg;motor_.telemetry=*t;
     allowed_=allowed;motor_.control.desired_mode=1;motor_.homing.limit_stable_active=limit;send_=output;
@@ -48,11 +49,11 @@ HARNESS=r"""
 #include <stdint.h>
 #include "m0603_assist.h"
 #include "m0603_transport.h"
-#include "od2_m0603_link.h"
+#include "drv_m0603_link.h"
 #include "osal_api.h"
 void osal_critical_enter(osal_critical_t *p){assert(!p->state);p->state=1;}
 void osal_critical_exit(osal_critical_t *p){assert(p->state);p->state=0;}
-void reference_step(motor_assist_t*,const od2_m0603_config_t*,drv_m0603b223_telemetry_t*,bool,bool,uint32_t,m0603_assist_output_fn);
+void reference_step(motor_assist_t*,const drv_m0603_config_t*,drv_m0603b223_telemetry_t*,bool,bool,uint32_t,m0603_assist_output_fn);
 static unsigned sends,refs,rx_count,source_count,source_pos;
 static int16_t sent,ref;
 static bool send_ok=true,read_fail;
@@ -93,31 +94,31 @@ int main(void){
     assert(m0603_rx_read(&stream,1,124,got)); /* Empty read is not an error nor a new frame. */
     read_fail=true;
     for(unsigned i=0;i<400;i++)assert(!m0603_rx_read(&stream,1,125+i,got));
-    od2_m0603_rx_stats_t rx;od2_m0603_link_rx_statistics(&rx);
+    drv_m0603_rx_stats_t rx;drv_m0603_link_rx_statistics(&rx);
     assert(rx.valid_frames==2 && rx.discarded_bytes==14 && rx.resync_events==2 && rx.read_errors==400 && rx.last_valid_ms==123);
     assert(rx_errors_logged==1 && !rx_recoveries_logged && stream.read_failed);
     read_fail=false;
     assert(m0603_rx_read(&stream,1,525,got)); /* Transport reads recovered, no frame arrived. */
     assert(m0603_rx_read(&stream,1,526,got));
     assert(rx_errors_logged==1 && rx_recoveries_logged==1 && !stream.read_failed);
-    od2_m0603_link_rx_statistics(&rx);
+    drv_m0603_link_rx_statistics(&rx);
     assert(rx.valid_frames==2 && rx.read_errors==400 && rx.last_valid_ms==123);
     read_fail=true;
     assert(!m0603_rx_read(&stream,1,527,got));
     assert(!m0603_rx_read(&stream,1,528,got));
     assert(rx_errors_logged==2 && rx_recoveries_logged==1);
-    od2_m0603_link_rx_statistics(&rx);
+    drv_m0603_link_rx_statistics(&rx);
     assert(rx.valid_frames==2 && rx.read_errors==402 && rx.last_valid_ms==123);
     /* New stream after a motor restart does not inherit stale logging suppression. */
     stream=(m0603_rx_stream_t){0};
     assert(!m0603_rx_read(&stream,1,529,got));
     assert(rx_errors_logged==3 && rx_recoveries_logged==1);
-    od2_m0603_link_rx_statistics(&rx);
+    drv_m0603_link_rx_statistics(&rx);
     assert(rx.read_errors==403);
     /* Deterministic motion-feedback sequences compare all assist context fields and outputs against pre-split code. */
     motor_assist_t a={0},b={0};
     drv_m0603b223_telemetry_t ta={0},tb={0};
-    od2_m0603_config_t cfg={.assist_min_um=0,.assist_max_um=200000,.assist_current_raw=1000,.assist_max_speed_rpm=100};
+    drv_m0603_config_t cfg={.assist_min_um=0,.assist_max_um=200000,.assist_current_raw=1000,.assist_max_speed_rpm=100};
     uint32_t now=UINT32_MAX-100;
     for(unsigned i=0;i<3500;i++){
         now+=i%5?20:7;bool allowed=i%167>6,limit=i%131<5;send_ok=i%11!=0;

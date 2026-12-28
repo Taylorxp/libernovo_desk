@@ -17,8 +17,8 @@ static bool                    bridge_ready_;
 static bool                    motor_ready_;
 static const bsp_uart_config_t tray_uart_ = {
     .port      = UART_NUM_2,
-    .tx_gpio   = OD2_TRAY_UART_TX_GPIO,
-    .rx_gpio   = OD2_TRAY_UART_RX_GPIO,
+    .tx_gpio   = APP_TRAY_UART_TX_GPIO,
+    .rx_gpio   = APP_TRAY_UART_RX_GPIO,
     .baud_rate = 115200,
 };
 
@@ -32,13 +32,13 @@ bool bsp_tray_bridge_safe(void)
 {
     motor_ready_  = false;
     bool ready    = true;
-    ready         = bsp_gpio_output(OD2_BRIDGE_A_EN_GPIO, false) && ready;
-    ready         = bsp_gpio_output(OD2_BRIDGE_A_PHASE_GPIO, false) && ready;
-    ready         = bsp_gpio_output(OD2_BRIDGE_B_EN_GPIO, false) && ready;
-    ready         = bsp_gpio_output(OD2_BRIDGE_B_PHASE_GPIO, false) && ready;
-    ready         = bsp_gpio_output(OD2_BRIDGE_SLEEP_GPIO, false) && ready;
-    ready         = bsp_gpio_output(OD2_BRIDGE_RESET_GPIO, false) && ready;
-    ready         = bsp_gpio_input_pullup(OD2_BRIDGE_FAULT_GPIO) && ready;
+    ready         = bsp_gpio_output(BSP_BRIDGE_A_EN_GPIO, false) && ready;
+    ready         = bsp_gpio_output(BSP_BRIDGE_A_PHASE_GPIO, false) && ready;
+    ready         = bsp_gpio_output(BSP_BRIDGE_B_EN_GPIO, false) && ready;
+    ready         = bsp_gpio_output(BSP_BRIDGE_B_PHASE_GPIO, false) && ready;
+    ready         = bsp_gpio_output(BSP_BRIDGE_SLEEP_GPIO, false) && ready;
+    ready         = bsp_gpio_output(BSP_BRIDGE_RESET_GPIO, false) && ready;
+    ready         = bsp_gpio_input_pullup(BSP_BRIDGE_FAULT_GPIO) && ready;
     bridge_ready_ = ready;
     return ready;
 }
@@ -54,28 +54,28 @@ bool bsp_tray_m0603b223_init(void)
         return false;
     }
     const bool prepared =
-        bsp_gpio_output(OD2_BRIDGE_MODE_GPIO, true) && bsp_gpio_output(OD2_BRIDGE_RESET_GPIO, false) &&
-        bsp_gpio_output(OD2_BRIDGE_SLEEP_GPIO, false) && bsp_gpio_output(OD2_BRIDGE_A_EN_GPIO, false) &&
-        bsp_gpio_output(OD2_BRIDGE_A_PHASE_GPIO, false) && bsp_gpio_output(OD2_BRIDGE_B_EN_GPIO, false) &&
-        bsp_gpio_output(OD2_BRIDGE_B_PHASE_GPIO, false) && bsp_gpio_input_pullup(OD2_BRIDGE_FAULT_GPIO);
+        bsp_gpio_output(BSP_BRIDGE_MODE_GPIO, true) && bsp_gpio_output(BSP_BRIDGE_RESET_GPIO, false) &&
+        bsp_gpio_output(BSP_BRIDGE_SLEEP_GPIO, false) && bsp_gpio_output(BSP_BRIDGE_A_EN_GPIO, false) &&
+        bsp_gpio_output(BSP_BRIDGE_A_PHASE_GPIO, false) && bsp_gpio_output(BSP_BRIDGE_B_EN_GPIO, false) &&
+        bsp_gpio_output(BSP_BRIDGE_B_PHASE_GPIO, false) && bsp_gpio_input_pullup(BSP_BRIDGE_FAULT_GPIO);
     bool ready = prepared;
     if (ready) {
         /* 先解除供电桥复位和睡眠，再读取故障脚才能排除上电瞬态误判。 */
         ready =
-            gpio_set_level(OD2_BRIDGE_RESET_GPIO, 1) == ESP_OK && gpio_set_level(OD2_BRIDGE_SLEEP_GPIO, 1) == ESP_OK;
+            gpio_set_level(BSP_BRIDGE_RESET_GPIO, 1) == ESP_OK && gpio_set_level(BSP_BRIDGE_SLEEP_GPIO, 1) == ESP_OK;
     }
     if (ready) {
         vTaskDelay(pdMS_TO_TICKS(1));
-        ready = gpio_get_level(OD2_BRIDGE_FAULT_GPIO) != 0;
+        ready = gpio_get_level(BSP_BRIDGE_FAULT_GPIO) != 0;
     }
     if (!ready) {
         APP_LOGE(
             TAG, "M0603 power bridge init failed: prepared=%u fault=%d", (unsigned int)prepared,
-            gpio_get_level(OD2_BRIDGE_FAULT_GPIO));
+            gpio_get_level(BSP_BRIDGE_FAULT_GPIO));
         bsp_tray_m0603b223_deinit();
         return false;
     }
-    if (gpio_set_level(OD2_BRIDGE_A_EN_GPIO, 1) != ESP_OK) {
+    if (gpio_set_level(BSP_BRIDGE_A_EN_GPIO, 1) != ESP_OK) {
         APP_LOGE(TAG, "M0603 power output enable failed");
         bsp_tray_m0603b223_deinit();
         return false;

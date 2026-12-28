@@ -1,4 +1,4 @@
 idf_component_register(
     SRCS
-        "od2_contracts.c"
+        "app_contracts_legacy.c"
     INCLUDE_DIRS "include")

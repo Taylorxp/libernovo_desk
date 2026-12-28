@@ -5,16 +5,16 @@
 
 #include "app_log.h"
 #include "bsp_tray.h"
-#include "od2_m0603_link.h"
+#include "drv_m0603_link.h"
 #include "osal_api.h"
 
 #define FRAME_INTERVAL_MS 10U
 static const char *TAG = "m0603b223";
 
 static osal_critical_t      rx_lock_ = OSAL_CRITICAL_INITIALIZER;
-static od2_m0603_rx_stats_t rx_stats_;
+static drv_m0603_rx_stats_t rx_stats_;
 
-void od2_m0603_link_rx_statistics(od2_m0603_rx_stats_t *out)
+void drv_m0603_link_rx_statistics(drv_m0603_rx_stats_t *out)
 {
     if (!out)
         return;
@@ -29,7 +29,7 @@ static uint32_t add_count(uint32_t previous, uint32_t delta)
 }
 
 /** 每批最多加锁一次；只有实际消费帧、丢弃字节或遇到读错才更新。 */
-static void publish_rx(const od2_m0603_rx_stats_t *delta, uint32_t now_ms)
+static void publish_rx(const drv_m0603_rx_stats_t *delta, uint32_t now_ms)
 {
     if (!(delta->valid_frames || delta->discarded_bytes || delta->read_errors))
         return;
@@ -43,7 +43,7 @@ static void publish_rx(const od2_m0603_rx_stats_t *delta, uint32_t now_ms)
     osal_critical_exit(&rx_lock_);
 }
 
-static void record_discard(m0603_rx_stream_t *rx, od2_m0603_rx_stats_t *delta, uint8_t bytes)
+static void record_discard(m0603_rx_stream_t *rx, drv_m0603_rx_stats_t *delta, uint8_t bytes)
 {
     delta->discarded_bytes += bytes;
     if (!rx->resyncing) {
@@ -131,7 +131,7 @@ bool m0603_rx_read(m0603_rx_stream_t *rx, uint8_t motor_id, uint32_t now_ms, m06
 {
     uint8_t              data[32];
     size_t               received = 0U;
-    od2_m0603_rx_stats_t delta    = { 0 };
+    drv_m0603_rx_stats_t delta    = { 0 };
     if (!bsp_tray_m0603b223_read(data, sizeof(data), &received)) {
         delta.read_errors = 1U;
         publish_rx(&delta, now_ms);

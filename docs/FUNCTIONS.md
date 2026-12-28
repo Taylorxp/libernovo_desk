@@ -8,13 +8,13 @@
 - **命令不再广播。** 生产者向固定 Control 路由提交；关闭/队满可拒绝。存储事务等待期间 Control 仍推进周期服务，桌/板 STOP 与紧停有独立准入名额；只有真正受理停止才取消之前仍未执行的冲突运动。回零期间小桌板停止/急停放行，已取消回零不会自动重启；新普通运动仍受原点/保护门禁约束。不能从队列预留推导实际停机时间。
 - **回复有明确所有者。** Direct 获取命令受理结果、关联动作终态、状态或故障；本地档位广播单独到 Mesh。无通用订阅注册。USB 的 `status` 可区分 Control/Direct/Mesh 路由的满/关闭、峰值和等待。命令成功不代表对端接收通知。
 - **耗时业务在后台执行。** 固定慢组承载 OTA、Mesh、偏好写入和 M0603 配置落盘；同一执行机制还提供独立快组，承载手控和 BLE Direct。档位保存与压力灵敏度先提交不可变数据，写成功后由 Control 发布变更；其他已受理设置的“运行时生效”和“写入成功”分开记录，不能仅凭 ACK 当作断电保存。OTA 作业借用输入至完成，断连后的旧回复不送新会话，已经进行的 Flash 调用不假装可以回滚。
-- **维护入口有归属。** 板级 UART/I²C/ADC 在 BSP，M0603/JCB35N 协议在[各自驱动](../components/drivers/)；GATT/Host 在 [services/network](../components/services/network/)，Direct/Mesh/OTA 产品接入在 [application/access/ble](../components/application/access/ble/)；通用控制 CLI 由 [od2_control_console.c](../components/application/access/diagnostics/od2_control_console.c) 提供、[Tasks owner](../components/application/tasks/src/core/od2_task_owners.c) 注册；电机专用 CLI 由 [Device 的 od2_motor_console.c](../components/hardware/device/od2_motor_console.c) 提供、[main](../main/app_main.c) 经设备适配器装配。按现场症状定位见 [功能流与现场排障索引](FLOW_INDEX.md)。
+- **维护入口有归属。** 板级 UART/I²C/ADC 在 BSP，M0603/JCB35N 协议在[各自驱动](../components/drivers/)；GATT/Host 在 [services/network](../components/services/network/)，Direct/Mesh/OTA 产品接入在 [application/access/ble](../components/application/access/ble/)；通用控制 CLI 由 [app_control_console.c](../components/application/access/diagnostics/app_control_console.c) 提供、[Tasks owner](../components/application/tasks/src/core/app_task_owners.c) 注册；电机专用 CLI 由 [Device 的 motor_console.c](../components/hardware/device/motor_console.c) 提供、[main](../main/app_main.c) 经设备适配器装配。按现场症状定位见 [功能流与现场排障索引](FLOW_INDEX.md)。
 
 - **跨平台基础机制可替换。** 身份、时钟、任务与同步、日志、原生存储和无线/升级端口具有显式边界；本轮不新增命令，也不改产品 UUID 生成策略、Mesh 七字节载荷、OTA 块顺序或偏好/NVS 键/类型/记录版本。日志可关闭不等于保护或协议执行可关闭。所有机型仍按 OD2 的板级、机械和安全边界工作。
 
 ## 1. 用户可见命令：一项一个入口契约
 
-表中标识省略 `OD2_CMD_`。Desk＝升降桌，Keyboard＝电动小桌板。各入口只开放自己的子集，存在内部命令不表示手机或 USB 均能调用。传输接收、排队、控制受理、动作完成是四种不同承诺。
+表中标识省略 `APP_CMD_`。Desk＝升降桌，Keyboard＝电动小桌板。各入口只开放自己的子集，存在内部命令不表示手机或 USB 均能调用。传输接收、排队、控制受理、动作完成是四种不同承诺。
 
 |标识|功能、边界或反馈|主要入口|
 |---|---|---|
@@ -49,7 +49,7 @@
 |PRESSURE_CALIBRATE_A|重新采 A 路空载基准，失败保留原值；不写 NVS|文本、D2|
 |PRESSURE_CALIBRATE_B|重新采 B 路空载基准，互不覆盖|文本、D2|
 
-入口证据：`od2_contracts.h`、`od2_control.c`、`od2_control_console.c`、`od2_hand_controller.c`、`od2_ble_protocol.c`、`od2_serial_protocol.c`、`od2_ble_mesh.c`。D2 的 ACK 针对传输层本次接收；BLE 通过控制回执与后续动作事件作区分。不能用任一种 ACK 判定机构已安全静止。
+入口证据：`app_contracts_legacy.h`、`app_control.c`、`app_control_console.c`、`hand_controller.c`、`ble_direct_protocol.c`、`d2_serial_protocol.c`、`ble_mesh.c`。D2 的 ACK 针对传输层本次接收；BLE 通过控制回执与后续动作事件作区分。不能用任一种 ACK 判定机构已安全静止。
 
 ## 2. 两轴控制、传感与保护
 
@@ -123,11 +123,11 @@
 
 |实现|相同函数体 / A 原文件识别到的函数体|解释|
 |---|---:|---|
-|drv_m0603b223_motor.c / od2_m0603_link.c / od2_m0603_config.c|90/90、35/35、13/13|驱动状态机、独立 UART 执行、参数迁移保留；不是复制 B 的电机实现。|
-|od2_keyboard.c / drv_jcb35n_cmd.c / od2_desk_service.c|17/17、17/17、11/11|轴服务、桌控器通讯和设备域逻辑保留。|
-|od2_follow_service.c / od2_tof_service.c / od2_gn1650.c|32/32、4/4、12/12|保持随动和采样判定、按键/显示底层协议。|
-|od2_platform.c / od2_app_stored.c / od2_ble_ota.c|22/22、10/10、8/8|BSP、已有键格式、OTA 底层写入逻辑保留；调用线程和输入租约已变化。|
-|od2_pressure_guard.c / od2_hand_controller.c / od2_serial_protocol.c|45/47、19/23、24/25|这些不是全文件等价：阈值持久化、事件入口、童锁上报和命令投递已改接。|
+|drv_m0603b223_motor.c / drv_m0603_link.c / drv_m0603_config.c|90/90、35/35、13/13|驱动状态机、独立 UART 执行、参数迁移保留；不是复制 B 的电机实现。|
+|keyboard_service.c / drv_jcb35n_cmd.c / desk_service.c|17/17、17/17、11/11|轴服务、桌控器通讯和设备域逻辑保留。|
+|follow_service.c / tof_service.c / drv_gn1650.c|32/32、4/4、12/12|保持随动和采样判定、按键/显示底层协议。|
+|bsp_platform.c / app_stored.c / ble_ota.c|22/22、10/10、8/8|BSP、已有键格式、OTA 底层写入逻辑保留；调用线程和输入租约已变化。|
+|pressure_guard.c / hand_controller.c / d2_serial_protocol.c|45/47、19/23、24/25|这些不是全文件等价：阈值持久化、事件入口、童锁上报和命令投递已改接。|
 
 编译覆盖另行核对：将两个仓库的 tracked `*.c` 与当前 IDF `compile_commands.json` 匹配，只统计位于对应仓内的固件翻译单元（含 vendor C，不是“自研源文件数”）。A 46/46，目标业务树 51/51，没有遗漏编译或凭未跟踪 C 文件凑数。
 

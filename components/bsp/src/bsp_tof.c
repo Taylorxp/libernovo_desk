@@ -19,8 +19,8 @@ static bool chain_configured_;
 bool bsp_tof_init(void)
 {
     const i2c_resource_cfg_t config = {
-        .sda_gpio                 = OD2_TOF_I2C_SDA_GPIO,
-        .scl_gpio                 = OD2_TOF_I2C_SCL_GPIO,
+        .sda_gpio                 = APP_TOF_I2C_SDA_GPIO,
+        .scl_gpio                 = APP_TOF_I2C_SCL_GPIO,
         .clk_frequency_hz         = 100000U,
         .internal_pullups_enabled = true,
     };
@@ -60,7 +60,7 @@ bool bsp_tof_chain_set(bool high)
 {
     if (!chain_configured_) {
         const gpio_config_t config = {
-            .pin_bit_mask = 1ULL << OD2_TOF_CHAIN_GPIO,
+            .pin_bit_mask = 1ULL << APP_TOF_CHAIN_GPIO,
             .mode         = GPIO_MODE_OUTPUT,
             .pull_up_en   = GPIO_PULLUP_DISABLE,
             .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -71,5 +71,5 @@ bool bsp_tof_chain_set(bool high)
         }
         chain_configured_ = true;
     }
-    return gpio_set_level(OD2_TOF_CHAIN_GPIO, high ? 1 : 0) == ESP_OK;
+    return gpio_set_level(APP_TOF_CHAIN_GPIO, high ? 1 : 0) == ESP_OK;
 }

@@ -73,8 +73,8 @@ int ble_hs_adv_set_fields_mbuf(const struct ble_hs_adv_fields*,struct os_mbuf*);
 H=r"""
 #include <assert.h>
 #include <string.h>
-#include "od2_ble_gatt.h"
-#include "od2_ble_advertising.h"
+#include "net_ble_gatt.h"
+#include "net_ble_advertising.h"
 #include "host/ble_att.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs_adv.h"
@@ -91,13 +91,13 @@ int os_mbuf_copydata(const struct os_mbuf *m,uint16_t off,uint16_t n,void *p){as
 static bool connected(uint16_t h){return h==7;}
 static bool is_subscribed(void){return subscribed;}
 static uint16_t get_mtu(uint16_t h){assert(h==7);return mtu;}
-static od2_status_t identity(uint8_t *b,size_t c,size_t *n){assert(c==512);++reads;memcpy(b,"abc",3);*n=3;return OD2_OK;}
-static od2_status_t receive(const uint8_t *p,size_t n){assert(n==5&&!memcmp(p,"hello",5));++writes;return fail?OD2_FAIL:OD2_OK;}
+static app_status_t identity(uint8_t *b,size_t c,size_t *n){assert(c==512);++reads;memcpy(b,"abc",3);*n=3;return APP_OK;}
+static app_status_t receive(const uint8_t *p,size_t n){assert(n==5&&!memcmp(p,"hello",5));++writes;return fail?APP_FAIL:APP_OK;}
 struct os_mbuf *os_msys_get_pkthdr(int a,int b){assert(!a&&!b&&!owns);owns=true;return &allocated;}
 void os_mbuf_free_chain(struct os_mbuf *m){assert(m==&allocated&&owns);owns=false;++frees;}
 int ble_hs_adv_set_fields_mbuf(const struct ble_hs_adv_fields *f,struct os_mbuf *m){
     assert(m==&allocated&&owns);if(f->name){assert(f->name_len==5&&!memcmp(f->name,"OD_AB",5)&&f->name_is_complete);}
-    else{assert(f->uuids128==od2_ble_gatt_service_uuid()&&f->num_uuids128==1&&f->uuids128_is_complete);}
+    else{assert(f->uuids128==net_ble_gatt_service_uuid()&&f->num_uuids128==1&&f->uuids128_is_complete);}
     ++adv_data;return fail_fields?-6:0;
 }
 bool ble_gap_ext_adv_active(uint8_t id){assert(id==2);return active;}
@@ -112,10 +112,10 @@ int ble_gap_ext_adv_start(uint8_t id,int a,int b){assert(id==2&&!a&&!b&&adv_conf
 int ble_gap_ext_adv_stop(uint8_t id){assert(id==2&&active);++stops;active=false;return 0;}
 int ble_gap_ext_adv_remove(uint8_t id){assert(id==2&&adv_config&&!active);if(fail_remove)return -8;adv_config=false;return 0;}
 int main(void){
-    const od2_ble_gatt_port_t port={connected,is_subscribed,get_mtu,identity,receive};
-    assert(!od2_ble_gatt_register(NULL)&&od2_ble_gatt_register(&port)&&od2_ble_gatt_response_handle()==4);
+    const net_ble_gatt_port_t port={connected,is_subscribed,get_mtu,identity,receive};
+    assert(!net_ble_gatt_register(NULL)&&net_ble_gatt_register(&port)&&net_ble_gatt_response_handle()==4);
     uint8_t uuid[16]={0x7c,0x11,0x4a,0xea,0x77,0,0x92,0xa2,0x0e,0x48,0x90,0xd7,0xd2,0x66,0x9e,0x92};
-    assert(!memcmp(od2_ble_gatt_service_uuid()->value,uuid,16));
+    assert(!memcmp(net_ble_gatt_service_uuid()->value,uuid,16));
     const struct ble_gatt_chr_def *ch=service->characteristics;
     assert(ch[0].flags==(BLE_GATT_CHR_F_READ|BLE_GATT_CHR_F_READ_ENC));
     assert(ch[1].flags==(BLE_GATT_CHR_F_WRITE|BLE_GATT_CHR_F_WRITE_ENC));
@@ -130,18 +130,18 @@ int main(void){
     assert(ch[1].access_cb(7,3,&ctx,NULL)==0&&writes==1);fail=true;
     assert(ch[1].access_cb(7,3,&ctx,NULL)==BLE_ATT_ERR_INSUFFICIENT_RES&&writes==2);
     m.len=510;assert(ch[1].access_cb(7,3,&ctx,NULL)==BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN);
-    assert(od2_ble_adv_start("OD_AB",event)==0&&active&&starts==1&&configs==1&&adv_data==2);
-    assert(od2_ble_adv_start("OD_AB",event)==0&&starts==1);
-    assert(!od2_ble_adv_stop()&&!active&&stops==1);assert(!od2_ble_adv_stop()&&stops==1);
-    fail_start=true;assert(od2_ble_adv_start("OD_AB",event)!=0&&!adv_config);fail_start=false;
-    assert(!od2_ble_adv_start("OD_AB",event)&&configs==2&&adv_data==4);
-    assert(!od2_ble_adv_stop());od2_ble_adv_reset();adv_config=false;
-    assert(!od2_ble_adv_start("OD_AB",event)&&configs==3&&!owns&&!frees);
-    assert(!od2_ble_adv_stop());od2_ble_adv_reset();adv_config=false;
-    fail_fields=true;assert(od2_ble_adv_start("OD_AB",event)!=0&&!adv_config&&!owns&&frees==1);fail_fields=false;
-    fail_data=true;fail_remove=true;assert(od2_ble_adv_start("OD_AB",event)!=0&&adv_config&&!owns&&frees==1);
-    unsigned cfgs=configs;assert(od2_ble_adv_start("OD_AB",event)!=0&&configs==cfgs); /* no reconfigure until cleanup */
-    fail_remove=false;fail_data=false;assert(!od2_ble_adv_start("OD_AB",event)&&active&&configs==cfgs+1&&!owns);
+    assert(net_ble_adv_start("OD_AB",event)==0&&active&&starts==1&&configs==1&&adv_data==2);
+    assert(net_ble_adv_start("OD_AB",event)==0&&starts==1);
+    assert(!net_ble_adv_stop()&&!active&&stops==1);assert(!net_ble_adv_stop()&&stops==1);
+    fail_start=true;assert(net_ble_adv_start("OD_AB",event)!=0&&!adv_config);fail_start=false;
+    assert(!net_ble_adv_start("OD_AB",event)&&configs==2&&adv_data==4);
+    assert(!net_ble_adv_stop());net_ble_adv_reset();adv_config=false;
+    assert(!net_ble_adv_start("OD_AB",event)&&configs==3&&!owns&&!frees);
+    assert(!net_ble_adv_stop());net_ble_adv_reset();adv_config=false;
+    fail_fields=true;assert(net_ble_adv_start("OD_AB",event)!=0&&!adv_config&&!owns&&frees==1);fail_fields=false;
+    fail_data=true;fail_remove=true;assert(net_ble_adv_start("OD_AB",event)!=0&&adv_config&&!owns&&frees==1);
+    unsigned cfgs=configs;assert(net_ble_adv_start("OD_AB",event)!=0&&configs==cfgs); /* no reconfigure until cleanup */
+    fail_remove=false;fail_data=false;assert(!net_ble_adv_start("OD_AB",event)&&active&&configs==cfgs+1&&!owns);
     return 0;
 }
 """
@@ -153,6 +153,6 @@ with tempfile.TemporaryDirectory(prefix="od2-gatt-resources-") as folder:
     cc=shutil.which("gcc") or shutil.which("clang");assert cc
     inc=[t,D,R/"components/common/contracts/include",R/"components/middleware/desk_ble_protocol/include"]
     exe=t/"test.exe"
-    subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",*[f"-I{x}" for x in inc],str(t/"h.c"),str(D/"od2_ble_gatt.c"),str(D/"od2_ble_advertising.c"),"-o",str(exe)],check=True,timeout=45)
+    subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",*[f"-I{x}" for x in inc],str(t/"h.c"),str(D/"net_ble_gatt.c"),str(D/"net_ble_advertising.c"),"-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=10)
 print("PASS: real GATT UUID/permissions, ATT gate/offset/MTU/admission; advertising instance, power/interval, start/stop/restart.")

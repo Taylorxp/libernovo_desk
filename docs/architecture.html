@@ -41,11 +41,11 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <p><strong>原则：沿用 A 的产品，吸收 B 的单写者、事件驱动分层控制。</strong> “单写者”是每类权威状态只有一个有权决定它的执行上下文，而不是全部代码放一个线程；“事件驱动”不等于让所有消息广播；“分层”限制依赖和所有权，不要求每个函数调用必经所有层。M0603 的实际反馈和串口状态属于设备驱动，不能为了统一而挪给 BLE 或 Control。</p>
 <p><a href="DOCUMENTATION.md">文档导航与出处</a> · <a href="FLOW_INDEX.md">功能流与现场排障索引</a> · <a href="FUNCTIONS.md">逐项功能</a> · <a href="RESOURCES.md">资源清单</a> · <a href="VERIFICATION.md">验收矩阵</a></p>
 <h2 id="section-1">当前实现速览</h2>
-<p><strong>阅读地图：</strong> 本文负责层级、唯一状态所有者、依赖及任务生命周期；<a href="COMMUNICATION.md">通信契约</a> 负责逐通路的生产/消费、容量、并发、失败与回执；<a href="architecture.html">离线 HTML 架构</a> / <a href="communication.html">通信 HTML</a> 提供带动图的阅读版，Markdown 是内容真源。</p>
+<p><strong>阅读地图：</strong> 本文负责层级、唯一状态所有者、依赖及任务生命周期；<a href="COMMUNICATION.md">通信契约</a> 负责逐通路的生产/消费、容量、并发、失败与回执；<a href="architecture.html">离线 HTML 架构</a> / <a href="communication.html">通信 HTML</a> 提供带动图的阅读版，Markdown 是内容真源。模块命名按 <a href="development/module_naming.md">职责命名规则</a>：应用、业务、设备、驱动、基础机制各自采用语义命名空间，不使用产品前缀作为 C 标识符。</p>
 <p><span class="diagram"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 540" width="1100" height="540" role="img" aria-labelledby="architecture-title architecture-desc" font-family="Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif"><title id="architecture-title">分层运行关系 · 唯一状态所有者</title><desc id="architecture-desc">主链路为意图流；BLE/Mesh 原生输入经 Network，静态依赖见正文。。动点仅表示流向，不代表时序。</desc><defs><marker id="architecture-access" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#215c9e"/></marker><marker id="architecture-control" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#166440"/></marker><marker id="architecture-device" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#8c4b08"/></marker><marker id="architecture-infra" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#47556a"/></marker><marker id="architecture-danger" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#a0293a"/></marker><marker id="architecture-network" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#6942a2"/></marker></defs><style>.od2-packet{animation:od2-flow 2s linear infinite}@keyframes od2-flow{to{stroke-dashoffset:-46}}@media(prefers-reduced-motion:reduce){.od2-packet{animation:none}}</style><rect width="1100" height="540" rx="20" fill="#fff" stroke="#d5dfec"/><text x="25" y="35" font-size="23" font-weight="750" fill="#142b46">分层运行关系 · 唯一状态所有者</text><text x="25" y="58" font-size="13" fill="#556779">主链路为意图流；BLE/Mesh 原生输入经 Network，静态依赖见正文。</text><rect x="30" y="93" width="185" height="85" rx="13" fill="#f0eafd" stroke="#6942a2" stroke-width="1.5"/><text x="122.5" y="118" font-size="17" fill="#6942a2" font-weight="700" text-anchor="middle">输入意图</text><text x="122.5" y="141" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">BLE / Mesh / USB</text><text x="122.5" y="160" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">实体手控</text><rect x="260" y="93" width="190" height="85" rx="13" fill="#eaf3ff" stroke="#215c9e" stroke-width="1.5"/><text x="355.0" y="118" font-size="17" fill="#215c9e" font-weight="700" text-anchor="middle">Access</text><text x="355.0" y="141" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">解码、值映射</text><text x="355.0" y="160" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">不写业务状态</text><rect x="495" y="93" width="210" height="85" rx="13" fill="#eaf3ff" stroke="#215c9e" stroke-width="1.5"/><text x="600.0" y="118" font-size="17" fill="#215c9e" font-weight="700" text-anchor="middle">Exchange</text><text x="600.0" y="141" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">固定路由 / 准入</text><text x="600.0" y="160" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">命令、结果、观察</text><rect x="750" y="93" width="315" height="85" rx="13" fill="#e9f7ef" stroke="#166440" stroke-width="1.5"/><text x="907.5" y="118" font-size="17" fill="#166440" font-weight="700" text-anchor="middle">Control / Core</text><text x="907.5" y="141" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">业务单写者 · 受理与仲裁</text><text x="907.5" y="160" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">Domain：档位 / 随动 / 保护</text><rect x="750" y="225" width="315" height="82" rx="13" fill="#fff3df" stroke="#8c4b08" stroke-width="1.5"/><text x="907.5" y="250" font-size="17" fill="#8c4b08" font-weight="700" text-anchor="middle">Device</text><text x="907.5" y="273" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">能力端口、设备事实、适配</text><rect x="750" y="354" width="315" height="82" rx="13" fill="#fff3df" stroke="#8c4b08" stroke-width="1.5"/><text x="907.5" y="379" font-size="17" fill="#8c4b08" font-weight="700" text-anchor="middle">Driver / BSP</text><text x="907.5" y="402" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">器件协议 · GPIO/UART/I²C/ADC</text><rect x="495" y="225" width="210" height="82" rx="13" fill="#e9f7ef" stroke="#166440" stroke-width="1.5"/><text x="600.0" y="250" font-size="17" fill="#166440" font-weight="700" text-anchor="middle">观察值 / 回执</text><text x="600.0" y="273" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">单次业务投影</text><text x="600.0" y="292" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">Access 按值读取</text><rect x="30" y="225" width="420" height="82" rx="13" fill="#f0eafd" stroke="#6942a2" stroke-width="1.5"/><text x="240.0" y="250" font-size="17" fill="#6942a2" font-weight="700" text-anchor="middle">Network · SDK 所有者</text><text x="240.0" y="273" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">NimBLE Host / Mesh / OTA port</text><text x="240.0" y="292" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">与 Access 协作，不反向执行业务</text><rect x="30" y="354" width="325" height="82" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="192.5" y="379" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">Tasks / Main</text><text x="192.5" y="402" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">任务表、执行组；组合与启停</text><rect x="380" y="354" width="325" height="82" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="542.5" y="379" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">Common / Middleware</text><text x="542.5" y="402" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">值契约；OSAL / IPC / Log / Storage</text><text x="30" y="476" font-size="15" fill="#35465d" font-weight="400" text-anchor="start">下方是组合、类型与机制支撑，不是每条命令都经过的转发层。</text><path d="M215 135 H260" fill="none" stroke="#6942a2" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-network)"/><path d="M215 135 H260" fill="none" stroke="#6942a2" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M450 135 H495" fill="none" stroke="#215c9e" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-access)"/><path d="M450 135 H495" fill="none" stroke="#215c9e" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M705 135 H750" fill="none" stroke="#166440" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-control)"/><path d="M705 135 H750" fill="none" stroke="#166440" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M810 178 V225" fill="none" stroke="#166440" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-control)"/><path d="M810 178 V225" fill="none" stroke="#166440" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><text x="858" y="204" fill="#166440" font-size="13" font-weight="650" text-anchor="middle" paint-order="stroke" stroke="#fff" stroke-width="5" stroke-linejoin="round">同步端口</text><path d="M810 307 V354" fill="none" stroke="#8c4b08" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-device)"/><path d="M810 307 V354" fill="none" stroke="#8c4b08" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M1005 354 V307" fill="none" stroke="#8c4b08" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-device)"/><path d="M1005 354 V307" fill="none" stroke="#8c4b08" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><text x="1030" y="332" fill="#8c4b08" font-size="13" font-weight="650" text-anchor="middle" paint-order="stroke" stroke="#fff" stroke-width="5" stroke-linejoin="round">反馈</text><path d="M1005 225 V178" fill="none" stroke="#166440" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-control)"/><path d="M1005 225 V178" fill="none" stroke="#166440" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><text x="1030" y="204" fill="#166440" font-size="13" font-weight="650" text-anchor="middle" paint-order="stroke" stroke="#fff" stroke-width="5" stroke-linejoin="round">事实</text><path d="M750 160 H727 V266 H705" fill="none" stroke="#166440" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-control)"/><path d="M750 160 H727 V266 H705" fill="none" stroke="#166440" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M495 266 H475 V201 H355 V178" fill="none" stroke="#215c9e" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-access)"/><path d="M495 266 H475 V201 H355 V178" fill="none" stroke="#215c9e" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M260 178 V205 H240 V225" fill="none" stroke="#6942a2" stroke-width="2" stroke-linejoin="round" marker-end="url(#architecture-network)"/><text x="25" y="525" font-size="12" fill="#63758a">箭头/动点 = 值或调用流向 · 定性示意，非实际优先级、持续时间或物理动作仿真</text></svg>
 <span class="caption">OD2 运行关系：接入、Exchange、Control 与硬件边界 · <a href="diagrams/architecture.svg">单独打开 SVG</a></span></span></p>
 <p>从用户输入到动作由 Access → Exchange → Control → Domain → Device → Driver → BSP 推进；这是<strong>主要运行流向，不是逐层强制调用或 CMake 依赖图</strong>。Tasks 负责实际运行上下文，Common Contracts 只定义跨层值类型，Middleware 提供基础机制，Network 独占 SDK，Main 负责组合与启停。设备反馈经适配层成为带有效性/年龄的事实，Control 唯一发布业务观察值，Access 只读。Core 不承担线程创建、UART 或 GATT。</p>
-<p><span class="diagram"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 560" width="1100" height="560" role="img" aria-labelledby="tasks-title tasks-desc" font-family="Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif"><title id="tasks-title">六个应用工作者 · 快慢隔离</title><desc id="tasks-desc">静态任务表是唯一资源配置；SDK Host 另计，基准周期不等于执行时间。。动点仅表示流向，不代表时序。</desc><defs><marker id="tasks-access" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#215c9e"/></marker><marker id="tasks-control" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#166440"/></marker><marker id="tasks-device" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#8c4b08"/></marker><marker id="tasks-infra" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#47556a"/></marker><marker id="tasks-danger" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#a0293a"/></marker><marker id="tasks-network" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#6942a2"/></marker></defs><style>.od2-packet{animation:od2-flow 2s linear infinite}@keyframes od2-flow{to{stroke-dashoffset:-46}}@media(prefers-reduced-motion:reduce){.od2-packet{animation:none}}</style><rect width="1100" height="560" rx="20" fill="#fff" stroke="#d5dfec"/><text x="25" y="35" font-size="23" font-weight="750" fill="#142b46">六个应用工作者 · 快慢隔离</text><text x="25" y="58" font-size="13" fill="#556779">静态任务表是唯一资源配置；SDK Host 另计，基准周期不等于执行时间。</text><rect x="30" y="90" width="1040" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="550.0" y="115" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">od2_task_table + Tasks manager</text><text x="550.0" y="138" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">固定栈 / TCB / 入口 / 优先级 / 周期 / 生命周期</text><rect x="25" y="205" width="250" height="87" rx="13" fill="#fff3df" stroke="#8c4b08" stroke-width="1.5"/><text x="150.0" y="230" font-size="17" fill="#8c4b08" font-weight="700" text-anchor="middle">P7  m0603_link</text><text x="150.0" y="253" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">10 ms · 4096 B</text><text x="150.0" y="272" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">UART / 回零 / 反馈</text><rect x="290" y="205" width="250" height="87" rx="13" fill="#e9f7ef" stroke="#166440" stroke-width="1.5"/><text x="415.0" y="230" font-size="17" fill="#166440" font-weight="700" text-anchor="middle">P6  od2_control</text><text x="415.0" y="253" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">10 ms · 6144 B</text><text x="415.0" y="272" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">仲裁 / 保护 / 终态</text><rect x="555" y="205" width="250" height="87" rx="13" fill="#eaf3ff" stroke="#215c9e" stroke-width="1.5"/><text x="680.0" y="230" font-size="17" fill="#215c9e" font-weight="700" text-anchor="middle">P5  usb_console</text><text x="680.0" y="253" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">100 ms · 4096 B</text><text x="680.0" y="272" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">CLI / D2</text><rect x="820" y="205" width="250" height="87" rx="13" fill="#fff3df" stroke="#8c4b08" stroke-width="1.5"/><text x="945.0" y="230" font-size="17" fill="#8c4b08" font-weight="700" text-anchor="middle">P4  tof_service</text><text x="945.0" y="253" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">20 ms · 4096 B</text><text x="945.0" y="272" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">独立 I²C 采样</text><rect x="25" y="325" width="510" height="155" rx="18" fill="#eaf3ff" fill-opacity=".52" stroke="#215c9e" stroke-opacity=".45" stroke-dasharray="5 4"/><text x="41" y="349" font-size="15" fill="#215c9e" font-weight="700" text-anchor="start">P5  od2_fast · 5 ms 基准 · 8192 B</text><rect x="40" y="365" width="220" height="75" rx="13" fill="#eaf3ff" stroke="#215c9e" stroke-width="1.5"/><text x="150.0" y="390" font-size="17" fill="#215c9e" font-weight="700" text-anchor="middle">Hand</text><text x="150.0" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">10 ms，优先到期扫描</text><rect x="300" y="365" width="220" height="75" rx="13" fill="#f0eafd" stroke="#6942a2" stroke-width="1.5"/><text x="410.0" y="390" font-size="17" fill="#6942a2" font-weight="700" text-anchor="middle">Direct</text><text x="410.0" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">按步处理 RX / TX</text><rect x="550" y="325" width="520" height="155" rx="18" fill="#eef0f5" fill-opacity=".52" stroke="#47556a" stroke-opacity=".45" stroke-dasharray="5 4"/><text x="566" y="349" font-size="15" fill="#47556a" font-weight="700" text-anchor="start">P3  od2_bg · 10 ms 基准 · 8192 B</text><rect x="563" y="365" width="117" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="621.5" y="390" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">OTA</text><text x="621.5" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">单步</text><rect x="688" y="365" width="117" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="746.5" y="390" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">Mesh</text><text x="746.5" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">单步</text><rect x="813" y="365" width="117" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="871.5" y="390" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">Prefs</text><text x="871.5" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">单步</text><rect x="938" y="365" width="117" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="996.5" y="390" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">tray_store</text><text x="996.5" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">单步</text><text x="25" y="505" font-size="15" fill="#35465d" font-weight="400" text-anchor="start">两池均为单常驻 worker；成员不是额外线程。总静态栈 34,816 B；NimBLE Host 为 SDK 独立线程。</text><path d="M150 160 V205" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M420 160 V205" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M680 160 V205" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M950 160 V205" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M260 400 H300" fill="none" stroke="#215c9e" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-access)"/><path d="M260 400 H300" fill="none" stroke="#215c9e" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M680 400 H688" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M680 400 H688" fill="none" stroke="#47556a" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M805 400 H813" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M805 400 H813" fill="none" stroke="#47556a" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M930 400 H938" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M930 400 H938" fill="none" stroke="#47556a" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><text x="25" y="545" font-size="12" fill="#63758a">箭头/动点 = 值或调用流向 · 定性示意，非实际优先级、持续时间或物理动作仿真</text></svg>
+<p><span class="diagram"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 560" width="1100" height="560" role="img" aria-labelledby="tasks-title tasks-desc" font-family="Microsoft YaHei, Noto Sans CJK SC, system-ui, sans-serif"><title id="tasks-title">六个应用工作者 · 快慢隔离</title><desc id="tasks-desc">静态任务表是唯一资源配置；SDK Host 另计，基准周期不等于执行时间。。动点仅表示流向，不代表时序。</desc><defs><marker id="tasks-access" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#215c9e"/></marker><marker id="tasks-control" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#166440"/></marker><marker id="tasks-device" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#8c4b08"/></marker><marker id="tasks-infra" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#47556a"/></marker><marker id="tasks-danger" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#a0293a"/></marker><marker id="tasks-network" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 Z" fill="#6942a2"/></marker></defs><style>.od2-packet{animation:od2-flow 2s linear infinite}@keyframes od2-flow{to{stroke-dashoffset:-46}}@media(prefers-reduced-motion:reduce){.od2-packet{animation:none}}</style><rect width="1100" height="560" rx="20" fill="#fff" stroke="#d5dfec"/><text x="25" y="35" font-size="23" font-weight="750" fill="#142b46">六个应用工作者 · 快慢隔离</text><text x="25" y="58" font-size="13" fill="#556779">静态任务表是唯一资源配置；SDK Host 另计，基准周期不等于执行时间。</text><rect x="30" y="90" width="1040" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="550.0" y="115" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">app_task_table + Tasks manager</text><text x="550.0" y="138" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">固定栈 / TCB / 入口 / 优先级 / 周期 / 生命周期</text><rect x="25" y="205" width="250" height="87" rx="13" fill="#fff3df" stroke="#8c4b08" stroke-width="1.5"/><text x="150.0" y="230" font-size="17" fill="#8c4b08" font-weight="700" text-anchor="middle">P7  m0603_link</text><text x="150.0" y="253" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">10 ms · 4096 B</text><text x="150.0" y="272" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">UART / 回零 / 反馈</text><rect x="290" y="205" width="250" height="87" rx="13" fill="#e9f7ef" stroke="#166440" stroke-width="1.5"/><text x="415.0" y="230" font-size="17" fill="#166440" font-weight="700" text-anchor="middle">P6  app_control</text><text x="415.0" y="253" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">10 ms · 6144 B</text><text x="415.0" y="272" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">仲裁 / 保护 / 终态</text><rect x="555" y="205" width="250" height="87" rx="13" fill="#eaf3ff" stroke="#215c9e" stroke-width="1.5"/><text x="680.0" y="230" font-size="17" fill="#215c9e" font-weight="700" text-anchor="middle">P5  usb_console</text><text x="680.0" y="253" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">100 ms · 4096 B</text><text x="680.0" y="272" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">CLI / D2</text><rect x="820" y="205" width="250" height="87" rx="13" fill="#fff3df" stroke="#8c4b08" stroke-width="1.5"/><text x="945.0" y="230" font-size="17" fill="#8c4b08" font-weight="700" text-anchor="middle">P4  tof_service</text><text x="945.0" y="253" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">20 ms · 4096 B</text><text x="945.0" y="272" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">独立 I²C 采样</text><rect x="25" y="325" width="510" height="155" rx="18" fill="#eaf3ff" fill-opacity=".52" stroke="#215c9e" stroke-opacity=".45" stroke-dasharray="5 4"/><text x="41" y="349" font-size="15" fill="#215c9e" font-weight="700" text-anchor="start">P5  app_fast · 5 ms 基准 · 8192 B</text><rect x="40" y="365" width="220" height="75" rx="13" fill="#eaf3ff" stroke="#215c9e" stroke-width="1.5"/><text x="150.0" y="390" font-size="17" fill="#215c9e" font-weight="700" text-anchor="middle">Hand</text><text x="150.0" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">10 ms，优先到期扫描</text><rect x="300" y="365" width="220" height="75" rx="13" fill="#f0eafd" stroke="#6942a2" stroke-width="1.5"/><text x="410.0" y="390" font-size="17" fill="#6942a2" font-weight="700" text-anchor="middle">Direct</text><text x="410.0" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">按步处理 RX / TX</text><rect x="550" y="325" width="520" height="155" rx="18" fill="#eef0f5" fill-opacity=".52" stroke="#47556a" stroke-opacity=".45" stroke-dasharray="5 4"/><text x="566" y="349" font-size="15" fill="#47556a" font-weight="700" text-anchor="start">P3  app_bg · 10 ms 基准 · 8192 B</text><rect x="563" y="365" width="117" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="621.5" y="390" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">OTA</text><text x="621.5" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">单步</text><rect x="688" y="365" width="117" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="746.5" y="390" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">Mesh</text><text x="746.5" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">单步</text><rect x="813" y="365" width="117" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="871.5" y="390" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">Prefs</text><text x="871.5" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">单步</text><rect x="938" y="365" width="117" height="70" rx="13" fill="#eef0f5" stroke="#47556a" stroke-width="1.5"/><text x="996.5" y="390" font-size="17" fill="#47556a" font-weight="700" text-anchor="middle">tray_store</text><text x="996.5" y="413" font-size="13" fill="#34445c" font-weight="400" text-anchor="middle">单步</text><text x="25" y="505" font-size="15" fill="#35465d" font-weight="400" text-anchor="start">两池均为单常驻 worker；成员不是额外线程。总静态栈 34,816 B；NimBLE Host 为 SDK 独立线程。</text><path d="M150 160 V205" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M420 160 V205" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M680 160 V205" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M950 160 V205" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M260 400 H300" fill="none" stroke="#215c9e" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-access)"/><path d="M260 400 H300" fill="none" stroke="#215c9e" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M680 400 H688" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M680 400 H688" fill="none" stroke="#47556a" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M805 400 H813" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M805 400 H813" fill="none" stroke="#47556a" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><path d="M930 400 H938" fill="none" stroke="#47556a" stroke-width="2" stroke-linejoin="round" marker-end="url(#tasks-infra)"/><path d="M930 400 H938" fill="none" stroke="#47556a" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 21" class="od2-packet"/><text x="25" y="545" font-size="12" fill="#63758a">箭头/动点 = 值或调用流向 · 定性示意，非实际优先级、持续时间或物理动作仿真</text></svg>
 <span class="caption">任务表与两个共享池：六个应用工作者、SDK Host 独立 · <a href="diagrams/tasks.svg">单独打开 SVG</a></span></span></p>
 <div class="table-scroll"><table>
 <thead>
@@ -66,14 +66,14 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <td>电机通信、真实回零、设备状态</td>
 </tr>
 <tr>
-<td>od2_control</td>
+<td>app_control</td>
 <td style="text-align:right">6</td>
 <td style="text-align:right">10 ms</td>
 <td style="text-align:right">6144 B</td>
 <td>业务单写者、绝对周期、普通输入配额 4</td>
 </tr>
 <tr>
-<td>od2_fast</td>
+<td>app_fast</td>
 <td style="text-align:right">5</td>
 <td style="text-align:right">5 ms</td>
 <td style="text-align:right">8192 B</td>
@@ -94,7 +94,7 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <td>TOF 独立采样</td>
 </tr>
 <tr>
-<td>od2_bg</td>
+<td>app_bg</td>
 <td style="text-align:right">3</td>
 <td style="text-align:right">10 ms</td>
 <td style="text-align:right">8192 B</td>
@@ -233,9 +233,9 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 </table></div>
 <p>新增模块时先确认状态/资源的唯一写者，再选目录及公开契约：新型号放在 drivers，经 hardware 适配；新增 BLE 产品请求从 access 经 exchange 进入 Control，而不是让 Host 反向依赖 Core。例外依赖应能在组件 CMake 与真实 include 中定位并说明原因。</p>
 <h3 id="section-5">2.0 设备依赖反转</h3>
-<p>组合根向桌面、手控及压力保护注入静态设备端口（<code>od2_device_ports.h</code>）；设备 adapter 独立映射具体器件操作和反馈。Desk 输出返回原驱动受理结果而不是运动完成；压力双路无效/饱和值和原采样节拍不变。Domain Services 不再直接依赖 BSP 或具体驱动。M0603 原有独立通信 owner 与 TOF 独立采样均保留。此阶段保留同步受理时序，后续由 Tasks/Exchange 收口业务输出和状态投影。</p>
+<p>组合根向桌面、手控及压力保护注入静态设备端口（<code>device_ports.h</code>）；设备 adapter 独立映射具体器件操作和反馈。Desk 输出返回原驱动受理结果而不是运动完成；压力双路无效/饱和值和原采样节拍不变。Domain Services 不再直接依赖 BSP 或具体驱动。M0603 原有独立通信 owner 与 TOF 独立采样均保留。此阶段保留同步受理时序，后续由 Tasks/Exchange 收口业务输出和状态投影。</p>
 <h3 id="section-6">2.0.1 业务执行分离</h3>
-<p>档位联动由 Core 内部 <code>od2_gear</code> 单独拥有档位表、相位、重叠估计和取消/故障逻辑，Core 通过类型化回调统一关联动作终态。Core 门面只接收命令、单调时刻、持久化完成值和注入的类型化 IO 操作，不引用 OSAL、具体 Device、Exchange 或 Preferences 的组件。Control Task 实际负责队列、等待、停止超车、设备服务推进、NVS 恢复和慢池成员装配；Preferences 只管理单槽事务和同步写入步骤，不再依赖 Tasks。领域层在原控制上下文同步调用注入的设备端口以保持真实受理结果，不能把这些调用描述成纯异步设备输出。</p>
+<p>档位联动由 Core 内部 <code>gear</code> 单独拥有档位表、相位、重叠估计和取消/故障逻辑，Core 通过类型化回调统一关联动作终态。Core 门面只接收命令、单调时刻、持久化完成值和注入的类型化 IO 操作，不引用 OSAL、具体 Device、Exchange 或 Preferences 的组件。Control Task 实际负责队列、等待、停止超车、设备服务推进、NVS 恢复和慢池成员装配；Preferences 只管理单槽事务和同步写入步骤，不再依赖 Tasks。领域层在原控制上下文同步调用注入的设备端口以保持真实受理结果，不能把这些调用描述成纯异步设备输出。</p>
 <h3 id="section-7">2.1 平台边界（机制可替换，产品契约不重定义）</h3>
 <div class="table-scroll"><table>
 <thead>
@@ -258,8 +258,8 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <td>使用 OSAL 临界区保护短操作、提供最新值邮箱；Exchange 固定路由和 STOP/急停例外保持 OD2 语义。邮箱可覆盖旧样本，不适用于必须逐项受理的运动命令</td>
 </tr>
 <tr>
-<td><a href="../components/common/contracts/include/od2_status.h">公共结果</a>与<a href="../components/middleware/logging/include/app_log.h">日志</a></td>
-<td><code>od2_status_t</code> 以原始数值表达失败，常用结果值与既有 ABI 对齐；平台专有存储/SDK 错误不压扁为通用失败。日志后端可选，诊断文本不能用于动作判定</td>
+<td><a href="../components/common/contracts/include/app_status.h">公共结果</a>与<a href="../components/middleware/logging/include/app_log.h">日志</a></td>
+<td><code>app_status_t</code> 以原始数值表达失败，常用结果值与既有 ABI 对齐；平台专有存储/SDK 错误不压扁为通用失败。日志后端可选，诊断文本不能用于动作判定</td>
 </tr>
 <tr>
 <td><a href="../components/middleware/storage/include/storage_backend.h">Storage</a></td>
@@ -380,10 +380,10 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <h2 id="section-9">3. 三条真实业务链路</h2>
 <h3 id="section-10">遥控或实体输入 → 一次运动</h3>
 <ol>
-<li>BLE GATT/USB/手控器输入解析为 <code>od2_command_t</code>，携带来源、命令、参数及适用请求标识。Mesh 将合法七字节 SET 映射成同一控制意图，来源保留为 Mesh，避免接收后再无条件广播。</li>
+<li>BLE GATT/USB/手控器输入解析为 <code>app_command_t</code>，携带来源、命令、参数及适用请求标识。Mesh 将合法七字节 SET 映射成同一控制意图，来源保留为 Mesh，避免接收后再无条件广播。</li>
 <li>路由层交付给 Control。<strong>投递成功不代表已受理</strong>；拒绝、满、未就绪、重复或冲突要保留能观察到的区别。Control 结合最新反馈、原点、运动/保护模式与业务门禁决定是否执行。</li>
 <li>域层/设备适配把目标交给具体 owner；M0603 通过独立高优先级 link 推进 UART、模式确认、原点与保护。目标更新是意图，UART 回包才是设备侧反馈，位置终态需再满足 A 对应动作判据。</li>
-<li>Control 的 <code>od2_command_result_t</code> 是受理结果；<code>od2_operation_outcome_t</code> 是另一个契约，以适用的原请求/动作 ID 关联完成、被 STOP 取消、被替换或失败。BLE 使用自己的会话发送响应/事件，不得因客户端断线自动倒推真实动作失败。</li>
+<li>Control 的 <code>app_command_result_t</code> 是受理结果；<code>operation_outcome_t</code> 是另一个契约，以适用的原请求/动作 ID 关联完成、被 STOP 取消、被替换或失败。BLE 使用自己的会话发送响应/事件，不得因客户端断线自动倒推真实动作失败。</li>
 </ol>
 <h3 id="section-11">采样 → 安全/联动 → 输出</h3>
 <p>TOF 服务和板级输入提供采样值与时间；Control 在业务节拍内读取设备/传感器快照，推进桌面、小桌板、压力保护、档位及随动。显示和 BLE 读<strong>已发布的观察值</strong>，不对可见状态进行反写。A 的跟随模式、非随动外伸 TOF 判定、压力保护的适用时机不能擅自套用 B。A 的普通上限 225 mm 与结构端 230 mm 分开：结构端不是可直接请求的普通目标。读数缺失、超时、饱和与合法零值都不能等同。</p>
@@ -391,7 +391,7 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <p>配置先按 A 合法范围及当前运行状态判定，<strong>期望值、设备已应用、NVS 已保存</strong>必须能区分。避免在须限时的工作者等待写 Flash；七类运行时偏好已通过慢组的单事务槽写入，不可覆盖在途写入；Control 领取成功或失败结果后再按原命令语义处理。M0603 运行时配置另有一个不可变写入工作槽，交由慢组 tray_store 成员；启动读取和 SDK 内部存储仍不等于异步业务。OTA 分段使用独立所属的缓冲/分区操作，不能在接收回调借用栈上内存。网络提交、分区写入成功、下一次启动和镜像确认是四步，不可共享一个“成功”状态。A 的 OTA/NVS 坐标见<a href="../partitions.csv">分区表</a>，<strong>不支持把 B 的镜像/分区当作 A 的 OTA 包</strong>。</p>
 <h2 id="section-13">4. 交付态路由与执行组</h2>
 <h3 id="section-14">4.1 已落地：固定端点、按值交付</h3>
-<p>见 <a href="../components/application/exchange/include/od2_exchange.h">公开契约</a> 与 <a href="../components/application/exchange/od2_exchange.c">实际槽位/实现</a>。原 A 的通用 broker 任务、动态订阅/扇出已退出这些生产链路；没有为 Exchange 再建一个消息分发线程。固定数组保存值与入队 tick，使用 IPC/OSAL 临界区进行有界复制；OSAL 静态二值信号量只用于唤醒 Control，不作为消息计数。</p>
+<p>见 <a href="../components/application/exchange/include/app_exchange.h">公开契约</a> 与 <a href="../components/application/exchange/app_exchange.c">实际槽位/实现</a>。原 A 的通用 broker 任务、动态订阅/扇出已退出这些生产链路；没有为 Exchange 再建一个消息分发线程。固定数组保存值与入队 tick，使用 IPC/OSAL 临界区进行有界复制；OSAL 静态二值信号量只用于唤醒 Control，不作为消息计数。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -402,27 +402,27 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 </thead>
 <tbody>
 <tr>
-<td><code>OD2_ENDPOINT_CONTROL</code></td>
+<td><code>APP_ENDPOINT_CONTROL</code></td>
 <td>BLE Direct、Mesh、手控器、USB/D2 → Control</td>
 <td>有序命令区共 12 槽：普通命令 8，桌轴/小桌板各有 1 个普通停止及 1 个急停配额。桌轴 UP/DOWN(false) 的释放复用桌轴普通停止配额。普通取件按已准入顺序，急停在同一取件锁中优先；预留只保证普通命令无法占光停止/急停名额，同一配额已占时并非无限接收。正常周期急停只有真实 dispatch 成功（非历史回执重放）才作废被越过的同轴或双轴联动启动意图；另一轴独立意图不撤销。偏好写入等待中保留原 STOP 超车及旧运动作废策略。停机被门禁拒绝时不会误撤销旧请求，查询/普通配置也不一概作废。回零时阻止新普通运动但允许停止/紧停，已取消的回零不自动重新开始</td>
 </tr>
 <tr>
-<td><code>OD2_ENDPOINT_DIRECT</code></td>
+<td><code>APP_ENDPOINT_DIRECT</code></td>
 <td>Control 的受理/终态/状态、监督故障 → BLE 接入 owner</td>
 <td>12 个预留回执事务（普通 8、停止类 4），每事务独立受理/终态阶段；另有 8 个故障 FIFO 和 1 个合并状态提示。入场预留、失败留槽、完整 SDK TX 才结算；旧连接释放，实际历史终态可在有界历史内关联重放。急停不因回执耗尽被阻止，不能将无回执准入报告成可靠成功</td>
 </tr>
 <tr>
-<td><code>OD2_ENDPOINT_MESH</code></td>
+<td><code>APP_ENDPOINT_MESH</code></td>
 <td>本地可广播档位 → Mesh 消费路径</td>
 <td>4 个档位通知槽；值只表达发起的档位，不是远端执行确认。按 A 的去环和 TID 重发策略发包；从 Mesh 进入 Control 的意图仍走 Control 端点</td>
 </tr>
 </tbody>
 </table></div>
 <p><strong>统一观察值。</strong> Control 是 Exchange 观察值的唯一发布者，BLE、手控、USB 文本/D2 读取同一次发布，不直接读 Core、Domain 或 Device。这是发布的一致性，不代表 UART、TOF 与压力采样物理同时；各设备时间与有效性保留。关闭 Control 端点立即使观察值无效，后续迟到发布忽略；控制队列与观察值各有独立短临界区。OTA BEGIN 先由 Control 依据新鲜反馈和保护状态申请并获得独占维护许可，先关普通运动入口再授权；许可撤销后等待 SDK owner 实际释放，非可中断物理保证。后续须实测发布开销和 D2 历史采样相位。</p>
-<p>此外，<strong>手控童锁是 latest 样本，不是第四个 FIFO</strong>：手控器经 IPC 最新值邮箱写入其本地锁值，Control 通过 <code>od2_exchange_take_hand_lock()</code> 消费后自己更新业务快照；中间变化可覆盖，不占普通运动命令队列。童锁仍只限制本地手势，不为远程命令增加门禁。</p>
+<p>此外，<strong>手控童锁是 latest 样本，不是第四个 FIFO</strong>：手控器经 IPC 最新值邮箱写入其本地锁值，Control 通过 <code>app_exchange_take_hand_lock()</code> 消费后自己更新业务快照；中间变化可覆盖，不占普通运动命令队列。童锁仍只限制本地手势，不为远程命令增加门禁。</p>
 <p>三路均可分别关闭：已排队未取件的数据清空，统计 <code>discarded</code>；关闭期间新投递统计 <code>closed</code>。容量/配额不足计 <code>full</code>，状态提示覆盖合并计 coalesced；尝试/取件数分别是 <code>offered/delivered</code>，<code>peak</code> 为该端点项数最高值，<code>max_wait_ms</code> 是已取件从入队 tick 到出队 tick 的最大等待，不包括无线/驱动/机械执行时间。投递失败不应被宣称为动作已受理，统计也不是可靠告警送达协议。设备高频反馈、USB 字节、GATT 分片和芯片 SDK 回调<strong>不是</strong>这三条应用路由；不能用路由数代替所有通路或内存用量。</p>
 <h3 id="section-15">4.2 已落地：两个固定共享执行池，四个独立工作者</h3>
-<p>本版默认 <strong>6 个应用工作者</strong>，<a href="../components/application/tasks/src/core/od2_task_table.c">Tasks 静态任务表</a> 是任务配置的单一来源：六个显式描述行关联对齐静态栈、TCB、入口、实际周期与健康监督配置。组合根在非任务依赖准备后调用 <a href="../components/application/tasks/src/core/od2_task_manager.c">od2_task_manager</a> 推进指定阶段，管理器验证表并遍历本阶段，各行的产品所有者只执行设备准备，实际创建由 Tasks 管理器统一执行；失败由本行回退，前序阶段失败不挡住原有降级启动策略。统计不计入 app_main、FreeRTOS Idle 和由 ESP-IDF/NimBLE 创建的系统任务。无额外 broker、Direct、Hand 或 D2 专属线程。共享池并非通用任务队列，也不是多个不确定 worker 并发执行同一业务；每组一个常驻工作者，固定成员各自保持状态所有权。</p>
+<p>本版默认 <strong>6 个应用工作者</strong>，<a href="../components/application/tasks/src/core/app_task_table.c">Tasks 静态任务表</a> 是任务配置的单一来源：六个显式描述行关联对齐静态栈、TCB、入口、实际周期与健康监督配置。组合根在非任务依赖准备后调用 <a href="../components/application/tasks/src/core/app_task_manager.c">app_task_manager</a> 推进指定阶段，管理器验证表并遍历本阶段，各行的产品所有者只执行设备准备，实际创建由 Tasks 管理器统一执行；失败由本行回退，前序阶段失败不挡住原有降级启动策略。统计不计入 app_main、FreeRTOS Idle 和由 ESP-IDF/NimBLE 创建的系统任务。无额外 broker、Direct、Hand 或 D2 专属线程。共享池并非通用任务队列，也不是多个不确定 worker 并发执行同一业务；每组一个常驻工作者，固定成员各自保持状态所有权。</p>
 <div class="table-scroll"><table>
 <thead>
 <tr>
@@ -440,13 +440,13 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <td>保留原高优先级独立通信所有者</td>
 </tr>
 <tr>
-<td><code>od2_control</code></td>
+<td><code>app_control</code></td>
 <td style="text-align:right">6</td>
 <td>两轴业务仲裁、保护、随动、动作终态</td>
 <td>不等待低优先级 Flash 作业或 BLE 发送完成</td>
 </tr>
 <tr>
-<td><code>od2_fast</code></td>
+<td><code>app_fast</code></td>
 <td style="text-align:right">5</td>
 <td>Hand / Direct 两个固定成员</td>
 <td>到期手控优先；Direct 不做阻塞式分片重试或同步 Host 调用</td>
@@ -464,7 +464,7 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <td>可能超时或等待外设，不能挤占快组</td>
 </tr>
 <tr>
-<td><code>od2_bg</code></td>
+<td><code>app_bg</code></td>
 <td style="text-align:right">3</td>
 <td>OTA / Mesh / Prefs / tray_store 四个固定成员</td>
 <td>可能等待 Flash/SDK，不挤占业务仲裁和手控扫描</td>
@@ -474,15 +474,15 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <p><a href="../components/middleware/osal/include/osal_worker.h">osal_worker</a> 管理静态 worker 的创建、唤醒、状态、栈查询与等待退出；状态查询/通知对正在关闭的句柄使用借用保护。回收必须等该行的业务入口主动返回、借出句柄归零，并由后端确认线程已挂起且不再是任何核的当前线程，之后才删除并释放设备，不强删运行中的线程。这个生命周期等待没有硬期限，不能替代 Control 的运动 STOP 契约。USB 的 <code>status</code> 按单表查询六行运行状态、优先级、静态栈与历史剩余栈，未启动行也可见。</p>
 <p><strong>单表生命周期。</strong> 阶段依次为 POOLS → MOTOR → CONTROL → TOF → USB；只有前序阶段已经尝试才能进入后序（不要求成功），重试只启动缺失行。任务 ID、启动阶段、执行组、回收序号、资源、周期、心跳以及启停回调都来自同一份产品描述行；Tasks 管理器独占实际创建与回收，描述行回调只准备资源、请求退出及确认退出后释放；设备逻辑保持在原所有者。行政分组预检通过即关闭 Control 入场及维护许可，然后按 USB → Control → TOF → M0603 顺序回收应用组，再按慢池 → 快池回收后台组；Control 退出并排空偏好续接前不得回收后台组及设备。池必须先解绑全部成员，回收时以同一调度锁关闭新成员入场，线程自然返回后才复用 TCB。任何受管任务不得调用分组回收。未满足外部接入关闭、在途作业排空及独立机电安全条件时，不得调用行政回收；当前产品没有新增远程/USB 停机或重启命令，也没有自动全机重启/重新装配流程。分组回收是可链接的框架接口，生产默认路径不主动调用（链接器可移除未引用的协调函数）；主机用真实管理器及产品所有者适配验证该接口，不表示已完成实机停机。</p>
 <p>任务表的等待基准分别为 M0603/Control/慢池 10 ms、TOF 20 ms、快池 5 ms、USB 100 ms（D2 的 10 ms 期限仍优先）；不修改 Hand 或其它业务内部期限。六行在推进循环中记录单调时钟心跳；现有 app_main 在完成启动后交给 Tasks 的监督循环，约每秒检查一次，M0603、Control、TOF、快池初始诊断期限 3000 ms，慢池和 USB 因可能等待较久的 SDK/I/O 只观测不判超时。未创建/创建中/回收中不报警，单一启动代首次超时锁存，异常返回同样诊断；重启该行后复位。监测不新增任务、不修改业务动作或安全策略，不等同独立硬件看门狗；实际时限和安全响应仍需台架验收。</p>
-<p><a href="../components/application/tasks/src/service_pool/od2_work_pool.c">od2_work_pool</a> 是固定槽调度机制，唯一只读成员表指定各成员的实际回调、执行组、顺序、最小间隔与期限唤醒策略；诊断同表读取，不以编号范围推断执行组。组合根在开放客户端前独立启动快组与慢组，失败会记录降级；两个池栈各 8,192 字节。快组名义 Hand 10 ms、Direct 5 ms，Direct 可由 RX 通知提前唤醒，避免同一毫秒反复运行。到期 Hand 优先，单轮每成员最多推进一步，Hand 按实际开始时间安排下一拍，不积压或补扫过期输入。慢组按 OTA → Mesh → Prefs → tray_store 顺序每轮各推进一步，任务通知可提前唤醒，空闲时最多等待名义 10 ms 再轮询。各成员分别记录调用数、最长步耗时（微秒）和最长相邻开始间隔（毫秒，包含成员之间的调度与执行等待），<code>status</code> 可查看 <code>od2_fast.hand/direct</code>、<code>od2_bg.ota/mesh/prefs/tray_store</code> 的调度统计与两池的 <code>stack_free_bytes</code>。解除绑定要在池外调用；先禁止新回调，再等待当前步结束，不在调度锁内运行成员。名义周期不是硬截止：CPU 执行、日志、锁争用及 Flash/SDK 调用可拉长同组间隔；无超时的解绑等待不构成确定的停机时限。</p>
+<p><a href="../components/application/tasks/src/service_pool/app_work_pool.c">app_work_pool</a> 是固定槽调度机制，唯一只读成员表指定各成员的实际回调、执行组、顺序、最小间隔与期限唤醒策略；诊断同表读取，不以编号范围推断执行组。组合根在开放客户端前独立启动快组与慢组，失败会记录降级；两个池栈各 8,192 字节。快组名义 Hand 10 ms、Direct 5 ms，Direct 可由 RX 通知提前唤醒，避免同一毫秒反复运行。到期 Hand 优先，单轮每成员最多推进一步，Hand 按实际开始时间安排下一拍，不积压或补扫过期输入。慢组按 OTA → Mesh → Prefs → tray_store 顺序每轮各推进一步，任务通知可提前唤醒，空闲时最多等待名义 10 ms 再轮询。各成员分别记录调用数、最长步耗时（微秒）和最长相邻开始间隔（毫秒，包含成员之间的调度与执行等待），<code>status</code> 可查看 <code>app_fast.hand/direct</code>、<code>app_bg.ota/mesh/prefs/tray_store</code> 的调度统计与两池的 <code>stack_free_bytes</code>。解除绑定要在池外调用；先禁止新回调，再等待当前步结束，不在调度锁内运行成员。名义周期不是硬截止：CPU 执行、日志、锁争用及 Flash/SDK 调用可拉长同组间隔；无超时的解绑等待不构成确定的停机时限。</p>
 <ul>
 <li>**Hand 路径：**快组 Hand 是手控扫描、消抖、组合键、长按和显示的唯一周期 owner，保留 GN1650 及本地童锁语义。成员共用执行栈但不移交业务状态所有权。手控到期优先于本轮 Direct；推进有限步骤而非处理到空才交还执行权。失采及实际扫描/停止时延须实测。</li>
 <li>**Direct 路径：**快组 Direct 是请求映射、RX 重组、发送游标、事务回执与状态基线的 owner。除维护/强制状态续接外，每轮最多从 RX（或 OTA 完成）、通知、状态三个相位分别处理一项，若产生 TX 则在后续轮次从上次相位续接；一次 TX 步骤最多尝试一片，编码到自有固定缓冲，跨轮不借用调用方栈上的字段。内存不足重试（名义 5 ms，自整条消息开始计 100 ms 的重试窗口，不按每片重置）、全量分片间隔 100 ms 都续接为时间状态，不在快组内 sleep 等待。SDK 已返回成功且代次匹配的最后一片才推进状态基线；未取得完整 SDK 回执时不宣布传输完成。忙 TX/RX 租借及有限通知队列仍会使后续业务等待，不承诺无线急停的固定响应上界。后台作业完成后，Direct 回收对应结果并决定回复，而不是让 Flash worker 操作 GATT 发送游标。</li>
-<li>**Host 路径：**NimBLE SDK 线程和快组分离。Direct 使用一个固定 Host 帧槽（最多 509 B、带会话代次及返回时刻）：<code>IDLE → QUEUED → ACTIVE → DONE</code>，帧按值复制，Host 独自调用 GATT/mbuf/实际 MTU；Direct 轮询回执再推进游标。重复维护唤醒可合并，不覆盖已入槽的业务帧。构建时从指定 ESP-IDF 6.0.3 NPL 上游 C 文件生成工程内的扩展编译副本（源哈希和替换次数门禁，不修改已安装 SDK）：<code>od2_npl_eventq_try_put()</code> 以零等待取得队列锁、以零等待入队，满或锁争用时撤销尚未被 Host 领取的提交，不报告已领取帧投递失败或触发重复发送。实际发送、MTU 查询、解绑 drain/维护由 Host 推进；快组使用缓存/非阻塞投递，Host 的事件只是唤醒而非业务送达承诺。SDK 已受理仍不是对端收到；最末代次校验到 SDK 实际受理之间不能声称原子，不能仅据 Host 注入结果保证空口及任务间延迟。</li>
+<li>**Host 路径：**NimBLE SDK 线程和快组分离。Direct 使用一个固定 Host 帧槽（最多 509 B、带会话代次及返回时刻）：<code>IDLE → QUEUED → ACTIVE → DONE</code>，帧按值复制，Host 独自调用 GATT/mbuf/实际 MTU；Direct 轮询回执再推进游标。重复维护唤醒可合并，不覆盖已入槽的业务帧。构建时从指定 ESP-IDF 6.0.3 NPL 上游 C 文件生成工程内的扩展编译副本（源哈希和替换次数门禁，不修改已安装 SDK）：<code>net_npl_eventq_try_put()</code> 以零等待取得队列锁、以零等待入队，满或锁争用时撤销尚未被 Host 领取的提交，不报告已领取帧投递失败或触发重复发送。实际发送、MTU 查询、解绑 drain/维护由 Host 推进；快组使用缓存/非阻塞投递，Host 的事件只是唤醒而非业务送达承诺。SDK 已受理仍不是对端收到；最末代次校验到 SDK 实际受理之间不能声称原子，不能仅据 Host 注入结果保证空口及任务间延迟。</li>
 <li>**USB 诊断路径：**D2 默认关闭，文本输入/回显、D2 命令解析和 ACK、周期状态由 <code>usb_console</code> 串行推进。单字节读取前检查协议期限，读等待不超过下次上报；每轮最多一帧周期状态，写返回后算下一个 10 ms，无补发积压；查询 0x0E 仍先状态后 ACK。重复同方向开关不丢半帧，关闭重开清前代半帧。停终端等待当前操作及线程挂起才回收静态任务资源和 USB。SDK 日志仍可能来自其它线程；长 CLI、USB 写等待或日志可推迟周期状态，既无物理 100 Hz 保证也无硬停止上界。不为 D2 单独分配静态栈。</li>
 <li>**OTA 路径：**单槽作业在 <code>IDLE → QUEUED → ACTIVE → DONE</code> 间转移。一份完备的 RX 重组数据在给后台期间不能再次组包，待完成后才释放/重置，因此并不再复制整块 8 KiB。请求关联信息和连接代随回执传回，仅向匹配的会话发送；Host 单槽、MTU、mbuf、分片及重试的换代边界有独立主机测试，但 SDK 最末隙及空口仍待实测，不能作原子发送/远端确认的保证。换代/作废在同一临界区取消尚未被领取的 QUEUED 作业并产生可回收结果；已 ACTIVE 的 SDK 调用不可强行中断，已经切换启动分区的成功 FINISH 不因掉线被撤销。租借期间的 RX 背压、重连、解除绑定等待和活跃 Flash 的最坏时间必须实测；不得推论“后端异步=新动作永不等待/离线能撤销所有已经落盘操作”。</li>
 <li>**Mesh 路径：**周期性的入站/出站业务不能混称为同一条消息。SDK 入站上下文只在真实 Control 队列接纳后记录 TID；队列满可重试，冲突载荷不回复。Direct 连接状态和配网事件按值发布，慢组推进实际 Mesh 共存、配网和重发状态。复位收到后以代次阻止旧广播继续，已进入 SDK 的调用不可撤销。由慢组推进档位广播的在途重发、退网/配网后续等 <code>tick</code> 工作；原生 SDK 回调、Direct 会话与启停仍按各自所有权处理，并非整个 BLE 协议栈都在慢组。实际发包、空中收到、对端档位完成要分别证明。</li>
-<li><strong>偏好路径：<strong>七种动作进入 <a href="../components/application/preferences/od2_persist_jobs.c">od2_persist_jobs</a>的一份不可覆盖事务：小桌板速度、随动安全距离、随动高度差、桌轴速度上限、桌轴运行速度、四档双轴表和压力膜灵敏度。复制值后由慢组按 A 的 namespace/key/type 写入；未消费 DONE 前槽不复用。Control 根据原命令语义在保存成功后应用档位表/压力阈值，或在前置效果后结算标量写结果，不能将入队当持久成功。等待期间继续推进反馈和保护，普通命令承受背压，STOP 的例外见上表。压力</strong>灵敏度</strong>与 A/B 通道<strong>空载校准</strong>是不同业务；仍有启动读取、驱动专用配置/工厂维护、SDK 内部存储等其它 I/O，不宣称所有 NVS 都在这个成员。</li>
+<li><strong>偏好路径：<strong>七种动作进入 <a href="../components/application/preferences/app_persist_jobs.c">app_persist_jobs</a>的一份不可覆盖事务：小桌板速度、随动安全距离、随动高度差、桌轴速度上限、桌轴运行速度、四档双轴表和压力膜灵敏度。复制值后由慢组按 A 的 namespace/key/type 写入；未消费 DONE 前槽不复用。Control 根据原命令语义在保存成功后应用档位表/压力阈值，或在前置效果后结算标量写结果，不能将入队当持久成功。等待期间继续推进反馈和保护，普通命令承受背压，STOP 的例外见上表。压力</strong>灵敏度</strong>与 A/B 通道<strong>空载校准</strong>是不同业务；仍有启动读取、驱动专用配置/工厂维护、SDK 内部存储等其它 I/O，不宣称所有 NVS 都在这个成员。</li>
 </ul>
 <h3 id="section-16">4.3 设计与验收：每类信息选什么机制</h3>
 <p>下列针对新增通路或后续拆分；不能把它们全当作本版已有独立 FIFO/线程：</p>
@@ -565,22 +565,22 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 </tr>
 <tr>
 <td>Access</td>
-<td><a href="../components/application/access/include/od2_access_executor.h">执行请求端口</a>、<a href="../components/application/access/ble/od2_ble_legacy_command.c">Legacy 映射</a>、<a href="../components/application/access/ble/od2_ble_state_codec.c">状态编码</a></td>
+<td><a href="../components/application/access/include/app_access_executor.h">执行请求端口</a>、<a href="../components/application/access/ble/ble_direct_legacy_command.c">Legacy 映射</a>、<a href="../components/application/access/ble/ble_direct_state_codec.c">状态编码</a></td>
 <td>接入提供有界步与值映射；只能请求启用/停用/唤醒预定义成员，不持有任务描述、栈、优先级或注册任意回调</td>
 </tr>
 <tr>
 <td>Exchange</td>
-<td><a href="../components/application/exchange/od2_supervisor.c">组件状态监督值</a>、固定三路和观察值</td>
+<td><a href="../components/application/exchange/app_supervisor.c">组件状态监督值</a>、固定三路和观察值</td>
 <td>共享状态/路由与故障值发布，不创建任务、不仲裁运动</td>
 </tr>
 <tr>
 <td>Core</td>
-<td><a href="../components/application/core/od2_command_history.c">命令历史</a>、<a href="../components/application/domain_services/od2_tof_filter.c">TOF 滤波</a>、档位及 Control</td>
+<td><a href="../components/application/core/command_history.c">命令历史</a>、<a href="../components/application/domain_services/tof_filter.c">TOF 滤波</a>、档位及 Control</td>
 <td>业务单写者；历史 FIFO/指纹、三帧 TOF 新鲜度、中值独立上下文。Core 保留是否受理、何时输出和保护优先级</td>
 </tr>
 <tr>
 <td>Domain</td>
-<td><a href="../components/application/domain_services/od2_pressure_signal.c">压力信号</a>、<a href="../components/application/domain_services/od2_pressure_calibration.c">压力校准</a>、Guard</td>
+<td><a href="../components/application/domain_services/pressure_signal.c">压力信号</a>、<a href="../components/application/domain_services/pressure_calibration.c">压力校准</a>、Guard</td>
 <td>信号历史和候选基准独立，不读取全局 Guard；静止/故障/越限门控与停止回退事务仍由 Guard 唯一处理</td>
 </tr>
 <tr>
@@ -590,7 +590,7 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 </tr>
 <tr>
 <td>Network</td>
-<td><a href="../components/services/network/od2_ble_gatt.c">GATT</a>、<a href="../components/services/network/od2_ble_advertising.c">Direct 广播</a>、Host</td>
+<td><a href="../components/services/network/net_ble_gatt.c">GATT</a>、<a href="../components/services/network/net_ble_advertising.c">Direct 广播</a>、Host</td>
 <td>GATT UUID/权限/缓冲、广播实例/配置归各自所有；Host 保留会话代次、MTU、订阅、维护、TX 及广播资格判断</td>
 </tr>
 </tbody>
@@ -616,12 +616,12 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 </tr>
 <tr>
 <td>P0 OTA 维护</td>
-<td><a href="../components/application/exchange/od2_maintenance.c">od2_maintenance</a>、Control Task、OTA owner</td>
+<td><a href="../components/application/exchange/app_maintenance.c">app_maintenance</a>、Control Task、OTA owner</td>
 <td>REQUESTED → GRANTED/DENIED → REVOKED → IDLE；Control 先关普通运动态入口才授权。自动回零、随动等受维护门禁；紧停/压力保护不被普通门禁阻断。已进入 SDK 的调用不可强行撤销。</td>
 </tr>
 <tr>
 <td>P0 回执</td>
-<td><a href="../components/application/exchange/od2_receipts.c">od2_receipts</a>、Direct、Core 历史</td>
+<td><a href="../components/application/exchange/app_receipts.c">app_receipts</a>、Direct、Core 历史</td>
 <td>入场前预留有限记录；受理/终态分开，失败 TX 保留，成功才结算；连接代次和内部序号绑定，历史不覆盖正在执行的事务。无线对端收到不在 SDK 回执保证内。</td>
 </tr>
 <tr>
@@ -631,7 +631,7 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 </tr>
 <tr>
 <td>P2 Core/Domain</td>
-<td><a href="../components/application/core/od2_operation.c">od2_operation</a>、<a href="../components/application/domain_services/od2_tof_filter.c">od2_tof_filter</a>、<a href="../components/application/domain_services/od2_pressure_transaction.c">od2_pressure_transaction</a></td>
+<td><a href="../components/application/core/operation.c">operation</a>、<a href="../components/application/domain_services/tof_filter.c">tof_filter</a>、<a href="../components/application/domain_services/pressure_transaction.c">pressure_transaction</a></td>
 <td>Core 按实际反馈完成事务；停止须有新的连续反馈，5 秒诊断超时不是安全停止上界。TOF 公用纯算法，不共享两种使用者的历史；Guard 保留采样、校准、触发，回退/停止/故障恢复事务独立。</td>
 </tr>
 <tr>
@@ -641,12 +641,12 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 </tr>
 <tr>
 <td>P3 Network</td>
-<td><a href="../components/services/network/od2_ble_session.c">od2_ble_session</a>、<a href="../components/services/network/od2_ble_security.c">od2_ble_security</a>、GATT、Advertising、Host</td>
+<td><a href="../components/services/network/net_ble_session.c">net_ble_session</a>、<a href="../components/services/network/net_ble_security.c">net_ble_security</a>、GATT、Advertising、Host</td>
 <td>会话 generation/connection/subscription 原子记录，安全策略及配对清理有明确 owner；广播配置成功即拥有实例，失败待清理并重试。ESP-IDF 6.0.3 SDK 已接收 mbuf 时即接管成功/失败释放权，不再双重释放。</td>
 </tr>
 <tr>
 <td>P4 Tasks</td>
-<td><a href="../components/application/tasks/src/core/od2_task_table.c">显式任务表</a>、<a href="../components/application/tasks/src/control_task/od2_control_schedule.c">周期</a>、<a href="../components/application/tasks/src/service_pool/od2_work_pool.c">共享池</a></td>
+<td><a href="../components/application/tasks/src/core/app_task_table.c">显式任务表</a>、<a href="../components/application/tasks/src/control_task/app_control_schedule.c">周期</a>、<a href="../components/application/tasks/src/service_pool/app_work_pool.c">共享池</a></td>
 <td>六行直接可读，每行仍绑定唯一静态栈/TCB。Control 绝对 10 ms 释放，跳过逾期释放，不补跑；每个周期最多 4 次命令处理，耗尽后仍独立处理急停及持久化等待中的停止。快慢组的单步软预算分别 5/10 ms，只统计超预算，不中断 SDK。</td>
 </tr>
 </tbody>
@@ -665,15 +665,15 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 <tbody>
 <tr>
 <td>Core 命令归属</td>
-<td><a href="../components/application/core/od2_command_traits.c">od2_command_traits.c</a> 显式枚举命令，不按编号区间分发；来源用于关联与诊断，Hand/Mesh携显式业务提示/禁止再广播意图。</td>
+<td><a href="../components/application/core/command_traits.c">command_traits.c</a> 显式枚举命令，不按编号区间分发；来源用于关联与诊断，Hand/Mesh携显式业务提示/禁止再广播意图。</td>
 </tr>
 <tr>
 <td>配置事务</td>
-<td><a href="../components/application/core/od2_control_settings.c">od2_control_settings.c</a> 唯一持有请求、API受理、重启基线、保存和恢复。同值新请求失败后可补写；同ID原受理和实际终态独立回放。启动速度等待设备实际准备后尝试，绝不绕过回零/维护/保护或额外写NVS。</td>
+<td><a href="../components/application/core/app_control_settings.c">app_control_settings.c</a> 唯一持有请求、API受理、重启基线、保存和恢复。同值新请求失败后可补写；同ID原受理和实际终态独立回放。启动速度等待设备实际准备后尝试，绝不绕过回零/维护/保护或额外写NVS。</td>
 </tr>
 <tr>
 <td>动作证据</td>
-<td><a href="../components/application/core/od2_gear.c">od2_gear.c</a> 每轴受理后的新鲜有效反馈才允许正向推进，ETA需要接近目标，原邻近距离、提前量、超时及停止策略保留。Device声明JCB35N时序并规范化电机静止模式。</td>
+<td><a href="../components/application/core/gear.c">gear.c</a> 每轴受理后的新鲜有效反馈才允许正向推进，ETA需要接近目标，原邻近距离、提前量、超时及停止策略保留。Device声明JCB35N时序并规范化电机静止模式。</td>
 </tr>
 <tr>
 <td>M0603</td>
@@ -681,11 +681,11 @@ footer{margin-top:40px;font-size:13px;color:var(--muted);border-top:1px solid va
 </tr>
 <tr>
 <td>BLE</td>
-<td><a href="../components/services/network/od2_ble_unpair.c">od2_ble_unpair.c</a> 解绑事务代次、阶段、期限归一，Host执行SDK效果、Access编码通知。断链事实和代次取消同锁线性化，hook/SDK/唤醒在锁外。OTA冷启动确认仅更新旧confirmed键，升级身份不覆盖；元数据失败与SDK确认区分，旧降级启动确认策略保留。</td>
+<td><a href="../components/services/network/net_ble_unpair.c">net_ble_unpair.c</a> 解绑事务代次、阶段、期限归一，Host执行SDK效果、Access编码通知。断链事实和代次取消同锁线性化，hook/SDK/唤醒在锁外。OTA冷启动确认仅更新旧confirmed键，升级身份不覆盖；元数据失败与SDK确认区分，旧降级启动确认策略保留。</td>
 </tr>
 <tr>
 <td>Exchange/诊断</td>
-<td><a href="../components/application/exchange/od2_trace.c">od2_trace.c</a> 固定32阶段条目和类型化准入，request_id+trace_id+命令类别校验避免晚到污染；不是无线送达确认。Supervisor、压力/维护许可保留首因。USB诊断独立为 <a href="../components/application/access/diagnostics/od2_diagnostic_console.c">总入口</a>、<a href="../components/application/access/diagnostics/od2_trace_console.c">trace</a>、<a href="../components/application/access/diagnostics/od2_control_diagnostic_console.c">Control事务</a>。</td>
+<td><a href="../components/application/exchange/app_trace.c">app_trace.c</a> 固定32阶段条目和类型化准入，request_id+trace_id+命令类别校验避免晚到污染；不是无线送达确认。Supervisor、压力/维护许可保留首因。USB诊断独立为 <a href="../components/application/access/diagnostics/app_diagnostic_console.c">总入口</a>、<a href="../components/application/access/diagnostics/app_trace_console.c">trace</a>、<a href="../components/application/access/diagnostics/app_control_diagnostic_console.c">Control事务</a>。</td>
 </tr>
 <tr>
 <td>扩展性</td>

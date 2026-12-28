@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "od2_m0603_config.h"
+#include "drv_m0603_config.h"
 
 /** 一次定位使用的距离减速参数，由通信任务复制。 */
 typedef struct drv_m0603b223_motion_request {
@@ -108,10 +108,10 @@ bool drv_m0603b223_motor_set_speed_pi(uint8_t segment, bool integral, uint32_t v
 /** @brief 恢复速度环 PI 默认值并立即重新下发。 */
 bool drv_m0603b223_motor_reset_speed_pi(void);
 /** @brief 获取 ESP32 当前电机参数表。 */
-bool drv_m0603b223_motor_get_config(od2_m0603_config_t *config);
+bool drv_m0603b223_motor_get_config(drv_m0603_config_t *config);
 /** @brief 修改单个电流或运动参数并立即生效。 */
-bool drv_m0603b223_motor_set_config_param(od2_m0603_config_param_t param, int32_t value);
+bool drv_m0603b223_motor_set_config_param(drv_m0603_config_param_t param, int32_t value);
 /** @brief 恢复整张参数表默认值并重新下发速度环 PI。 */
 bool drv_m0603b223_motor_reset_config(void);
 /** @brief 仅 P7 在原静止/同步门禁满足时复制参数，不执行 NVS。 */
-bool drv_m0603b223_motor_save_snapshot(od2_m0603_config_t *snapshot);
+bool drv_m0603b223_motor_save_snapshot(drv_m0603_config_t *snapshot);

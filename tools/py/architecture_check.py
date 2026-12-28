@@ -44,9 +44,9 @@ C_LIBRARY = {
 
 def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
     """Check the active registry, direction of declared dependencies and actual public/private includes."""
-    registry = root / "cmake/od2_component_paths.cmake"
+    registry = root / "cmake/app_component_paths.cmake"
     root_cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
-    if not registry.is_file() or "cmake/od2_component_paths.cmake" not in root_cmake:
+    if not registry.is_file() or "cmake/app_component_paths.cmake" not in root_cmake:
         return ["Missing active component registry"]
     listed = re.findall(r"^\s*(components/[a-z0-9_/]+)\s*$", registry.read_text(encoding="utf-8"), re.M)
     directories = {p.parent.relative_to(root).as_posix() for p in (root / "components").rglob("CMakeLists.txt")}
@@ -78,17 +78,25 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
     required = set()
     for path in paths:
         rel = path.relative_to(root).as_posix()
+        # Product identity belongs to product data and legacy wire/NVS literals, not C identifiers.
+        # Preserve comments and strings as non-code; inspect include paths separately.
+        text = path.read_text(encoding="utf-8")
+        lexical = re.sub(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\x27(?:\\.|[^\x27\\])*\x27', " ", text)
+        if re.search(r'\b(?:od2_|OD2_)[A-Za-z0-9_]+\b|\bosal_od2\b', lexical):
+            errors.append(f"{rel}: product prefix in C identifier; use an owner-based namespace")
+        if re.search(r'^(?:od2_|OD2_)|^osal_od2\.', path.name) or re.search(r'^\s*#\s*include\s*["<](?:[^">]*/)?(?:od2_|OD2_|osal_od2)', text, re.M):
+            errors.append(f"{rel}: product prefix in owned filename or include")
         if path.suffix == ".c":
             code = re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(encoding="utf-8"), flags=re.S)
             if re.search(r"\bosal_worker_(?:start|join)\s*\(", code) and rel not in {
-                "components/application/tasks/src/core/od2_task_manager.c",
+                "components/application/tasks/src/core/app_task_manager.c",
                 "components/middleware/osal/src/osal_worker.c",
             }:
                 errors.append(f"{rel}: task lifecycle outside the sole manager")
             if re.search(r"\bosal_worker_(?:heartbeat|kick|running|measure|stack_free|is_current|read_health|check_health)\s*\(", code) and not rel.startswith(("components/application/tasks/", "components/middleware/osal/")):
                 errors.append(f"{rel}: worker scheduling or diagnostics outside Tasks")
-            if re.search(r"\bod2_m0603_config_save\s*\(", code) and rel not in {
-                "components/drivers/m0603/od2_m0603_config.c",
+            if re.search(r"\bdrv_m0603_config_save\s*\(", code) and rel not in {
+                "components/drivers/m0603/drv_m0603_config.c",
                 "components/drivers/m0603/m0603_config_jobs.c",
             }:
                 errors.append(f"{rel}: motor config Flash save outside storage owner")
@@ -100,7 +108,7 @@ def architecture_violations(root: Path, paths: list[Path]) -> list[str]:
             continue
         for inc in re.findall(r'^\s*#\s*include\s*["<]([^">]+)[">]', path.read_text(encoding="utf-8"), re.M):
             name = inc.rsplit("/", 1)[-1]
-            if name == "od2_contracts.h":
+            if name == "app_contracts_legacy.h":
                 errors.append(f"{path.relative_to(root)}: use a specific command/model/device contract instead of the legacy umbrella")
             if name not in all_headers:
                 if portable_source(src.name) and inc not in C_LIBRARY:

@@ -71,25 +71,25 @@ static inline int xSemaphoreTake(unsigned *s,TickType_t t){assert(!t);unsigned n
 }
 HARNESS=r'''
 #include <assert.h>
-#include "od2_status.h"
+#include "app_status.h"
 #include <setjmp.h>
 #include <stdint.h>
 #include <string.h>
 #include "freertos/task.h"
 #include "esp_timer.h"
-#include "od2_exchange.h"
-#include "od2_ble_host.h"
-#include "od2_ble_tx.h"
-#include "od2_ble.h"
-#include "od2_hand_controller.h"
-#include "od2_control_task.h"
-#include "od2_desk_service.h"
-#include "od2_follow_service.h"
-#include "od2_gn1650.h"
-#include "od2_device_adapters.h"
-#include "od2_work_pool.h"
-#include "od2_access_executor.h"
-#include "od2_task_table.h"
+#include "app_exchange.h"
+#include "net_ble_host.h"
+#include "ble_direct_tx.h"
+#include "ble_access.h"
+#include "hand_controller.h"
+#include "app_control_task.h"
+#include "desk_service.h"
+#include "follow_service.h"
+#include "drv_gn1650.h"
+#include "device_adapters.h"
+#include "app_work_pool.h"
+#include "app_access_executor.h"
+#include "app_task_table.h"
 
 typedef struct {TaskFunction_t fn; void *arg; unsigned prio; bool parked,deleted;} recorded_task_t;
 static recorded_task_t tasks[2]; static _Thread_local recorded_task_t *here;
@@ -107,7 +107,7 @@ static unsigned created,kicks,waits,t,scan_count,seen_up,seen_stop,ble_steps,ota
 static uint32_t scans[128], fragment_times[16],start_ms;
 static unsigned fragments, device_starts,device_stops;
 static bool hand_running, active_scan, jump_gap, replay;
-static uint8_t raw_key(void){return t>=10 && t<70 ? OD2_HAND_KEY_SW1:0;}
+static uint8_t raw_key(void){return t>=10 && t<70 ? APP_HAND_KEY_SW1:0;}
 int64_t esp_timer_get_time(void){return ((int64_t)start_ms+t)*1000;}
 TickType_t xTaskGetTickCount(void){return (TickType_t)((uint32_t)start_ms+t);}
 TaskHandle_t xTaskCreateStatic(TaskFunction_t f,const char*n,unsigned stack,void*a,unsigned prio,
@@ -124,7 +124,7 @@ uint32_t xTaskNotifyGive(TaskHandle_t h){
     assert(h);
     if(admin_stop){
         recorded_task_t *task=h;assert(!here && !task->deleted);
-        assert(!od2_work_pool_enable(task->prio==5?OD2_WORK_DIRECT:OD2_WORK_OTA));
+        assert(!app_work_pool_enable(task->prio==5?APP_WORK_DIRECT:APP_WORK_OTA));
         here=task;task->fn(task->arg);here=NULL;assert(task->parked);
     }
     return ++kicks;
@@ -134,9 +134,9 @@ void vTaskDelay(TickType_t n){
        callback only after we observe that unbind has really closed the slot and entered its wait. */
     assert(drain_mode && !here && n>0);
     pthread_mutex_lock(&gate);
-    assert(entered && !od2_work_pool_enable(OD2_WORK_DIRECT));
-    od2_work_stats_t in_drain;
-    od2_work_pool_statistics(OD2_WORK_DIRECT,&in_drain);
+    assert(entered && !app_work_pool_enable(APP_WORK_DIRECT));
+    app_work_stats_t in_drain;
+    app_work_pool_statistics(APP_WORK_DIRECT,&in_drain);
     assert(!in_drain.enabled && in_drain.closing);
     if(!release_waits)assert(in_drain.active && !in_drain.calls);
     ++release_waits;allow_exit=true;pthread_cond_broadcast(&signal_ready);
@@ -145,20 +145,20 @@ void vTaskDelay(TickType_t n){
 static void check_control(void){
     if(!active_scan || replay)return;
     if (!seen_up) {
-        od2_delivery_t d;
-        if (od2_exchange_take_command(&d,0)) {
-            assert(!d.canceled && d.command.source==OD2_SOURCE_HAND_CONTROLLER && d.command.type==OD2_CMD_DESK_UP);
+        app_delivery_t d;
+        if (app_exchange_take_command(&d,0)) {
+            assert(!d.canceled && d.command.source==APP_SOURCE_HAND_CONTROLLER && d.command.type==APP_CMD_DESK_UP);
             assert(d.command.bool_value && t>=45 && t<=60);seen_up=t;
             /* Fill every ordinary slot. The release must still enter its dedicated STOP allocation. */
-            od2_command_t noise={.type=OD2_CMD_STATE_QUERY}; for(int i=0;i<8;++i)assert(od2_exchange_command(&noise));
-            assert(!od2_exchange_command(&noise));
+            app_command_t noise={.type=APP_CMD_STATE_QUERY}; for(int i=0;i<8;++i)assert(app_exchange_command(&noise));
+            assert(!app_exchange_command(&noise));
         }
     }else if(!seen_stop){
-        od2_command_t y;if(od2_exchange_take_stop(&y)){
-            assert(y.type==OD2_CMD_DESK_STOP && y.source==OD2_SOURCE_HAND_CONTROLLER && t>=105 && t<=120);
-            od2_exchange_finish_stop(true);seen_stop=t;
-            od2_delivery_t d;for(int i=0;i<8;++i){assert(od2_exchange_take_command(&d,0));
-                assert(!d.canceled && d.command.type==OD2_CMD_STATE_QUERY);}
+        app_command_t y;if(app_exchange_take_stop(&y)){
+            assert(y.type==APP_CMD_DESK_STOP && y.source==APP_SOURCE_HAND_CONTROLLER && t>=105 && t<=120);
+            app_exchange_finish_stop(true);seen_stop=t;
+            app_delivery_t d;for(int i=0;i<8;++i){assert(app_exchange_take_command(&d,0));
+                assert(!d.canceled && d.command.type==APP_CMD_STATE_QUERY);}
         }
     }
 }
@@ -186,45 +186,45 @@ static void hold_ota(uint32_t n){
     pthread_mutex_unlock(&gate);
 }
 static void *run_held_ota(void *x){(void)x;execute(3,0);return NULL;}
-od2_status_t od2_gn1650_start(void){assert(!hand_running);hand_running=true;++device_starts;return OD2_OK;}
-void od2_gn1650_stop(void){assert(hand_running);hand_running=false;++device_stops;}
-od2_status_t od2_gn1650_read_keys(uint8_t *v){
+app_status_t drv_gn1650_start(void){assert(!hand_running);hand_running=true;++device_starts;return APP_OK;}
+void drv_gn1650_stop(void){assert(hand_running);hand_running=false;++device_stops;}
+app_status_t drv_gn1650_read_keys(uint8_t *v){
     assert(hand_running && here && here->prio==5);*v=raw_key();
-    if(scan_count)assert(t>scans[scan_count-1]); assert(scan_count<128);scans[scan_count++]=t;return OD2_OK;
+    if(scan_count)assert(t>scans[scan_count-1]); assert(scan_count<128);scans[scan_count++]=t;return APP_OK;
 }
-od2_status_t od2_gn1650_display_text(const char text[3],uint8_t dots){(void)dots;assert(text);return OD2_OK;}
-uint32_t od2_ble_take_unpair_success(void){return 0;}
-uint32_t od2_ble_take_mesh_reset_success(void){return 0;}
-od2_status_t od2_ble_request_unpair(void){return OD2_OK;}
-od2_status_t od2_ble_request_mesh_reset(void){return OD2_OK;}
-uint32_t od2_ble_session_generation(void){return 17;}
-uint16_t od2_ble_negotiated_mtu(void){return 160;}
+app_status_t drv_gn1650_display_text(const char text[3],uint8_t dots){(void)dots;assert(text);return APP_OK;}
+uint32_t ble_access_take_unpair_success(void){return 0;}
+uint32_t ble_access_take_mesh_reset_success(void){return 0;}
+app_status_t ble_access_request_unpair(void){return APP_OK;}
+app_status_t ble_access_request_mesh_reset(void){return APP_OK;}
+uint32_t net_ble_session_generation(void){return 17;}
+uint16_t net_ble_negotiated_mtu(void){return 160;}
 static bool slot_busy;static uint32_t slot_due;
-od2_status_t od2_ble_host_submit_notify(const uint8_t *bytes,size_t len,uint32_t g){
+app_status_t net_ble_host_submit_notify(const uint8_t *bytes,size_t len,uint32_t g){
     assert(bytes && len && g==17 && here && here->prio==5);
-    assert(!slot_busy && fragments<16);slot_busy=true;slot_due=xTaskGetTickCount()+17;fragment_times[fragments++]=t;return OD2_OK;
+    assert(!slot_busy && fragments<16);slot_busy=true;slot_due=xTaskGetTickCount()+17;fragment_times[fragments++]=t;return APP_OK;
 }
-bool od2_ble_host_take_notify(od2_status_t *err,uint32_t *ms){
+bool net_ble_host_take_notify(app_status_t *err,uint32_t *ms){
     if(!slot_busy || (int32_t)(xTaskGetTickCount()-slot_due)<0)return false;
-    *ms=slot_due;*err=OD2_OK;slot_busy=false;return true;
+    *ms=slot_due;*err=APP_OK;slot_busy=false;return true;
 }
 static void direct(uint32_t now_ms){
     assert(here && here->prio==5 && now_ms==xTaskGetTickCount()); ++ble_steps;
-    if(!od2_ble_tx_busy() && !fragments){
+    if(!ble_direct_tx_busy() && !fragments){
         static const uint8_t blob[480]={1};desk_ble_bytes_t id={(const uint8_t*)"x",1};
         desk_ble_message_t m={.kind=DESK_BLE_MESSAGE_STATE,.message_id=7,.device_id=id,.boot_id=id,
                               .legacy_object={blob,sizeof(blob)}};
-        assert(od2_ble_tx_begin(&m,17,now_ms)==OD2_OK);
+        assert(ble_direct_tx_begin(&m,17,now_ms)==APP_OK);
     }
-    (void)od2_ble_tx_step(now_ms);
+    (void)ble_direct_tx_step(now_ms);
 }
 static void ota(uint32_t n){(void)n;assert(here&&here->prio==3);++ota_steps;}
 static void mesh(uint32_t n){(void)n;assert(here&&here->prio==3);++mesh_steps;}
 static void prefs(uint32_t n){(void)n;assert(here&&here->prio==3);++pref_steps;}
-void od2_motor_task_run(void *c){(void)c;assert(0);}
-void od2_control_run(void *c){(void)c;assert(0);}
-void od2_tof_task_run(void *c){(void)c;assert(0);}
-void od2_usb_task_run(void *c){(void)c;assert(0);}
+void app_motor_task_run(void *c){(void)c;assert(0);}
+void app_control_run(void *c){(void)c;assert(0);}
+void app_tof_task_run(void *c){(void)c;assert(0);}
+void app_usb_task_run(void *c){(void)c;assert(0);}
 osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
     assert(cfg->stack_buffer && cfg->task_storage);
     return xTaskCreateStatic(cfg->entry,cfg->name,cfg->stack_size_bytes,cfg->parameter,cfg->priority,
@@ -239,41 +239,41 @@ void osal_task_delete(osal_task_handle_t h){assert(admin_stop&&h&&((recorded_tas
 void osal_task_suspend(osal_task_handle_t h){assert(admin_stop&&!h&&here);here->parked=true;}
 void osal_delay_ticks(osal_ticks_t t){vTaskDelay(t);}
 int64_t osal_now_us(void){return esp_timer_get_time();}
-static od2_status_t fixture_prepare(const osal_worker_t *w){
-    return (w==&od2_task_table[OD2_TASK_FAST].worker?od2_work_pool_fast_prepare(w):od2_work_pool_prepare(w))?OD2_OK:OD2_FAIL;
+static app_status_t fixture_prepare(const osal_worker_t *w){
+    return (w==&app_task_table[APP_TASK_FAST].worker?app_work_pool_fast_prepare(w):app_work_pool_prepare(w))?APP_OK:APP_FAIL;
 }
-#define OD2_FIXTURE_START(w) fixture_prepare(w)
-#define OD2_FIXTURE_STOP(w) od2_work_pool_request_stop(w)
-#define OD2_FIXTURE_CAN_STOP(w) od2_work_pool_can_stop(w)
-static bool pool_start(const osal_worker_t *w){return od2_task_row_start(w==&od2_task_table[OD2_TASK_FAST].worker?&od2_task_table[OD2_TASK_FAST]:&od2_task_table[OD2_TASK_BACKGROUND])==OD2_OK;}
-static bool pool_stop(const osal_worker_t *w){return od2_task_row_stop(w==&od2_task_table[OD2_TASK_FAST].worker?&od2_task_table[OD2_TASK_FAST]:&od2_task_table[OD2_TASK_BACKGROUND]);}
-void od2_ble_jobs_step(uint32_t n){if(hold_ota_mode)hold_ota(n);else ota(n);}
-void od2_ble_mesh_tick(uint32_t n){mesh(n);}
-void od2_persist_jobs_step(uint32_t n){prefs(n);}
+#define APP_FIXTURE_START(w) fixture_prepare(w)
+#define APP_FIXTURE_STOP(w) app_work_pool_request_stop(w)
+#define APP_FIXTURE_CAN_STOP(w) app_work_pool_can_stop(w)
+static bool pool_start(const osal_worker_t *w){return app_task_row_start(w==&app_task_table[APP_TASK_FAST].worker?&app_task_table[APP_TASK_FAST]:&app_task_table[APP_TASK_BACKGROUND])==APP_OK;}
+static bool pool_stop(const osal_worker_t *w){return app_task_row_stop(w==&app_task_table[APP_TASK_FAST].worker?&app_task_table[APP_TASK_FAST]:&app_task_table[APP_TASK_BACKGROUND]);}
+void ble_ota_jobs_step(uint32_t n){if(hold_ota_mode)hold_ota(n);else ota(n);}
+void ble_mesh_tick(uint32_t n){mesh(n);}
+void app_persist_jobs_step(uint32_t n){prefs(n);}
 static unsigned tray_steps;
-void od2_tray_device_store_step(uint32_t n){(void)n;++tray_steps;}
-void od2_ble_protocol_step(uint32_t n){if(drain_mode)block_direct(n);else direct(n);}
+void tray_device_store_step(uint32_t n){(void)n;++tray_steps;}
+void ble_direct_protocol_step(uint32_t n){if(drain_mode)block_direct(n);else direct(n);}
 int main(void){
-    assert(od2_work_pool_attach_access());
-    const od2_work_member_spec_t *hand=od2_work_pool_member_spec(OD2_WORK_HAND);
-    const od2_work_member_spec_t *direct_spec=od2_work_pool_member_spec(OD2_WORK_DIRECT);
-    assert(hand && hand->interval_ms==10 && hand->deadline_wakeup && !strcmp(hand->lane_name,"od2_fast"));
+    assert(app_work_pool_attach_access());
+    const app_work_member_spec_t *hand=app_work_pool_member_spec(APP_WORK_HAND);
+    const app_work_member_spec_t *direct_spec=app_work_pool_member_spec(APP_WORK_DIRECT);
+    assert(hand && hand->interval_ms==10 && hand->deadline_wakeup && !strcmp(hand->lane_name,"app_fast"));
     assert(direct_spec && direct_spec->interval_ms==1 && !direct_spec->deadline_wakeup);
-    assert(od2_work_pool_member_spec(OD2_WORK_PREFS)->interval_ms==0);
-    assert(!od2_work_pool_member_spec(OD2_WORK_COUNT));
+    assert(app_work_pool_member_spec(APP_WORK_PREFS)->interval_ms==0);
+    assert(!app_work_pool_member_spec(APP_WORK_COUNT));
 
     start_ms=UINT32_MAX-65; /* cross 32-bit millisecond rollover between press and release */
-    assert(pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker) && pool_start(&od2_task_table[OD2_TASK_BACKGROUND].worker));
-    assert(pool_start(&od2_task_table[OD2_TASK_FAST].worker) && pool_start(&od2_task_table[OD2_TASK_FAST].worker) && created==2);
-    assert(od2_exchange_start());od2_exchange_open(OD2_ENDPOINT_CONTROL,true);
-    assert(od2_work_pool_enable(OD2_WORK_OTA));
-    assert(od2_work_pool_enable(OD2_WORK_MESH));
-    assert(od2_work_pool_enable(OD2_WORK_PREFS));
-    assert(od2_work_pool_enable(OD2_WORK_TRAY_STORE));
-    assert(od2_hand_controller_start(od2_keypad_device())==OD2_OK && device_starts==1);
-    assert(od2_hand_controller_start(od2_keypad_device())==OD2_OK && device_starts==1);
-    assert(od2_work_pool_enable(OD2_WORK_DIRECT));
-    assert(!od2_work_pool_enable(OD2_WORK_DIRECT));
+    assert(pool_start(&app_task_table[APP_TASK_BACKGROUND].worker) && pool_start(&app_task_table[APP_TASK_BACKGROUND].worker));
+    assert(pool_start(&app_task_table[APP_TASK_FAST].worker) && pool_start(&app_task_table[APP_TASK_FAST].worker) && created==2);
+    assert(app_exchange_start());app_exchange_open(APP_ENDPOINT_CONTROL,true);
+    assert(app_work_pool_enable(APP_WORK_OTA));
+    assert(app_work_pool_enable(APP_WORK_MESH));
+    assert(app_work_pool_enable(APP_WORK_PREFS));
+    assert(app_work_pool_enable(APP_WORK_TRAY_STORE));
+    assert(hand_controller_start(keypad_device())==APP_OK && device_starts==1);
+    assert(hand_controller_start(keypad_device())==APP_OK && device_starts==1);
+    assert(app_work_pool_enable(APP_WORK_DIRECT));
+    assert(!app_work_pool_enable(APP_WORK_DIRECT));
     active_scan=true;jump_gap=true;execute(5,330);
     assert(seen_up && seen_stop && !ota_steps && !mesh_steps && !pref_steps);
     assert(fragments>=3 && fragment_times[0]<seen_up && fragment_times[2]>seen_stop);
@@ -282,65 +282,65 @@ int main(void){
     for(unsigned i=1;i<scan_count;i++){
         assert(scans[i]-scans[i-1]>=10);if(scans[i]<145)assert(scans[i]-scans[i-1]==10);
     }
-    od2_work_stats_t hs={0},ds={0};od2_work_pool_statistics(OD2_WORK_HAND,&hs);
-    od2_work_pool_statistics(OD2_WORK_DIRECT,&ds);
+    app_work_stats_t hs={0},ds={0};app_work_pool_statistics(APP_WORK_HAND,&hs);
+    app_work_pool_statistics(APP_WORK_DIRECT,&ds);
     assert(hs.calls==scan_count && hs.max_gap_ms>=40 && ds.calls==ble_steps);
     unsigned h=scan_count, b=ble_steps;
     active_scan=false;execute(3,30);assert(ota_steps>0 && mesh_steps>0 && pref_steps>0 && tray_steps>0 && h==scan_count && b==ble_steps);
-    od2_work_stats_t slow_stats,mesh_stats;
-    od2_work_pool_statistics(OD2_WORK_OTA,&slow_stats);
+    app_work_stats_t slow_stats,mesh_stats;
+    app_work_pool_statistics(APP_WORK_OTA,&slow_stats);
     assert(slow_stats.enabled && !slow_stats.active && !slow_stats.closing && slow_stats.calls);
-    od2_work_pool_unbind(OD2_WORK_OTA);
-    od2_work_pool_statistics(OD2_WORK_OTA,&slow_stats);
+    app_work_pool_unbind(APP_WORK_OTA);
+    app_work_pool_statistics(APP_WORK_OTA,&slow_stats);
     assert(!slow_stats.enabled && !slow_stats.active && !slow_stats.closing && slow_stats.calls);
-    hold_ota_mode=true;assert(od2_work_pool_enable(OD2_WORK_OTA));
+    hold_ota_mode=true;assert(app_work_pool_enable(APP_WORK_OTA));
     /* Rebind resets the diagnostics, including previous maximums and timestamps. */
-    od2_work_pool_statistics(OD2_WORK_OTA,&slow_stats);
+    app_work_pool_statistics(APP_WORK_OTA,&slow_stats);
     assert(slow_stats.enabled && !slow_stats.active && !slow_stats.closing && !slow_stats.calls &&
            !slow_stats.active_started_ms && !slow_stats.last_start_ms && !slow_stats.max_step_us);
     const uint32_t held_start=xTaskGetTickCount();
     pthread_t slow;assert(!pthread_create(&slow,NULL,run_held_ota,NULL));
     pthread_mutex_lock(&gate);while(!slow_entered)pthread_cond_wait(&signal_ready,&gate);pthread_mutex_unlock(&gate);
-    od2_work_pool_statistics(OD2_WORK_OTA,&slow_stats);
+    app_work_pool_statistics(APP_WORK_OTA,&slow_stats);
     assert(slow_stats.enabled && slow_stats.active && !slow_stats.closing && !slow_stats.calls &&
            slow_stats.active_started_ms==held_start);
-    od2_work_pool_statistics(OD2_WORK_MESH,&mesh_stats);
+    app_work_pool_statistics(APP_WORK_MESH,&mesh_stats);
     const uint32_t mesh_calls=mesh_stats.calls;
     execute(5,35);assert(scan_count>h && ble_steps>b); /* real P3 callback still parked */
-    od2_work_pool_statistics(OD2_WORK_MESH,&mesh_stats);
+    app_work_pool_statistics(APP_WORK_MESH,&mesh_stats);
     assert(mesh_stats.enabled && !mesh_stats.active && mesh_stats.calls==mesh_calls);
-    od2_work_pool_statistics(OD2_WORK_OTA,&slow_stats);
+    app_work_pool_statistics(APP_WORK_OTA,&slow_stats);
     assert(slow_stats.enabled && slow_stats.active && !slow_stats.closing && !slow_stats.calls &&
            slow_stats.active_started_ms==held_start && xTaskGetTickCount()-slow_stats.active_started_ms>=35);
     pthread_mutex_lock(&gate);slow_leave=true;pthread_cond_broadcast(&signal_ready);pthread_mutex_unlock(&gate);
     assert(!pthread_join(slow,NULL));h=scan_count;b=ble_steps;
-    od2_work_pool_statistics(OD2_WORK_OTA,&slow_stats);
+    app_work_pool_statistics(APP_WORK_OTA,&slow_stats);
     assert(slow_stats.enabled && !slow_stats.active && !slow_stats.closing && slow_stats.calls==1 &&
            !slow_stats.active_started_ms && slow_stats.last_start_ms==held_start && slow_stats.max_step_us>=35000 &&
            slow_stats.overruns==1);
-    od2_hand_controller_stop();od2_work_pool_unbind(OD2_WORK_DIRECT);
+    hand_controller_stop();app_work_pool_unbind(APP_WORK_DIRECT);
     assert(device_stops==1);execute(5,20);assert(scan_count==h && ble_steps==b);
-    assert(od2_hand_controller_start(od2_keypad_device())==OD2_OK);execute(5,30);assert(scan_count>h);
-    od2_hand_controller_stop();assert(device_starts==2 && device_stops==2);
+    assert(hand_controller_start(keypad_device())==APP_OK);execute(5,30);assert(scan_count>h);
+    hand_controller_stop();assert(device_starts==2 && device_stops==2);
     /* Scheduler counters are not target wall-clock latency measurements. */
     assert(kicks && waits>100);
-    drain_mode=true;assert(od2_work_pool_enable(OD2_WORK_DIRECT));
+    drain_mode=true;assert(app_work_pool_enable(APP_WORK_DIRECT));
     pthread_t worker;assert(!pthread_create(&worker,NULL,run_blocked,NULL));
     pthread_mutex_lock(&gate);while(!entered)pthread_cond_wait(&signal_ready,&gate);pthread_mutex_unlock(&gate);
-    od2_work_pool_unbind(OD2_WORK_DIRECT);assert(!pthread_join(worker,NULL) && returns==1 && release_waits>0);
-    od2_work_pool_statistics(OD2_WORK_DIRECT,&ds);
+    app_work_pool_unbind(APP_WORK_DIRECT);assert(!pthread_join(worker,NULL) && returns==1 && release_waits>0);
+    app_work_pool_statistics(APP_WORK_DIRECT,&ds);
     assert(!ds.enabled && !ds.active && !ds.closing && ds.calls==1 && !ds.active_started_ms);
     drain_mode=false;execute(5,10);assert(returns==1);
-    assert(od2_work_pool_enable(OD2_WORK_DIRECT));od2_work_pool_unbind(OD2_WORK_DIRECT);
-    const osal_worker_t *fast=&od2_task_table[OD2_TASK_FAST].worker;
-    const osal_worker_t *slow_row=&od2_task_table[OD2_TASK_BACKGROUND].worker;
-    assert(!od2_work_pool_can_stop(slow_row)&&!pool_stop(slow_row)); /* clients still bound */
-    assert(od2_work_pool_can_stop(fast));
+    assert(app_work_pool_enable(APP_WORK_DIRECT));app_work_pool_unbind(APP_WORK_DIRECT);
+    const osal_worker_t *fast=&app_task_table[APP_TASK_FAST].worker;
+    const osal_worker_t *slow_row=&app_task_table[APP_TASK_BACKGROUND].worker;
+    assert(!app_work_pool_can_stop(slow_row)&&!pool_stop(slow_row)); /* clients still bound */
+    assert(app_work_pool_can_stop(fast));
     admin_stop=true;assert(pool_stop(fast)&&retired==1);admin_stop=false;
-    assert(!od2_work_pool_enable(OD2_WORK_DIRECT) && pool_start(fast)&&created==3);
-    assert(od2_work_pool_enable(OD2_WORK_DIRECT));od2_work_pool_unbind(OD2_WORK_DIRECT);
-    od2_work_pool_unbind(OD2_WORK_OTA);od2_work_pool_unbind(OD2_WORK_MESH);od2_work_pool_unbind(OD2_WORK_PREFS);od2_work_pool_unbind(OD2_WORK_TRAY_STORE);
-    assert(od2_work_pool_can_stop(slow_row));admin_stop=true;
+    assert(!app_work_pool_enable(APP_WORK_DIRECT) && pool_start(fast)&&created==3);
+    assert(app_work_pool_enable(APP_WORK_DIRECT));app_work_pool_unbind(APP_WORK_DIRECT);
+    app_work_pool_unbind(APP_WORK_OTA);app_work_pool_unbind(APP_WORK_MESH);app_work_pool_unbind(APP_WORK_PREFS);app_work_pool_unbind(APP_WORK_TRAY_STORE);
+    assert(app_work_pool_can_stop(slow_row));admin_stop=true;
     assert(pool_stop(slow_row)&&pool_stop(fast)&&retired==3);admin_stop=false;
     return 0;
 }
@@ -360,21 +360,21 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
     d=Path(td)
     for name,content in HEADERS.items():
         p=d/name;p.parent.mkdir(exist_ok=True);p.write_text(content,encoding="utf-8")
-    (d/"harness.c").write_text(HARNESS+"\n#define OD2_TEST_REAL_POOLS 1\n"+(COMP.parent/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"),encoding="utf-8")
-    names=("od2_access_executor.c","od2_keypad_device.c","od2_work_pool.c","od2_hand_controller.c","od2_exchange.c","od2_receipts.c","od2_trace.c","od2_ble_tx.c","desk_ble_frame.c","desk_ble_message.c")
-    headers=("osal_api.h","app_ipc_lock.h","od2_work_pool.h","od2_hand_controller.h","od2_exchange.h","od2_contracts.h","od2_ble_host.h",
-             "od2_ble_tx.h","desk_ble_message.h","desk_ble_frame.h","od2_desk_service.h","od2_control_task.h",
-             "od2_follow_service.h","od2_ble.h","od2_gn1650.h","od2_device_adapters.h")
+    (d/"harness.c").write_text(HARNESS+"\n#define APP_TEST_REAL_POOLS 1\n"+(COMP.parent/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"),encoding="utf-8")
+    names=("app_access_executor.c","keypad_device.c","app_work_pool.c","hand_controller.c","app_exchange.c","app_receipts.c","app_trace.c","ble_direct_tx.c","desk_ble_frame.c","desk_ble_message.c")
+    headers=("osal_api.h","app_ipc_lock.h","app_work_pool.h","hand_controller.h","app_exchange.h","app_contracts_legacy.h","net_ble_host.h",
+             "ble_direct_tx.h","desk_ble_message.h","desk_ble_frame.h","desk_service.h","app_control_task.h",
+             "follow_service.h","ble_access.h","drv_gn1650.h","device_adapters.h")
     cc=shutil.which("gcc") or shutil.which("clang")
     if not cc: raise SystemExit("Install a C11 host compiler")
     args=[cc,"-std=c11","-pthread","-Wall","-Wextra","-Werror","-Wno-unused-const-variable","-Wno-misleading-indentation",
           "-Wno-unused-function","-Wno-unused-variable","-I",str(d)]
     for inc in sorted({locate(n).parent for n in headers}):args+=["-I",str(inc)]
     args += ["-I",str(COMP.parent/"main"),"-I",str(COMP/"application/tasks/src/core"),"-I",str(COMP/"application/tasks/src/io_tasks")]
-    for h in ("od2_console.h","od2_m0603_link.h","od2_tof_service.h","osal_worker.h","od2_status.h","od2_persist_jobs.h","od2_access_executor.h"):
+    for h in ("app_console.h","drv_m0603_link.h","tof_service.h","osal_worker.h","app_status.h","app_persist_jobs.h","app_access_executor.h"):
         args += ["-I",str(locate(h).parent)]
     exe=d/"fast-hand.exe"
-    subprocess.run(args+[str(COMP.parent/"components/application/tasks/src/core/od2_task_table.c"),str(locate("osal_worker.c")),str(locate("od2_task_manager.c"))]+[str(locate(n)) for n in names]+[str(d/"harness.c"),"-o",str(exe)],check=True,timeout=45)
+    subprocess.run(args+[str(COMP.parent/"components/application/tasks/src/core/app_task_table.c"),str(locate("osal_worker.c")),str(locate("app_task_manager.c"))]+[str(locate(n)) for n in names]+[str(d/"harness.c"),"-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real dual-pool workers + hand scan + exchange + paced BLE cursor: isolated lanes, wrap, "
       "wake storm, debounced release with full normal queue, no catch-up burst, in-flight owner/age diagnostics, drain/rebind, bound-client stop rejection, real pool exit/join/restart.")

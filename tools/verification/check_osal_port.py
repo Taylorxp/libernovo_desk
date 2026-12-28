@@ -11,16 +11,16 @@ TEST = r"""
 #include <stdint.h>
 #include <string.h>
 #include "app_log.h"
-#include "od2_status.h"
+#include "app_status.h"
 #include "osal_api.h"
 
-_Static_assert(OD2_OK == 0 && OD2_FAIL == -1 && OD2_ERR_TIMEOUT == 0x107, "public ABI");
+_Static_assert(APP_OK == 0 && APP_FAIL == -1 && APP_ERR_TIMEOUT == 0x107, "public ABI");
 int main(void) {
     int count = 0;
     APP_LOGI("test", "%d", ++count);
     APP_LOG_BUFFER_HEX_INFO("test", (const void *)(uintptr_t)++count, ++count);
-    assert(count == 0 && strcmp(od2_status_name(OD2_ERR_TIMEOUT),"ESP_ERR_TIMEOUT") == 0);
-    assert(strcmp(od2_status_name(54321),"UNKNOWN ERROR") == 0);
+    assert(count == 0 && strcmp(app_status_name(APP_ERR_TIMEOUT),"ESP_ERR_TIMEOUT") == 0);
+    assert(strcmp(app_status_name(54321),"UNKNOWN ERROR") == 0);
     uint32_t in = 41, out = 0xfeed;
     uint8_t bytes[2 * sizeof(in)];
     osal_queue_storage_t slot;
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix="od2-osal-") as td:
     args = [cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-DCONFIG_APP_LOG_BACKEND_NONE=1",
             "-I", str(OSAL / "include"), "-I", str(ROOT / "components/middleware/logging/include"),
             "-I", str(ROOT / "components/common/contracts/include"), str(src), str(OSAL / "src/osal_freertos.c"),
-            str(OSAL / "src/osal_od2.c"), str(ROOT / "components/middleware/logging/src/od2_status_name.c"), "-o", str(exe)]
+            str(OSAL / "src/osal_rtos_port.c"), str(ROOT / "components/middleware/logging/src/app_status_name.c"), "-o", str(exe)]
     subprocess.run(args, check=True, timeout=30)
     subprocess.run([str(exe)], check=True, timeout=10)
 print("PASS: SDK-free OSAL queue wrap/copy/full/recreate, virtual clock, binary wake, status ABI and no-log side effects.")

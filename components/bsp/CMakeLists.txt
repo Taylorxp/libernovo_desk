@@ -9,8 +9,8 @@ idf_component_register(
         "src/bsp_keypad.c"
         "src/bsp_pressure_film.c"
         "src/bsp_tof.c"
-        "src/od2_platform.c"
-        "src/od2_serial_port.c"
+        "src/bsp_platform.c"
+        "src/bsp_serial_port.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES contracts

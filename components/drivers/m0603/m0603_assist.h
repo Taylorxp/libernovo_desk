@@ -1,8 +1,8 @@
 /** @file m0603_assist.h @brief M0603 电流助力专有状态与控制契约。 */
 #pragma once
 
+#include "drv_m0603_config.h"
 #include "drv_m0603b223_motor.h"
-#include "od2_m0603_config.h"
 
 #define ASSIST_SPEED_FILTER_SAMPLES 3U
 
@@ -33,5 +33,5 @@ typedef bool (*m0603_assist_output_fn)(int16_t current_raw, bool brake);
 void m0603_assist_reset(motor_assist_t *assist, drv_m0603b223_telemetry_t *telemetry);
 /** @brief 推进一步手推助力；仅修改助力上下文和助力遥测，输出通过注入函数提交。 */
 void m0603_assist_step(
-    motor_assist_t *assist, const od2_m0603_config_t *config, drv_m0603b223_telemetry_t *telemetry, bool mode_allowed,
+    motor_assist_t *assist, const drv_m0603_config_t *config, drv_m0603b223_telemetry_t *telemetry, bool mode_allowed,
     bool limit_active, uint32_t now_ms, m0603_assist_output_fn output);

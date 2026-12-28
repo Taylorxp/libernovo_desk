@@ -10,12 +10,12 @@
 |---|---|---|
 |业务控制路径|Control 是业务命令准入、档位 / 随动仲裁的唯一写者。固定 Control 命令槽 12 个：普通 8、桌/板普通 STOP 各 1、桌/板紧停各 1；UP/DOWN(false) 松键归桌普通 STOP。|不是十二个任务或无限“可靠队列”。普通 FIFO；正常周期急停先行并只作废此前同轴/双轴联动意图，持久化等待保留原停止超车语义；只有真实受理成功才作废旧意图，不通过取消试图撤销物理输出。|
 |定向结果|Direct 12 个预留事务（8 普通、4 停止类），每条可保存受理与终态；8 个故障 FIFO，另有一个合并状态提示；Mesh 4 个本机档位通知槽。端点开放/关闭、有满/关闭/丢弃/已取/峰值/最长等待统计。另有本地童锁最新值邮箱（覆盖更新，不占 Control FIFO），由 Control 读取并发布业务快照。|事务、故障及状态各自限额，失败 TX 保留；SDK 发送成功不等于对端已收，均有界；没有动态订阅者或通用 broker 中转任务。|
-|共享执行池|快组 `od2_fast`：P5、8192 B、Hand/Direct；慢组 `od2_bg`：P3、8192 B、OTA/Mesh/Prefs/tray_store。两组各一个静态 TCB/栈和通知。USB status 按成员给出 calls/max_step_us/max_gap_ms/budget_us/overruns，两组分别给出 stack_free_bytes。|不是工作窃取或任意投递；同组串行，慢组的 10 ms、快组的 5 ms 回访/手控 10 ms 到期都不是实机最坏时限。|
+|共享执行池|快组 `app_fast`：P5、8192 B、Hand/Direct；慢组 `app_bg`：P3、8192 B、OTA/Mesh/Prefs/tray_store。两组各一个静态 TCB/栈和通知。USB status 按成员给出 calls/max_step_us/max_gap_ms/budget_us/overruns，两组分别给出 stack_free_bytes。|不是工作窃取或任意投递；同组串行，慢组的 10 ms、快组的 5 ms 回访/手控 10 ms 到期都不是实机最坏时限。|
 |持久化事务|一个不可覆盖请求槽内联复制双轴档位表或标量；支持小桌板速度、随动安全距离/高度差、桌速上限/运行速度、保存档位、压力膜门限七类。后台写原 NVS 键，Control 消费结果。偏好层只返回成功/失败，不越层改动活动档位或板轴设置。|七种意图共一个槽，不是七个同时写入，不是全系统所有 NVS 都迁移；电机配置仍由 M0603 所有，运行时快照写入交由独立 tray_store 成员；工厂身份独立。|
 |OTA 输入所有权|协议任务把完整重组后的只读数据借给唯一 OTA 作业，持有至完成/回收；保留 session 标识。没有另开一份 8 KiB 入站缓冲。|不是流式并发接收任意多个更新，也不是断线可以撤销已经由 SDK 接纳的 Flash 操作。|
 |独立实时轴与诊断|M0603 P7/4096 B、Control P6/6144 B、TOF P4/4096 B、USB P5/4096 B。D2 10ms 状态流开关只改变 USB 所有者的工作，不再有独立数组或任务。|加上两池共 6 条应用 worker，总栈 34,816 B；SDK main/idle/BT/timer 等另计。|
 
-**任务创建与查询：** [装配任务表](../components/application/tasks/src/core/od2_task_table.c)逐行固定入口、RTOS 名称、优先级、栈预算、TCB 与句柄状态。单表不等于同时创建：tasks 层统一管理阶段和执行组；产品描述行持有 ID/回收序号及所有者启停回调，五个启动阶段中设备准备、控制端点和 USB 注册仍按原顺序，创建失败只回退该 owner。快、慢共享池各占一行，成员不占独立任务栈。USB 的 `status` 显示每行 `running`、`priority`、`stack_bytes`、`stack_free_bytes`；未启动或回收中显示未运行，剩余栈 0 不表示溢出。诊断和通知在短暂借用句柄期间执行。设备管理 stop 须等原循环返回、统一入口确认退出、任务实际自挂起并离开全部 CPU 核，同时所有句柄借用已归还，才回收 TCB 和设备；I/O 不返回时行政 deinit 没有硬时限。业务 STOP、紧停及保护不走这条等待路径。SDK 创建的任务不在本表。任务行同时配置 period_ms（实际循环等待基准）和 heartbeat_timeout_ms（4 个执行器为 3000 ms，慢池与 USB 为 0，只观测）；USB 另输出 task.<name>.health，含 seen、last_ms、expired、returned。原资源输出格式保持，新增 task.<name>.manager 输出 ID、组（0=应用、1=后台）、阶段（0..4）及回收顺序。诊断超时不执行运动命令或自动重启。共享池只在成员全部解除后才允许行政退出，不形成新执行者。
+**任务创建与查询：** [装配任务表](../components/application/tasks/src/core/app_task_table.c)逐行固定入口、RTOS 名称、优先级、栈预算、TCB 与句柄状态。单表不等于同时创建：tasks 层统一管理阶段和执行组；产品描述行持有 ID/回收序号及所有者启停回调，五个启动阶段中设备准备、控制端点和 USB 注册仍按原顺序，创建失败只回退该 owner。快、慢共享池各占一行，成员不占独立任务栈。USB 的 `status` 显示每行 `running`、`priority`、`stack_bytes`、`stack_free_bytes`；未启动或回收中显示未运行，剩余栈 0 不表示溢出。诊断和通知在短暂借用句柄期间执行。设备管理 stop 须等原循环返回、统一入口确认退出、任务实际自挂起并离开全部 CPU 核，同时所有句柄借用已归还，才回收 TCB 和设备；I/O 不返回时行政 deinit 没有硬时限。业务 STOP、紧停及保护不走这条等待路径。SDK 创建的任务不在本表。任务行同时配置 period_ms（实际循环等待基准）和 heartbeat_timeout_ms（4 个执行器为 3000 ms，慢池与 USB 为 0，只观测）；USB 另输出 task.<name>.health，含 seen、last_ms、expired、returned。原资源输出格式保持，新增 task.<name>.manager 输出 ID、组（0=应用、1=后台）、阶段（0..4）及回收顺序。诊断超时不执行运动命令或自动重启。共享池只在成员全部解除后才允许行政退出，不形成新执行者。
 
 源码：[固定路由](../components/application/exchange/)、[执行组](../components/application/tasks/)、[BLE 产品接入](../components/application/access/ble/)、[Host](../components/services/network/)、[偏好事务](../components/application/preferences/)及 [Control](../components/application/core/)。软实时改进先看阻塞隔离与可诊断性，不能据此宣称延迟已降低或 RAM 已节省。
 
@@ -104,7 +104,7 @@
 |USB Serial/JTAG|芯片内建通道，共用 Console / 可选 D2 / 诊断日志；A sdkconfig 关闭次控制台|自建驱动 TX512、RX256 B；D2 不再领第二个读者，不等于 UART0；端口号由现场 PC 枚举。|
 |BLE 射频与地址|一个控制器/Host，直连使用公共身份，Mesh 独立工厂随机静态地址，两个业务共享射频|直连、Mesh 扩展广播资源分别占实例 2、0；Proxy 实例 1；地址写入 NVS 后重启生效。|
 
-依据：`board_cfg.h`、`od2_platform.c`（install_uart/init_pressure_film_adc/bridge_safe）、`bsp_tof.c`、`od2_gn1650.c`、`od2_serial_port.c`、`drv_m0603b223_motor.c`、`drv_jcb35n_cmd.c`、`od2_ble.c`、`sdkconfig.defaults`。以上 20 个命名 GPIO 为 OD2 显式板级管脚；USB、Flash、PSRAM 固定功能管脚与芯片内部控制资源不计入该 20 项，不是“空闲脚”清单。未发现本产品需要 Wi‑Fi/IP 协议栈作为控制通路。
+依据：`board_cfg.h`、`bsp_platform.c`（install_uart/init_pressure_film_adc/bridge_safe）、`bsp_tof.c`、`drv_gn1650.c`、`bsp_serial_port.c`、`drv_m0603b223_motor.c`、`drv_jcb35n_cmd.c`、`ble_access.c`、`sdkconfig.defaults`。以上 20 个命名 GPIO 为 OD2 显式板级管脚；USB、Flash、PSRAM 固定功能管脚与芯片内部控制资源不计入该 20 项，不是“空闲脚”清单。未发现本产品需要 Wi‑Fi/IP 协议栈作为控制通路。
 
 ## 2. Flash 分区与持久化
 
@@ -132,14 +132,14 @@
 |SDK 自管|NimBLE 绑定与身份记录、Mesh 入网/网络信息等|精确内部键属当前 IDF 版本，不是本产品可任意改名的应用 API。清 Direct 绑定、Mesh Node Reset、整分区擦除为不同范围。|
 |不写 NVS|童锁、随动开关、自动周期、待办命令、Mesh 近期 TID 窗口和发送序号、压力 A/B 基准、临时原始帧日志|掉电后不应承诺回放旧动作。驱动存在 TOF offset 入口，A 默认主链未见 offset NVS 读写；不能当作 B 的 NVS 槽格式。|
 
-NVS 初始化仅对 NO_FREE_PAGES / NEW_VERSION_FOUND 路径尝试擦除再初始化。常规恢复与整区清除的影响不同；测试恢复应保留工厂地址与旧配置副本。源索引：`app_main.c`、`od2_app_stored.c`、`od2_config_store.c`、`od2_m0603_config.c`、`od2_pressure_guard.c`、`od2_ble_mesh_address.c`、`od2_ble_ota.c`。
+NVS 初始化仅对 NO_FREE_PAGES / NEW_VERSION_FOUND 路径尝试擦除再初始化。常规恢复与整区清除的影响不同；测试恢复应保留工厂地址与旧配置副本。源索引：`app_main.c`、`app_stored.c`、`config_store.c`、`drv_m0603_config.c`、`pressure_guard.c`、`net_ble_mesh_address.c`、`ble_ota.c`。
 
 ## 3. A 基线执行资源（不是目标任务数）
 
 |应用任务|优先级|静态栈 B|唤醒、所有权|
 |---|---:|---:|---|
 |m0603_link|7|4096|10 ms，电机链路唯一 UART2 业务所有者，普通/优先邮箱和状态快照|
-|od2_control|6|6144|10 ms，控制准入、桌轴轮询、压力保护、档位/随动编排|
+|app_control|6|6144|10 ms，控制准入、桌轴轮询、压力保护、档位/随动编排|
 |ble_protocol|5|8192|RX 队列最多等待 20 ms，再推进响应、状态、解绑、Mesh、OTA；不是周期硬 RT|
 |usb_console|5|4096|阻塞/轮询 USB 输入，单一字节读者；文本与 D2 复用|
 |sys_notify|5|3072|入站或定时唤醒，空闲等待最长 1000 ms，共享发布分发|
@@ -343,11 +343,11 @@ ESP-IDF 自带 `esp_idf_size --archives` 分析 A 的 MAP；BSS、DATA 是归属
 | 行 | P | 栈 B | 名义基准/软预算 |
 |---|---:|---:|---|
 | m0603_link | 7 | 4096 | 10 ms，独立通信 |
-| od2_control | 6 | 6144 | 10 ms 绝对释放，每周期 4 次命令处理配额，急停例外 |
-| od2_fast | 5 | 8192 | 5 ms；Hand/Direct 每步 5000 us 诊断预算 |
+| app_control | 6 | 6144 | 10 ms 绝对释放，每周期 4 次命令处理配额，急停例外 |
+| app_fast | 5 | 8192 | 5 ms；Hand/Direct 每步 5000 us 诊断预算 |
 | usb_console | 5 | 4096 | 100 ms，D2 期限独立 |
 | tof_service | 4 | 4096 | 20 ms |
-| od2_bg | 3 | 8192 | 10 ms；OTA/Mesh/Prefs/tray_store 每步 10000 us 诊断预算 |
+| app_bg | 3 | 8192 | 10 ms；OTA/Mesh/Prefs/tray_store 每步 10000 us 诊断预算 |
 
 USB status 新增 control.cycle 的 cycles、max_gap_ms、max_lateness_ms、max_step_us、missed、overruns、quota_hits；池成员输出 budget_us/overruns。计数为当前启动代，控制步骤时长不含周期等待、命令处理和外部设备全部完成时间；相邻周期与迟到统计可反映调度延迟。软预算不是硬件 WCET。实测 BLE/OTA/Mesh 并发、控制周期 p99/max、各线程栈高水位和最低空闲堆前，不继续合并或缩栈。
 

@@ -1,11 +1,11 @@
 idf_component_register(
     SRCS
-        "od2_control.c"
-        "od2_command_traits.c"
-        "od2_control_settings.c"
-        "od2_command_history.c"
-        "od2_operation.c"
-        "od2_gear.c"
+        "app_control.c"
+        "command_traits.c"
+        "app_control_settings.c"
+        "command_history.c"
+        "operation.c"
+        "gear.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "."
     REQUIRES contracts

@@ -1,6 +1,6 @@
 # Keyboard 小桌板应用
 
-`od2_keyboard` 在初始化时注册唯一小桌板驱动，维护等待、回零、就绪、运动、外端极限、故障和手动限位恢复状态。
+`keyboard_service` 在初始化时注册唯一小桌板驱动，维护等待、回零、就绪、运动、外端极限、故障和手动限位恢复状态。
 
 设备快照使用 `idle_mode_verified` 表示设备已确认运动结束后的静止工作模式，未知时为 false；业务仍须独立检查所需原点、停稳、反馈新鲜度等条件。M0603 适配器将实际电流环确认映射到此字段，原速度环和电流环字段仍用于诊断与协议兼容。
 
@@ -12,4 +12,4 @@
 
 随动内收到 0 mm 使用独立运动请求，不进入上电回零校准；初始内收保留专用 `seek_retract_limit=true` 限位确认，TOF 后退使用普通位置容差，桌面停止后可保留原点并立即执行跟随外伸。
 
-遇阻灵敏度支持按四档间接配置：`od2_keyboard_handle()` 受理 `OD2_CMD_KEYBOARD_STALL_LEVEL`（值 1～4）后，用契约层的 `od2_keyboard_stall_level_raw()` 换算为母线电流遇阻阈值（一档 1000 raw 最灵敏、二档 1400 raw 默认、三档 1800 raw、四档 2200 raw 最钝），再走 `set_speed_loop_stall_bus_current_raw` 驱动回调写入电机参数表；`OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT` 同样写入母线阈值。本模块不解析具体驱动型号，也不新增持久化路径；档位经阈值参数随 NVS 一起保存，`od2_keyboard_snapshot_t.speed_loop_stall_level` 由 adapter 按当前母线阈值反查填写（0 表示现场自定义阈值）。
+遇阻灵敏度支持按四档间接配置：`keyboard_service_handle()` 受理 `APP_CMD_KEYBOARD_STALL_LEVEL`（值 1～4）后，用契约层的 `keyboard_service_stall_level_raw()` 换算为母线电流遇阻阈值（一档 1000 raw 最灵敏、二档 1400 raw 默认、三档 1800 raw、四档 2200 raw 最钝），再走 `set_speed_loop_stall_bus_current_raw` 驱动回调写入电机参数表；`APP_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT` 同样写入母线阈值。本模块不解析具体驱动型号，也不新增持久化路径；档位经阈值参数随 NVS 一起保存，`keyboard_service_snapshot_t.speed_loop_stall_level` 由 adapter 按当前母线阈值反查填写（0 表示现场自定义阈值）。

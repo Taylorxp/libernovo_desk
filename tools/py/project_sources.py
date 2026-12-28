@@ -2,7 +2,7 @@
 from pathlib import Path
 from hashlib import sha256
 
-# Upstream content carried by od2_ble fb06f62. Normalize checkout CRLF/LF only.
+# Upstream content carried by ble_access fb06f62. Normalize checkout CRLF/LF only.
 VENDOR_SOURCES = {
     "components/third_party/cjson/cJSON.c": "298581a04a36c0165da4b0aade235c23088cb2faa58651d720ea2f3706ed0b0d",
     "components/third_party/cjson/cJSON.h": "25b0145150d500498e4d209cec69c18c42cf818bffcc54690be3b895a2a16dee",

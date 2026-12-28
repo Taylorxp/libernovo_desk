@@ -1,10 +1,10 @@
 # 设备适配与采样
 
-[小桌板适配器](od2_m0603_driver_adapter.c)将 M0603 驱动映射为产品使用的设备操作接口，由 [main 组合根](../../../main/app_main.c)选择装配。帧编解码和通信邮箱在 [M0603 驱动](../../drivers/m0603/)；适配器不再创建通信线程。
+[小桌板适配器](m0603_device_adapter.c)将 M0603 驱动映射为产品使用的设备操作接口，由 [main 组合根](../../../main/app_main.c)选择装配。帧编解码和通信邮箱在 [M0603 驱动](../../drivers/m0603/)；适配器不再创建通信线程。
 
 ## TOF 采样服务
 
-`od2_tof_service` 以 20 ms 节拍轮询实际配置的 GP2AP04VT，并把厂商状态转换为 `od2_tof_slot_t` 快照。当前 `CONFIG_APP_TOF_SENSOR_COUNT=1`。
+`tof_service` 以 20 ms 节拍轮询实际配置的 GP2AP04VT，并把厂商状态转换为 `tof_slot_t` 快照。当前 `CONFIG_APP_TOF_SENSOR_COUNT=1`。
 
 单槽失败只使该槽样本无效，不阻塞其他槽或整机启动。快照同时包含实际槽数，跟随模块只遍历已安装槽位并按采样时间判断新鲜度。
 

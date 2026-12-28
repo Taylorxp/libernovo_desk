@@ -14,7 +14,7 @@ static const uint8_t static_oob_derivation_key_[] = {
 };
 
 /* 使用完整 UUID 计算摘要，仅输出协议要求的十六字节 Static OOB。 */
-bool od2_mesh_derive_static_oob(const uint8_t uuid[OD2_MESH_UUID_LENGTH], uint8_t oob[OD2_MESH_STATIC_OOB_LENGTH])
+bool app_mesh_derive_static_oob(const uint8_t uuid[APP_MESH_UUID_LENGTH], uint8_t oob[APP_MESH_STATIC_OOB_LENGTH])
 {
     return mesh_oob_port_compute(static_oob_derivation_key_, sizeof(static_oob_derivation_key_), uuid, oob);
 }

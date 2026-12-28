@@ -1,9 +1,10 @@
 '''Compare new actual mode and parameter-sync transitions to the pre-extraction driver.'''
 from pathlib import Path
+from legacy_names import rename_legacy_source
 import re,shutil,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[2]
 C=ROOT/'components';D=C/'drivers/m0603'
-baseline=subprocess.check_output(['git','-c',f'safe.directory={ROOT.as_posix()}','-C',str(ROOT),'show','02dc7df:components/drivers/m0603/drv_m0603b223_motor.c'],encoding='utf8')
+baseline=rename_legacy_source(subprocess.check_output(['git','-c',f'safe.directory={ROOT.as_posix()}','-C',str(ROOT),'show','02dc7df:components/drivers/m0603/drv_m0603b223_motor.c'],encoding='utf8'))
 def fun(n):
  m=re.search(r'^static[^;\n]*\b'+n+r'\([^;]*?\)\s*\{.*?^}',baseline,re.M|re.S)
  assert m,n;return m.group()
@@ -28,7 +29,7 @@ enum {MOTOR_HOMING_FAILED=5};
 static struct {
  old_motor_control_t control;
  drv_m0603b223_telemetry_t telemetry;
- od2_m0603_config_t config;
+ drv_m0603_config_t config;
  struct {unsigned phase;} homing;
  struct {bool fault_latched;} motion;
  struct {unsigned id_frames_pending;bool id_write_failed;uint32_t id_done_ms;int tx;} comm;

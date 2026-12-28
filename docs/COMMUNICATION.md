@@ -1,6 +1,6 @@
 # OD2 通信架构与运行契约
 
-**适用源码基线：`6923765`（第五轮维护性重构完成态）。** 本文是现行内部通信机制的主入口，不重新定义对外线协议。架构层级及依赖规则见 [ARCHITECTURE](ARCHITECTURE.md)，功能定位见 [FLOW_INDEX](FLOW_INDEX.md)，容量及板级参数见 [RESOURCES](RESOURCES.md)。[离线 HTML 阅读版](communication.html)。
+**行为基线：`6923765`（第五轮维护性重构完成态）。** 本文采用现行职责命名，是内部通信机制的主入口，不重新定义对外线协议；产品身份与旧协议字符串见 [命名规则](development/module_naming.md)。架构层级及依赖规则见 [ARCHITECTURE](ARCHITECTURE.md)，功能定位见 [FLOW_INDEX](FLOW_INDEX.md)，容量及板级参数见 [RESOURCES](RESOURCES.md)。[离线 HTML 阅读版](communication.html)。
 
 ## 1. 先分清四种“通信”
 
@@ -19,11 +19,11 @@ OD2 是**单写者、事件驱动的分层控制架构**，而不是全局 Pub/S
 
 ![命令与回执：接入、固定路由、业务受理、设备事实和 BLE SDK 结算](diagrams/command-flow.svg)
 
-1. 接入者解析并复制为 [od2_command_t](../components/common/contracts/include/od2_command_contract.h)，带命令、来源、参数及适用的关联标识。Hand/Mesh 特定效果以 intent_flags 表达；Core 不按传输来源决定业务。
-2. `od2_exchange_submit()` 给出类型化准入及本次启动内非零 trace_id（可选输出）；QUEUED 只说明有可用槽。带可靠 Direct 回执的命令通常先预留记录，急停有无回执降级例外。
-3. P6 Control Task 领取值，交给 [od2_control.c](../components/application/core/od2_control.c)，按 [显式命令归属](../components/application/core/od2_command_traits.c)、维护许可、设备就绪/反馈、已有动作及保护条件仲裁。
-4. Core/Domain 在 Control 上下文同步调用已注入的 [Device 端口](../components/common/contracts/include/od2_device_ports.h)。JCB35N 的设备端口返回实际调用结果；M0603 的期望/停止通过自己的 link mailbox 交给 P7 owner。端口成功或 UART TX 成功都不意味着机械到位。
-5. Control 产生 `od2_command_result_t`（业务受理/拒绝），对有终态契约的请求再产生 `od2_operation_outcome_t`（完成、取消、替换或故障等）；[od2_operation.c](../components/application/core/od2_operation.c) 以及档位、领域状态机以有效的新鲜反馈和契约判断。
+1. 接入者解析并复制为 [app_command_t](../components/common/contracts/include/app_command_contract.h)，带命令、来源、参数及适用的关联标识。Hand/Mesh 特定效果以 intent_flags 表达；Core 不按传输来源决定业务。
+2. `app_exchange_submit()` 给出类型化准入及本次启动内非零 trace_id（可选输出）；QUEUED 只说明有可用槽。带可靠 Direct 回执的命令通常先预留记录，急停有无回执降级例外。
+3. P6 Control Task 领取值，交给 [app_control.c](../components/application/core/app_control.c)，按 [显式命令归属](../components/application/core/command_traits.c)、维护许可、设备就绪/反馈、已有动作及保护条件仲裁。
+4. Core/Domain 在 Control 上下文同步调用已注入的 [Device 端口](../components/common/contracts/include/device_ports.h)。JCB35N 的设备端口返回实际调用结果；M0603 的期望/停止通过自己的 link mailbox 交给 P7 owner。端口成功或 UART TX 成功都不意味着机械到位。
+5. Control 产生 `app_command_result_t`（业务受理/拒绝），对有终态契约的请求再产生 `operation_outcome_t`（完成、取消、替换或故障等）；[operation.c](../components/application/core/operation.c) 以及档位、领域状态机以有效的新鲜反馈和契约判断。
 6. Direct 读取已保存回执，经分片发送游标、Host 固定帧槽交给 NimBLE SDK。完整匹配发送后结算记录。SDK_SETTLED 不意味着 App 已收到或消费；USB/D2 与 Mesh 没有这套可靠 Direct 回执契约。
 
 | 需要区别的阶段 | 首查证据 |
@@ -39,7 +39,7 @@ OD2 是**单写者、事件驱动的分层控制架构**，而不是全局 Pub/S
 
 ![固定路由与停止配额：同一命令区内隔离配额，独立回执与 Mesh](diagrams/routes.svg)
 
-源码：[公开接口](../components/application/exchange/include/od2_exchange.h)、[固定槽位和所有权](../components/application/exchange/od2_exchange.c)、[回执记录](../components/application/exchange/od2_receipts.c)。
+源码：[公开接口](../components/application/exchange/include/app_exchange.h)、[固定槽位和所有权](../components/application/exchange/app_exchange.c)、[回执记录](../components/application/exchange/app_receipts.c)。
 
 | 端点 | 生产者 → 消费者 | 容量 | 满、关闭、覆盖的语义 |
 |---|---|---|---|
@@ -72,16 +72,16 @@ OD2 是**单写者、事件驱动的分层控制架构**，而不是全局 Pub/S
 | JCB35N | 具体 Driver 处理 UART1 帧和反馈，经 Device adapter 输出设备状态 | 由 Control 推进 Desk 服务，原始码留在器件边界；有效、在线和新鲜度分别判断 |
 | TOF | P4 独立 I²C 采样；快照/时间，失败和无新帧分开 | Follow/非随动保护分别拥有滤波历史，不能共享可写滤波状态 |
 | 压力膜 | Control 上下文内经 Pressure Device 取得采样，Guard 拥有保护决策 | 基线、保护阶段、故障首因和真实样本有效；不能以 UI 读取替代保护 |
-| 业务投影 | Control 唯一发布 `od2_observation_t`（含设备状态/配置/保护值） | Direct、Hand、USB 读同一次投影；不同外设时间未必一致，不直接读可写 Core |
+| 业务投影 | Control 唯一发布 `app_observation_t`（含设备状态/配置/保护值） | Direct、Hand、USB 读同一次投影；不同外设时间未必一致，不直接读可写 Core |
 | 专用诊断 | 各 owner 发布只读带有效性的 DTO；Exchange 保存命令阶段 | 诊断只读复制，不引入新的硬件读写路径；诊断时间也不等于采样时间 |
 
-参考 [od2_observation.h](../components/common/contracts/include/od2_observation.h)、[Device 诊断契约](../components/common/contracts/include/od2_device_diagnostic_contract.h)、[M0603 mailbox](../components/drivers/m0603/m0603_link_mailbox.c)、[TOF 滤波](../components/application/domain_services/od2_tof_filter.c)、[Pressure Guard](../components/application/domain_services/od2_pressure_guard.c)。
+参考 [app_observation.h](../components/common/contracts/include/app_observation.h)、[Device 诊断契约](../components/common/contracts/include/device_diagnostic_contract.h)、[M0603 mailbox](../components/drivers/m0603/m0603_link_mailbox.c)、[TOF 滤波](../components/application/domain_services/tof_filter.c)、[Pressure Guard](../components/application/domain_services/pressure_guard.c)。
 
 ## 5. 两个共享池和 SDK：不把慢操作挪回控制域
 
 ![快慢共享池和单槽后台事务交换](diagrams/background.svg)
 
-P5 od2_fast 固定成员为 Hand → Direct，Hand 到期优先；Hand 10 ms，Direct 最小再次运行间隔 1 ms、基准轮询 5 ms，可被 RX 唤醒。每成员每轮有限一步，5 ms 单步软预算统计而不强制抢占。P3 od2_bg 固定顺序 OTA → Mesh → Prefs → tray_store，名义轮询 10 ms，10 ms 单步软预算；慢成员可能阻塞同组，不代表 Flash cache 或 SDK 资源不会影响 P6/P7。NimBLE Host 是 SDK 独立线程，不占这六个应用工作者的统计。
+P5 app_fast 固定成员为 Hand → Direct，Hand 到期优先；Hand 10 ms，Direct 最小再次运行间隔 1 ms、基准轮询 5 ms，可被 RX 唤醒。每成员每轮有限一步，5 ms 单步软预算统计而不强制抢占。P3 app_bg 固定顺序 OTA → Mesh → Prefs → tray_store，名义轮询 10 ms，10 ms 单步软预算；慢成员可能阻塞同组，不代表 Flash cache 或 SDK 资源不会影响 P6/P7。NimBLE Host 是 SDK 独立线程，不占这六个应用工作者的统计。
 
 | 跨上下文契约 | 状态/容量与 owner | 异常、完成 |
 |---|---|---|
@@ -91,13 +91,13 @@ P5 od2_fast 固定成员为 Hand → Direct，Hand 到期优先；Hand 10 ms，D
 | M0603 → tray_store | 电机配置独立不可变写入槽；P3 写原版本格式，P7 领完成 | P7 保持推进，不同步阻塞等待 Flash；运行时写屏蔽新普通运动、停止仍优先 |
 | Mesh SDK ↔ Access/bg | 原生回调与固定 hooks，按值发布连接/配网事实；慢组推进 Mesh tick 和 4 槽出站意图 | TID 仅在 Control 真正入队后登记；队列满可重试、冲突载荷不回复；去环由显式意图与代次，SDK 调用/空口/远端执行分别证明 |
 
-源码：[共享池成员表](../components/application/tasks/src/service_pool/od2_work_pool.c)、[Direct](../components/application/access/ble/od2_ble_protocol.c)、[Host](../components/services/network/od2_ble_host.c)、[OTA jobs](../components/application/access/ble/od2_ble_jobs.c)、[Mesh](../components/application/access/ble/od2_ble_mesh.c)、[Prefs](../components/application/preferences/od2_persist_jobs.c)、[电机配置 job](../components/drivers/m0603/m0603_config_jobs.c)。
+源码：[共享池成员表](../components/application/tasks/src/service_pool/app_work_pool.c)、[Direct](../components/application/access/ble/ble_direct_protocol.c)、[Host](../components/services/network/net_ble_host.c)、[OTA jobs](../components/application/access/ble/ble_ota_jobs.c)、[Mesh](../components/application/access/ble/ble_mesh.c)、[Prefs](../components/application/preferences/app_persist_jobs.c)、[电机配置 job](../components/drivers/m0603/m0603_config_jobs.c)。
 
 ### 5.1 OTA 与会话不是普通运动通信
 
 Control 根据真实新鲜设备反馈与保护状态决定维护准入，先关闭普通运动入口再授权：REQUESTED → GRANTED/DENIED → REVOKED → IDLE（由授权、撤销、释放实际状态决定，不是必经的线性序列）。紧停和压力保护保留；撤销后等待在途 SDK owner 释放，不能把撤销当作 Flash 已停止。OTA 网络接收、写入、设置启动槽、重启后镜像确认各是不同阶段。冷启动确认只更新旧 confirmed 键，不覆盖已持久化升级身份；元数据错误与 SDK 结果独立。
 
-BLE 解绑由 [od2_ble_unpair.c](../components/services/network/od2_ble_unpair.c) 管理阶段、generation、期限及取消；[会话 owner](../components/services/network/od2_ble_session.c) 管连接订阅等事实。断链与解绑代次更新在锁内，SDK/hooks/唤醒在锁外。不要把连接号复用当旧会话仍有效。
+BLE 解绑由 [net_ble_unpair.c](../components/services/network/net_ble_unpair.c) 管理阶段、generation、期限及取消；[会话 owner](../components/services/network/net_ble_session.c) 管连接订阅等事实。断链与解绑代次更新在锁内，SDK/hooks/唤醒在锁外。不要把连接号复用当旧会话仍有效。
 
 ## 6. 对外协议和内部契约的边界
 
@@ -112,7 +112,7 @@ BLE 解绑由 [od2_ble_unpair.c](../components/services/network/od2_ble_unpair.c
 
 ## 7. 追踪、错误定位与不变量
 
-[Trace 公开契约](../components/application/exchange/include/od2_trace.h) 的容量是 **32 个阶段事件，并非 32 个完整事务**。sequence 是启动内 64 位条目序号，trace_id 是启动内 32 位非零命令提交号，request_id 是协议关联号（可复用）。同一阶段 detail 必须按 stage 解读；不记录外部动作字符串和命令载荷。Direct 回执匹配 request_id + trace_id + 命令类型，并受会话代次约束；历史受理与真实终态分别保留，旧事件不得释放新记录。
+[Trace 公开契约](../components/application/exchange/include/app_trace.h) 的容量是 **32 个阶段事件，并非 32 个完整事务**。sequence 是启动内 64 位条目序号，trace_id 是启动内 32 位非零命令提交号，request_id 是协议关联号（可复用）。同一阶段 detail 必须按 stage 解读；不记录外部动作字符串和命令载荷。Direct 回执匹配 request_id + trace_id + 命令类型，并受会话代次约束；历史受理与真实终态分别保留，旧事件不得释放新记录。
 
 | 症状 | 先看 | 下一跳 |
 |---|---|---|

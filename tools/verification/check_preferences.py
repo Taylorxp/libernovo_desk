@@ -5,6 +5,7 @@ operation order, key type, lengths, value bytes, metadata and failures. An ESP32
 power failure or physical motion cannot be simulated by this test.
 """
 from pathlib import Path
+from legacy_names import rename_legacy_source, renamed
 import re
 import shutil
 import subprocess
@@ -52,9 +53,9 @@ HARNESS = r"""
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "od2_persist_jobs.h"
-#include "od2_app_stored.h"
-#include "od2_work_pool.h"
+#include "app_persist_jobs.h"
+#include "app_stored.h"
+#include "app_work_pool.h"
 #include "nvs.h"
 
 int lock_depth;
@@ -64,15 +65,15 @@ static unsigned used, io_calls, checks;
 static int open_error, init_results[2], init_calls, erase_result, erase_calls;
 static const char *ns, *fail_set, *fail_commit;
 static bool opened, writable;
-static od2_work_step_t dispatch;
-static od2_persist_request_t request_probe;
+static app_work_step_t dispatch;
+static app_persist_request_t request_probe;
 static void io(void) {
     assert(!lock_depth); ++io_calls;
 #ifndef REFERENCE
     if(dispatch) {
-        esp_err_t err; od2_persist_request_t out;
-        assert(!od2_persist_jobs_submit(&request_probe));  /* WRITING owns the single slot */
-        assert(!od2_persist_jobs_take(&out,&err)); ++checks;
+        esp_err_t err; app_persist_request_t out;
+        assert(!app_persist_jobs_submit(&request_probe));  /* WRITING owns the single slot */
+        assert(!app_persist_jobs_take(&out,&err)); ++checks;
     }
 #endif
 }
@@ -123,46 +124,46 @@ static void port_cases(void){
         assert(erase_calls==init_calls-1);
     }
     storage_backend_session_t session={0};
-    assert(storage_backend_commit(&session)==OD2_ERR_INVALID_ARG);storage_backend_close(&session);
-    assert(storage_backend_open(&session,"p",STORAGE_BACKEND_READ_WRITE)==OD2_OK);
+    assert(storage_backend_commit(&session)==APP_ERR_INVALID_ARG);storage_backend_close(&session);
+    assert(storage_backend_open(&session,"p",STORAGE_BACKEND_READ_WRITE)==APP_OK);
     const storage_backend_record_t r={.session=&session,.key_name="str"};
-    assert(storage_backend_set_string(&r,"v1")==OD2_OK && storage_backend_commit(&session)==OD2_OK);
+    assert(storage_backend_set_string(&r,"v1")==APP_OK && storage_backend_commit(&session)==APP_OK);
     storage_backend_close(&session);assert(!session.opened);record_t *v=lookup("str");
     assert(v && v->type=='s' && v->n==3 && !memcmp(v->bytes,"v1",3));
 }
 #endif
-#include "od2_m0603_config.c"
+#include "drv_m0603_config.c"
 #include "legacy_records.inc"
 
-bool od2_work_pool_bind(od2_work_slot_t id,od2_work_step_t step){
-    assert(id==OD2_WORK_PREFS && step && !lock_depth);if(dispatch)return false;dispatch=step;return true;}
-void od2_work_pool_kick(void){assert(!lock_depth);}
-void od2_work_pool_unbind(od2_work_slot_t id){assert(!lock_depth && id==OD2_WORK_PREFS);dispatch=NULL;}
+bool app_work_pool_bind(app_work_slot_t id,app_work_step_t step){
+    assert(id==APP_WORK_PREFS && step && !lock_depth);if(dispatch)return false;dispatch=step;return true;}
+void app_work_pool_kick(void){assert(!lock_depth);}
+void app_work_pool_unbind(app_work_slot_t id){assert(!lock_depth && id==APP_WORK_PREFS);dispatch=NULL;}
 
 #ifdef REFERENCE
 #include "old_pressure.inc"
-static esp_err_t transact(od2_persist_request_t r) {
+static esp_err_t transact(app_persist_request_t r) {
     switch(r.type) {
-    case OD2_CMD_KEYBOARD_SPEED: return od2_app_stored_save_speed(r.value);
-    case OD2_CMD_FOLLOW_SAFE_DISTANCE: return od2_app_stored_save_follow_safe_distance((uint8_t)r.value);
-    case OD2_CMD_FOLLOW_HEIGHT_DELTA: return od2_app_stored_save_follow_height_delta(r.value);
-    case OD2_CMD_DESK_SPEED_LIMIT: return od2_app_stored_save_desk_speed_limit((uint8_t)r.value);
-    case OD2_CMD_DESK_RUN_SPEED: return od2_app_stored_save_desk_run_speed((uint8_t)r.value);
-    case OD2_CMD_DESK_GEAR_SAVE: return od2_app_stored_save_gears(r.heights,r.positions);
-    case OD2_CMD_PRESSURE_LEVEL: return old_pressure(r.value);
+    case APP_CMD_KEYBOARD_SPEED: return app_stored_save_speed(r.value);
+    case APP_CMD_FOLLOW_SAFE_DISTANCE: return app_stored_save_follow_safe_distance((uint8_t)r.value);
+    case APP_CMD_FOLLOW_HEIGHT_DELTA: return app_stored_save_follow_height_delta(r.value);
+    case APP_CMD_DESK_SPEED_LIMIT: return app_stored_save_desk_speed_limit((uint8_t)r.value);
+    case APP_CMD_DESK_RUN_SPEED: return app_stored_save_desk_run_speed((uint8_t)r.value);
+    case APP_CMD_DESK_GEAR_SAVE: return app_stored_save_gears(r.heights,r.positions);
+    case APP_CMD_PRESSURE_LEVEL: return old_pressure(r.value);
     default: return ESP_ERR_NOT_SUPPORTED;
     }
 }
 #else
-static esp_err_t transact(od2_persist_request_t r) {
-    od2_persist_request_t in=r,out={0}; esp_err_t error=123; const unsigned before=io_calls;
-    assert(od2_persist_jobs_submit(&in)); memset(&in,0,sizeof(in));
-    assert(!od2_persist_jobs_submit(&request_probe)); assert(!od2_persist_jobs_take(&out,&error));
+static esp_err_t transact(app_persist_request_t r) {
+    app_persist_request_t in=r,out={0}; esp_err_t error=123; const unsigned before=io_calls;
+    assert(app_persist_jobs_submit(&in)); memset(&in,0,sizeof(in));
+    assert(!app_persist_jobs_submit(&request_probe)); assert(!app_persist_jobs_take(&out,&error));
     assert(before==io_calls); dispatch(123); const unsigned after=io_calls; dispatch(124); assert(io_calls==after);
-    assert(!od2_persist_jobs_submit(&request_probe)); assert(od2_persist_jobs_take(&out,&error));
+    assert(!app_persist_jobs_submit(&request_probe)); assert(app_persist_jobs_take(&out,&error));
     assert(out.type==r.type && out.value==r.value);
     assert(!memcmp(out.heights,r.heights,sizeof(out.heights)) && !memcmp(out.positions,r.positions,sizeof(out.positions)));
-    assert(!od2_persist_jobs_take(&in,&error)); return error;
+    assert(!app_persist_jobs_take(&in,&error)); return error;
 }
 #endif
 int main(int argc,char **argv) {
@@ -175,34 +176,34 @@ int main(int argc,char **argv) {
     }
     (void)request_probe;(void)checks;
 #ifndef REFERENCE
-    assert(!od2_persist_jobs_submit(&request_probe)); assert(od2_persist_jobs_start());dispatch=od2_persist_jobs_step;
-    assert(!od2_persist_jobs_submit(NULL)); assert(!od2_persist_jobs_take(NULL,NULL));
+    assert(!app_persist_jobs_submit(&request_probe)); assert(app_persist_jobs_start());dispatch=app_persist_jobs_step;
+    assert(!app_persist_jobs_submit(NULL)); assert(!app_persist_jobs_take(NULL,NULL));
 #endif
-    const od2_command_type_t types[]={OD2_CMD_KEYBOARD_SPEED,OD2_CMD_FOLLOW_SAFE_DISTANCE,OD2_CMD_FOLLOW_HEIGHT_DELTA,
-        OD2_CMD_DESK_SPEED_LIMIT,OD2_CMD_DESK_RUN_SPEED,OD2_CMD_DESK_GEAR_SAVE,OD2_CMD_PRESSURE_LEVEL};
-    const uint16_t values[]={150,OD2_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM+1,110,2,3,0,470};
+    const app_command_type_t types[]={APP_CMD_KEYBOARD_SPEED,APP_CMD_FOLLOW_SAFE_DISTANCE,APP_CMD_FOLLOW_HEIGHT_DELTA,
+        APP_CMD_DESK_SPEED_LIMIT,APP_CMD_DESK_RUN_SPEED,APP_CMD_DESK_GEAR_SAVE,APP_CMD_PRESSURE_LEVEL};
+    const uint16_t values[]={150,APP_KEYBOARD_FOLLOW_SAFE_DISTANCE_DEFAULT_MM+1,110,2,3,0,470};
     for(unsigned i=0;i<7;i++){
-        od2_persist_request_t r={.type=types[i],.value=values[i],.heights={645,790,1000,1220},
+        app_persist_request_t r={.type=types[i],.value=values[i],.heights={645,790,1000,1220},
                                 .positions={0.0f,5.5f,111.5f,225.0f}};
         assert(transact(r)==ESP_OK);
     }
-    od2_persist_request_t p={.type=OD2_CMD_PRESSURE_LEVEL,.value=505};
+    app_persist_request_t p={.type=APP_CMD_PRESSURE_LEVEL,.value=505};
     fail_set="delta"; assert(transact(p)==-70); fail_set=NULL;
     fail_commit="delta"; assert(transact(p)==-71); fail_commit=NULL;
     ns="od2_press";record_t *a=lookup("delta");uint16_t d;assert(a&&a->type=='w'&&a->n==sizeof(d));
     memcpy(&d,a->bytes,sizeof(d));assert(d==470);
     /* Value and modification metadata are two A commits, not magically atomic. */
-    od2_persist_request_t speed={.type=OD2_CMD_KEYBOARD_SPEED,.value=155};
+    app_persist_request_t speed={.type=APP_CMD_KEYBOARD_SPEED,.value=155};
     fail_commit="config_meta";assert(transact(speed)==-71); fail_commit=NULL;
     ns="od2_prefs";a=lookup("tray_speed");memcpy(&d,a->bytes,sizeof(d));assert(d==155);
     speed.value=156; assert(transact(speed)==ESP_OK);
-    p.type=OD2_CMD_DESK_GEAR_SAVE; p.heights[0]=400; unsigned n=io_calls;
+    p.type=APP_CMD_DESK_GEAR_SAVE; p.heights[0]=400; unsigned n=io_calls;
     assert(transact(p)==ESP_ERR_INVALID_ARG && io_calls==n);
-    p.type=OD2_CMD_STATE_QUERY; assert(transact(p)==ESP_ERR_NOT_SUPPORTED);
+    p.type=APP_CMD_STATE_QUERY; assert(transact(p)==ESP_ERR_NOT_SUPPORTED);
     assert(!opened);
 #ifndef REFERENCE
-    assert(checks>0);od2_persist_jobs_stop();assert(!od2_persist_jobs_submit(&p));
-    assert(od2_persist_jobs_start());od2_persist_jobs_stop();
+    assert(checks>0);app_persist_jobs_stop();assert(!app_persist_jobs_submit(&p));
+    assert(app_persist_jobs_start());app_persist_jobs_stop();
 #endif
     return 0;
 }
@@ -219,9 +220,9 @@ with tempfile.TemporaryDirectory(prefix="od2-prefs-") as td:
     pairs = [("od2_AppStored", "od2_app_stored"), ("od2_config_store", "od2_config_store")]
     for component, unit in pairs:
         for loc, ext in [("include", "h"), ("src", "c")]:
-            (t / "old" / f"{unit}.{ext}").write_bytes(original(f"applications/{component}/{loc}/{unit}.{ext}"))
-    (t / "old/od2_persistence_contract.h").write_text(find("od2_persistence_contract.h").read_text(encoding="utf-8").replace('#include "od2_command_contract.h"', '#include "od2_contracts.h"').replace('#include "od2_product_limits.h"', ""), encoding="utf-8")
-    (t / "old/od2_contracts.h").write_bytes(original("applications/od2_contracts/include/od2_contracts.h"))
+            (t / "old" / f"{renamed(unit)}.{ext}").write_text(rename_legacy_source(original(f"applications/{component}/{loc}/{unit}.{ext}").decode("utf-8")), encoding="utf-8")
+    (t / "old/app_persistence_contract.h").write_text(find("app_persistence_contract.h").read_text(encoding="utf-8").replace('#include "app_command_contract.h"', '#include "app_contracts_legacy.h"').replace('#include "app_product_limits.h"', ""), encoding="utf-8")
+    (t / "old/app_contracts_legacy.h").write_text(rename_legacy_source(original("applications/od2_contracts/include/od2_contracts.h").decode("utf-8")), encoding="utf-8")
     pressure = original("applications/od2_pressure_guard/src/od2_pressure_guard.c").decode("utf-8")
     region = re.search(r'nvs_handle_t handle = 0;\s*esp_err_t error = nvs_open\(PRESSURE_FILM_NVS_NAMESPACE, NVS_READWRITE, &handle\);.*?nvs_close\(handle\);\s*}', pressure, re.S)
     if not region:
@@ -231,15 +232,15 @@ with tempfile.TemporaryDirectory(prefix="od2-prefs-") as td:
     (t / "old_pressure.inc").write_text("\n".join(names) + "\nstatic esp_err_t old_pressure(uint16_t delta_raw){\n" +
                                        region.group() + "\nreturn error;}\n", encoding="utf-8")
     # Fixtures come from frozen A declarations, independent of the current production layout.
-    old_motor = original("drivers/od2_m0603/od2_m0603_config.c").decode("utf-8")
-    (t / "old/od2_m0603_config.c").write_text(old_motor,encoding="utf-8")
-    (t / "old/od2_m0603_config.h").write_bytes(original("drivers/od2_m0603/include/od2_m0603_config.h"))
+    old_motor = rename_legacy_source(original("drivers/od2_m0603/od2_m0603_config.c").decode("utf-8"))
+    (t / "old/drv_m0603_config.c").write_text(old_motor,encoding="utf-8")
+    (t / "old/drv_m0603_config.h").write_text(rename_legacy_source(original("drivers/od2_m0603/include/od2_m0603_config.h").decode("utf-8")), encoding="utf-8")
     fixtures = []
     for rev in (2,3,11):
         fields = re.search(r"typedef struct m0603_config_v"+str(rev)+r" \{(.*?)\} m0603_config_v",old_motor,re.S)[1]
         names = re.findall(r"\b(?:u?int(?:8|16|32)_t)\s+(\w+)",fields)
         assert len(names) >= 15
-        lines = [f"static void seed_v{rev}(unsigned ver,const od2_m0603_config_t *d){{",
+        lines = [f"static void seed_v{rev}(unsigned ver,const drv_m0603_config_t *d){{",
                  f"m0603_stored_config_v{rev}_t v;memset(&v,0,sizeof(v));",
                  "v.magic=M0603_CONFIG_MAGIC;v.version=ver;v.size=sizeof(v.config);"]
         for k in names:
@@ -258,35 +259,35 @@ static void seed(const void*p,size_t n){
 }
 """ + "\n".join(fixtures) + """
 static void motor_cases(void){
-    od2_m0603_config_t cfg,d;od2_m0603_config_set_defaults(&d);
-    assert(od2_m0603_config_load(&cfg)==ESP_ERR_NVS_NOT_FOUND && !opened);
-    open_error=-82;assert(od2_m0603_config_load(&cfg)==-82 && !opened);open_error=0;
+    drv_m0603_config_t cfg,d;drv_m0603_config_set_defaults(&d);
+    assert(drv_m0603_config_load(&cfg)==ESP_ERR_NVS_NOT_FOUND && !opened);
+    open_error=-82;assert(drv_m0603_config_load(&cfg)==-82 && !opened);open_error=0;
     for(unsigned v=2;v<=13;v++){
         if(v<=2)seed_v2(v,&d);else if(v<=6)seed_v3(v,&d);else if(v<=11)seed_v11(v,&d);
         else{m0603_stored_config_t r={0};r.config=d;r.version=v;r.magic=M0603_CONFIG_MAGIC;
             r.size=sizeof(d);r.checksum=config_checksum(&r.config);seed(&r,sizeof(r));}
         unsigned before=io_calls;memset(&cfg,0,sizeof(cfg));
-        assert(od2_m0603_config_load(&cfg)==ESP_OK && !opened && od2_m0603_config_validate(&cfg));
+        assert(drv_m0603_config_load(&cfg)==ESP_OK && !opened && drv_m0603_config_validate(&cfg));
         assert(io_calls-before==(v<13?7U:3U));
         const unsigned char*raw=(const unsigned char*)&cfg;printf("loaded %u ",v);
         for(size_t i=0;i<sizeof(cfg);i++)printf("%02x",raw[i]);puts("");
     }
-    db[0].bytes[0]^=0xff;assert(od2_m0603_config_load(&cfg)==ESP_ERR_INVALID_VERSION);
-    db[0].type='s';assert(od2_m0603_config_load(&cfg)==-73);db[0].type='b';
-    db[0].n=sizeof(m0603_stored_config_t)+1;assert(od2_m0603_config_load(&cfg)==-74);
+    db[0].bytes[0]^=0xff;assert(drv_m0603_config_load(&cfg)==ESP_ERR_INVALID_VERSION);
+    db[0].type='s';assert(drv_m0603_config_load(&cfg)==-73);db[0].type='b';
+    db[0].n=sizeof(m0603_stored_config_t)+1;assert(drv_m0603_config_load(&cfg)==-74);
     /* Preserve A's migration rule: old value still applies in RAM when write-back fails. */
-    seed_v2(2,&d);fail_commit="config";assert(od2_m0603_config_load(&cfg)==ESP_OK && !opened);fail_commit=NULL;
+    seed_v2(2,&d);fail_commit="config";assert(drv_m0603_config_load(&cfg)==ESP_OK && !opened);fail_commit=NULL;
 }
 """
     (t / "legacy_records.inc").write_text(legacy,encoding="utf-8")
     outputs, motor_outputs = {}, {}
     for reference in (True, False):
         includes = [t] + ([t / "old"] if reference else [])
-        includes += [find(h).parent for h in ["od2_persist_jobs.h","od2_work_pool.h","od2_app_stored.h",
-                                               "od2_config_store.h","od2_contracts.h","od2_status.h","od2_m0603_config.h","osal_api.h"]]
-        includes.append(find("od2_m0603_config.c").parent)
-        files = [t / "old" / f"{name}.c" for _,name in pairs] if reference else [
-            find("od2_persist_jobs.c"),find("od2_app_stored.c"),find("od2_config_store.c"),find("storage_backend_nvs.c")]
+        includes += [find(h).parent for h in ["app_persist_jobs.h","app_work_pool.h","app_stored.h",
+                                               "config_store.h","app_contracts_legacy.h","app_status.h","drv_m0603_config.h","osal_api.h"]]
+        includes.append(find("drv_m0603_config.c").parent)
+        files = [t / "old" / f"{renamed(name)}.c" for _,name in pairs] if reference else [
+            find("app_persist_jobs.c"),find("app_stored.c"),find("config_store.c"),find("storage_backend_nvs.c")]
         exe = t / ("reference.exe" if reference else "current.exe")
         subprocess.run([CC,"-std=c11","-Wall","-Wextra","-Werror","-Wno-misleading-indentation"] +
                        (["-DREFERENCE"] if reference else []) +

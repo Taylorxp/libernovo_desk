@@ -13,8 +13,8 @@ typedef enum config_job_phase {
 static struct {
     config_job_phase_t phase;
     bool               open;
-    od2_m0603_config_t snapshot;
-    od2_status_t       result;
+    drv_m0603_config_t snapshot;
+    app_status_t       result;
     void (*wake_)(void);
 } job_;
 static osal_critical_t lock_ = OSAL_CRITICAL_INITIALIZER;
@@ -45,7 +45,7 @@ void m0603_config_jobs_stop(void)
     osal_critical_exit(&lock_);
 }
 
-bool m0603_config_jobs_submit(const od2_m0603_config_t *snapshot)
+bool m0603_config_jobs_submit(const drv_m0603_config_t *snapshot)
 {
     if (!snapshot)
         return false;
@@ -73,14 +73,14 @@ void m0603_config_jobs_step(uint32_t now_ms)
     if (!claimed)
         return;
     /* ACTIVE 时 submit/stop 不会覆盖独占快照，因此无需二次复制或跨 SDK 持锁。 */
-    const od2_status_t result = od2_m0603_config_save(&job_.snapshot);
+    const app_status_t result = drv_m0603_config_save(&job_.snapshot);
     osal_critical_enter(&lock_);
     job_.result = result;
     job_.phase  = CONFIG_JOB_DONE;
     osal_critical_exit(&lock_);
 }
 
-bool m0603_config_jobs_take(od2_status_t *result)
+bool m0603_config_jobs_take(app_status_t *result)
 {
     if (!result)
         return false;

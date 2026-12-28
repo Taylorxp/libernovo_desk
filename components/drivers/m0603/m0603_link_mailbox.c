@@ -15,24 +15,24 @@ static bool can_replace(const link_command_t *old, const link_command_t *next)
             old->motion.cycle_id == next->motion.cycle_id);
 }
 
-od2_status_t m0603_link_mailbox_submit(m0603_link_mailbox_t *mailbox, const link_command_t *command, bool urgent)
+app_status_t m0603_link_mailbox_submit(m0603_link_mailbox_t *mailbox, const link_command_t *command, bool urgent)
 {
     if (urgent) {
         if (command->type != LINK_COMMAND_STOP && command->type != LINK_COMMAND_EMERGENCY_STOP)
-            return OD2_ERR_INVALID_ARG;
+            return APP_ERR_INVALID_ARG;
         /* 普通停车不能降级已经等待执行的紧急停车。 */
         if (mailbox->urgent.type != LINK_COMMAND_EMERGENCY_STOP)
             mailbox->urgent = *command;
         if (motion_intent(mailbox->normal.type))
             mailbox->normal = (link_command_t){ 0 };
-        return OD2_OK;
+        return APP_OK;
     }
     if (mailbox->stop_active || mailbox->urgent.type != LINK_COMMAND_NONE)
-        return OD2_ERR_INVALID_STATE;
+        return APP_ERR_INVALID_STATE;
     if (mailbox->normal.type != LINK_COMMAND_NONE && !can_replace(&mailbox->normal, command))
-        return OD2_ERR_NOT_FINISHED;
+        return APP_ERR_NOT_FINISHED;
     mailbox->normal = *command;
-    return OD2_OK;
+    return APP_OK;
 }
 
 link_command_t m0603_link_mailbox_take(m0603_link_mailbox_t *mailbox, bool only_stop)

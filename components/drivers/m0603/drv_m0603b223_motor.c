@@ -9,6 +9,7 @@
 #include "app_contracts.h"
 #include "app_log.h"
 #include "bsp_tray.h"
+#include "drv_m0603_config.h"
 #include "m0603_assist.h"
 #include "m0603_config_sync.h"
 #include "m0603_feedback.h"
@@ -17,7 +18,6 @@
 #include "m0603_motion.h"
 #include "m0603_transport.h"
 #include "m0603b223_proto.h"
-#include "od2_m0603_config.h"
 
 #define MOTOR_ID              1U
 #define POSITION_QUERY_MS     20U
@@ -94,7 +94,7 @@ typedef struct motor_tuning {
 
 typedef struct motor_state {
     bool                      initialized;
-    od2_m0603_config_t        config;
+    drv_m0603_config_t        config;
     motor_comm_t              comm;
     motor_control_t           control;
     motor_config_sync_t       config_sync;
@@ -1159,9 +1159,9 @@ bool drv_m0603b223_motor_init(void)
         return false;
     }
     memset(&motor_, 0, sizeof(motor_));
-    const od2_status_t config_error = od2_m0603_config_load(&motor_.config);
-    if (config_error != OD2_OK) {
-        APP_LOGW(TAG, "Motor config not loaded, using defaults: %s", od2_status_name(config_error));
+    const app_status_t config_error = drv_m0603_config_load(&motor_.config);
+    if (config_error != APP_OK) {
+        APP_LOGW(TAG, "Motor config not loaded, using defaults: %s", app_status_name(config_error));
     }
     /* 打印生效的母线电流遇阻阈值，便于核对 NVS 迁移和实机标定结果。 */
     APP_LOGI(
@@ -1703,7 +1703,7 @@ bool drv_m0603b223_motor_set_speed_pi(uint8_t segment, bool integral, uint32_t v
         .action   = M0603B223_SPEED_PI_WRITE,
     };
     if (!motor_.initialized || !motor_.config_sync.config_sync_done || motor_.config_sync.config_sync_failed ||
-        segment >= OD2_M0603_SPEED_PI_SEGMENTS || (integral && value > UINT16_MAX)) {
+        segment >= DRV_M0603_SPEED_PI_SEGMENTS || (integral && value > UINT16_MAX)) {
         return false;
     }
     uint32_t      *target     = integral ? NULL : &motor_.config.speed_p_num[segment];
@@ -1723,8 +1723,8 @@ bool drv_m0603b223_motor_set_speed_pi(uint8_t segment, bool integral, uint32_t v
         }
         return false;
     }
-    const uint32_t modified_bit = integral ? UINT32_C(1) << (OD2_M0603_USER_MODIFIED_SPEED_I_BASE + segment)
-                                           : UINT32_C(1) << (OD2_M0603_USER_MODIFIED_SPEED_P_BASE + segment);
+    const uint32_t modified_bit = integral ? UINT32_C(1) << (DRV_M0603_USER_MODIFIED_SPEED_I_BASE + segment)
+                                           : UINT32_C(1) << (DRV_M0603_USER_MODIFIED_SPEED_P_BASE + segment);
     motor_.config.user_modified_mask |= modified_bit;
     motor_.tuning.active = false;
     motor_.tuning.logged = true;
@@ -1741,11 +1741,11 @@ bool drv_m0603b223_motor_reset_speed_pi(void)
     if (!safe_to_reset) {
         return false;
     }
-    od2_m0603_config_t defaults = { 0 };
-    od2_m0603_config_set_defaults(&defaults);
+    drv_m0603_config_t defaults = { 0 };
+    drv_m0603_config_set_defaults(&defaults);
     memcpy(motor_.config.speed_p_num, defaults.speed_p_num, sizeof(defaults.speed_p_num));
     memcpy(motor_.config.speed_i_num, defaults.speed_i_num, sizeof(defaults.speed_i_num));
-    motor_.config.user_modified_mask &= OD2_M0603_USER_MODIFIED_PARAM_MASK;
+    motor_.config.user_modified_mask &= DRV_M0603_USER_MODIFIED_PARAM_MASK;
     reset_config_sync_state();
     motor_.tuning.active = false;
     motor_.tuning.logged = true;
@@ -1753,7 +1753,7 @@ bool drv_m0603b223_motor_reset_speed_pi(void)
     return true;
 }
 
-bool drv_m0603b223_motor_get_config(od2_m0603_config_t *config)
+bool drv_m0603b223_motor_get_config(drv_m0603_config_t *config)
 {
     if (!motor_.initialized || config == NULL) {
         return false;
@@ -1762,9 +1762,9 @@ bool drv_m0603b223_motor_get_config(od2_m0603_config_t *config)
     return true;
 }
 
-bool drv_m0603b223_motor_set_config_param(od2_m0603_config_param_t param, int32_t value)
+bool drv_m0603b223_motor_set_config_param(drv_m0603_config_param_t param, int32_t value)
 {
-    if (!motor_.initialized || !od2_m0603_config_set_param(&motor_.config, param, value)) {
+    if (!motor_.initialized || !drv_m0603_config_set_param(&motor_.config, param, value)) {
         return false;
     }
     APP_LOGI(TAG, "Motor config changed: param=%u value=%ld", (unsigned int)param, (long)value);
@@ -1778,7 +1778,7 @@ bool drv_m0603b223_motor_reset_config(void)
     if (!safe_to_reset) {
         return false;
     }
-    od2_m0603_config_set_defaults(&motor_.config);
+    drv_m0603_config_set_defaults(&motor_.config);
     reset_config_sync_state();
     motor_.tuning.active = false;
     motor_.tuning.logged = true;
@@ -1786,7 +1786,7 @@ bool drv_m0603b223_motor_reset_config(void)
     return true;
 }
 
-bool drv_m0603b223_motor_save_snapshot(od2_m0603_config_t *snapshot)
+bool drv_m0603b223_motor_save_snapshot(drv_m0603_config_t *snapshot)
 {
     const bool safe_to_save = snapshot && motor_.initialized && motor_.homing.phase == MOTOR_HOMING_DONE &&
                               motor_.config_sync.config_sync_done && !motor_.config_sync.config_sync_failed &&

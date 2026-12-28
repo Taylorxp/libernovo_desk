@@ -139,18 +139,18 @@ def architecture():
 
 def tasks():
     d = Diagram("tasks", "六个应用工作者 · 快慢隔离", "静态任务表是唯一资源配置；SDK Host 另计，基准周期不等于执行时间。", 560)
-    d.box(30, 90, 1040, 70, "od2_task_table + Tasks manager", ("固定栈 / TCB / 入口 / 优先级 / 周期 / 生命周期",), "infra")
+    d.box(30, 90, 1040, 70, "app_task_table + Tasks manager", ("固定栈 / TCB / 入口 / 优先级 / 周期 / 生命周期",), "infra")
     for x in (150, 420, 680, 950):
         d.arrow(f"M{x} 160 V205", "infra", animated=False)
     d.box(25, 205, 250, 87, "P7  m0603_link", ("10 ms · 4096 B", "UART / 回零 / 反馈"), "device")
-    d.box(290, 205, 250, 87, "P6  od2_control", ("10 ms · 6144 B", "仲裁 / 保护 / 终态"), "control")
+    d.box(290, 205, 250, 87, "P6  app_control", ("10 ms · 6144 B", "仲裁 / 保护 / 终态"), "control")
     d.box(555, 205, 250, 87, "P5  usb_console", ("100 ms · 4096 B", "CLI / D2"), "access")
     d.box(820, 205, 250, 87, "P4  tof_service", ("20 ms · 4096 B", "独立 I²C 采样"), "device")
-    d.panel(25, 325, 510, 155, "P5  od2_fast · 5 ms 基准 · 8192 B", "access")
+    d.panel(25, 325, 510, 155, "P5  app_fast · 5 ms 基准 · 8192 B", "access")
     d.box(40, 365, 220, 75, "Hand", ("10 ms，优先到期扫描",), "access")
     d.box(300, 365, 220, 75, "Direct", ("按步处理 RX / TX",), "network")
     d.arrow("M260 400 H300", "access")
-    d.panel(550, 325, 520, 155, "P3  od2_bg · 10 ms 基准 · 8192 B", "infra")
+    d.panel(550, 325, 520, 155, "P3  app_bg · 10 ms 基准 · 8192 B", "infra")
     for i, title in enumerate(("OTA", "Mesh", "Prefs", "tray_store")):
         d.box(563+125*i, 365, 117, 70, title, ("单步",), "infra")
         if i < 3:
@@ -163,7 +163,7 @@ def command_flow():
     d = Diagram("command-flow", "命令受理、执行终态和回执是不同事实", "以 BLE Direct 有可靠回执的普通运动命令为例；不是所有入口都有回执或动作终态。", 550)
     xs = (25, 240, 455, 670, 885)
     names = [
-        ("1 接入映射", ("Direct / Access", "od2_command_t"), "access"),
+        ("1 接入映射", ("Direct / Access", "app_command_t"), "access"),
         ("2 ADMISSION", ("Exchange 静态准入", "QUEUED ≠ 受理"), "access"),
         ("3 CONTROL_RESULT", ("P6 Core 门禁", "接受 / 拒绝"), "control"),
         ("4 设备执行", ("Domain / Device", "Driver 自有状态"), "device"),
@@ -243,7 +243,7 @@ def background():
         d.box(327+112*i, 132, 105, 66, title, (), "infra")
         if i < 3:
             d.arrow(f"M{432+112*i} 165 H{439+112*i}", "infra")
-    d.box(835, 105, 240, 95, "P3 od2_bg", ("OTA / Mesh / Prefs", "tray_store", "每成员有限一步"), "infra")
+    d.box(835, 105, 240, 95, "P3 app_bg", ("OTA / Mesh / Prefs", "tray_store", "每成员有限一步"), "infra")
     d.arrow("M265 150 H315", "access")
     d.arrow("M785 150 H835", "infra")
     d.box(835, 280, 240, 85, "SDK / Storage", ("Flash / NVS / Mesh", "调用可能等待"), "network")

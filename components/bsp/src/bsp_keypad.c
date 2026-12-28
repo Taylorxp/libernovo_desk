@@ -12,25 +12,25 @@
 
 bool bsp_keypad_init(void)
 {
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, 1);
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, 1);
+    (void)gpio_set_level(APP_HAND_DIO_GPIO, 1);
+    (void)gpio_set_level(APP_HAND_CLK_GPIO, 1);
     const gpio_config_t dio_config = {
-        .pin_bit_mask = 1ULL << OD2_HAND_DIO_GPIO,
+        .pin_bit_mask = 1ULL << APP_HAND_DIO_GPIO,
         .mode         = GPIO_MODE_INPUT_OUTPUT_OD,
         .pull_up_en   = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type    = GPIO_INTR_DISABLE,
     };
     const gpio_config_t clk_config = {
-        .pin_bit_mask = 1ULL << OD2_HAND_CLK_GPIO,
+        .pin_bit_mask = 1ULL << APP_HAND_CLK_GPIO,
         .mode         = GPIO_MODE_OUTPUT_OD,
         .pull_up_en   = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type    = GPIO_INTR_DISABLE,
     };
     if (gpio_config(&dio_config) != ESP_OK || gpio_config(&clk_config) != ESP_OK) {
-        (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
-        (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
+        (void)gpio_reset_pin(APP_HAND_CLK_GPIO);
+        (void)gpio_reset_pin(APP_HAND_DIO_GPIO);
         return false;
     }
     return true;
@@ -38,23 +38,23 @@ bool bsp_keypad_init(void)
 
 void bsp_keypad_deinit(void)
 {
-    (void)gpio_reset_pin(OD2_HAND_CLK_GPIO);
-    (void)gpio_reset_pin(OD2_HAND_DIO_GPIO);
+    (void)gpio_reset_pin(APP_HAND_CLK_GPIO);
+    (void)gpio_reset_pin(APP_HAND_DIO_GPIO);
 }
 
 void bsp_keypad_dio(bool high)
 {
-    (void)gpio_set_level(OD2_HAND_DIO_GPIO, high ? 1 : 0);
+    (void)gpio_set_level(APP_HAND_DIO_GPIO, high ? 1 : 0);
 }
 
 void bsp_keypad_clk(bool high)
 {
-    (void)gpio_set_level(OD2_HAND_CLK_GPIO, high ? 1 : 0);
+    (void)gpio_set_level(APP_HAND_CLK_GPIO, high ? 1 : 0);
 }
 
 bool bsp_keypad_dio_high(void)
 {
-    return gpio_get_level(OD2_HAND_DIO_GPIO) != 0;
+    return gpio_get_level(APP_HAND_DIO_GPIO) != 0;
 }
 
 void bsp_keypad_delay_us(uint32_t us)

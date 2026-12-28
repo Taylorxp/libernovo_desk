@@ -9,8 +9,8 @@
 
 static const bsp_uart_config_t desk_uart_ = {
     .port      = UART_NUM_1,
-    .tx_gpio   = OD2_DESK_UART_TX_GPIO,
-    .rx_gpio   = OD2_DESK_UART_RX_GPIO,
+    .tx_gpio   = APP_DESK_UART_TX_GPIO,
+    .rx_gpio   = APP_DESK_UART_RX_GPIO,
     .baud_rate = 9600,
 };
 

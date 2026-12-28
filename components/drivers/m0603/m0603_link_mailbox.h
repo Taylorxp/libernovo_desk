@@ -1,7 +1,7 @@
 /** @file m0603_link_mailbox.h @brief 通信所有者的有界指令准入和停止屏障。 */
 #pragma once
 
-#include "od2_m0603_link.h"
+#include "drv_m0603_link.h"
 
 typedef enum link_command_type {
     LINK_COMMAND_NONE = 0,
@@ -26,7 +26,7 @@ typedef struct link_command {
     int32_t                    signed_value;
     uint8_t                    index;
     bool                       flag;
-    od2_m0603_motion_request_t motion; /**< 目标和减速曲线整体复制，生命周期属于邮箱。 */
+    drv_m0603_motion_request_t motion; /**< 目标和减速曲线整体复制，生命周期属于邮箱。 */
 } link_command_t;
 
 typedef struct m0603_link_mailbox {
@@ -36,7 +36,7 @@ typedef struct m0603_link_mailbox {
 } m0603_link_mailbox_t;
 
 /** @brief 调用者持锁。停止保留独立槽，其它事务不得覆盖。 */
-od2_status_t m0603_link_mailbox_submit(m0603_link_mailbox_t *mailbox, const link_command_t *command, bool urgent);
+app_status_t m0603_link_mailbox_submit(m0603_link_mailbox_t *mailbox, const link_command_t *command, bool urgent);
 /** @brief 调用者持锁。急停优先；only_stop 时不领取普通事务。 */
 link_command_t m0603_link_mailbox_take(m0603_link_mailbox_t *mailbox, bool only_stop);
 /** @brief 调用者持锁。完成实际停止轮询后解除准入屏障。 */

@@ -1,8 +1,9 @@
 '''Differential host monitor: old Link state versus production explicit monitor context.'''
 from pathlib import Path
+from legacy_names import rename_legacy_source
 import re,shutil,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[2];C=ROOT/'components';D=C/'drivers/m0603'
-base=subprocess.check_output(['git','-c',f'safe.directory={ROOT.as_posix()}','-C',str(ROOT),'show','4fccd62:components/drivers/m0603/od2_m0603_link.c'],encoding='utf8')
+base=rename_legacy_source(subprocess.check_output(['git','-c',f'safe.directory={ROOT.as_posix()}','-C',str(ROOT),'show','4fccd62:components/drivers/m0603/od2_m0603_link.c'],encoding='utf8'))
 names=('raw_current_to_ma','reset_bus_stall_tracking','detect_bus_stall','update_outward_stall','speed_loop_motion_expected','update_generic_speed_loop_stall','reset_progress_tracking','update_speed_loop_progress_stall')
 defs=[]
 for n in names:
@@ -20,8 +21,8 @@ H=r'''
 static const char *TAG="test";
 #include "constants.inc"
 #include "decls.inc"
-static od2_m0603_snapshot_t snapshot_;
-static od2_m0603_config_t config_snapshot_;
+static drv_m0603_snapshot_t snapshot_;
+static drv_m0603_config_t config_snapshot_;
 static int lock_;
 #define osal_critical_enter(p) ((void)(p))
 #define osal_critical_exit(p) ((void)(p))
@@ -29,7 +30,7 @@ static unsigned trace[16],ntrace,seed=71;
 static bool ok;
 static unsigned rnd(void){seed=seed*1664525U+1013904223U;return seed;}
 bool drv_m0603b223_motor_speed_loop_stall_stop(drv_m0603b223_speed_loop_stop_reason_t r){assert(ntrace<16);trace[ntrace++]=(unsigned)r+10;return ok;}
-static void prv_record_motion_failure(od2_m0603_motion_failure_t f){if(snapshot_.motion_failure==OD2_M0603_MOTION_OK)snapshot_.motion_failure=f;}
+static void prv_record_motion_failure(drv_m0603_motion_failure_t f){if(snapshot_.motion_failure==DRV_M0603_MOTION_OK)snapshot_.motion_failure=f;}
 static void latch_outer(void){snapshot_.outer_limit_reached=true;snapshot_.fault=false;}
 #include "old.inc"
 int main(void){
@@ -49,9 +50,9 @@ int main(void){
   snapshot_.raw_position_ticks+=(rnd()>>16)%4;
   if((rnd()>>16)%8==0)snapshot_.position_mm+=0.1f;
   snapshot_.fault_code=(rnd()>>16)%15==0?8:0;ok=(rnd()>>16)%5!=0;
-  const od2_m0603_snapshot_t before=snapshot_;
+  const drv_m0603_snapshot_t before=snapshot_;
   ntrace=0;bool bus=detect_bus_stall();update_outward_stall(now,bus);update_generic_speed_loop_stall(bus);update_speed_loop_progress_stall(now);
-  unsigned expected[16],n=ntrace;memcpy(expected,trace,n*sizeof(unsigned));od2_m0603_snapshot_t after=snapshot_;
+  unsigned expected[16],n=ntrace;memcpy(expected,trace,n*sizeof(unsigned));drv_m0603_snapshot_t after=snapshot_;
   snapshot_=before;ntrace=0;
   m0603_monitor_input_t input={&before,&config_snapshot_,drv_m0603b223_motor_speed_loop_stall_stop,prv_record_motion_failure,latch_outer};
   m0603_monitor_step(&state,&input,now);

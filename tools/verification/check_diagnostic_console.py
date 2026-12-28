@@ -9,123 +9,123 @@ H=r"""
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "od2_control_console.h"
-#include "od2_console.h"
-#include "od2_exchange.h"
-#include "od2_trace.h"
-#include "od2_maintenance.h"
-#include "od2_supervisor.h"
-#include "od2_ble_unpair.h"
-#include "od2_device_diagnostics.h"
-#include "od2_tray_device.h"
-#include "od2_tof_service.h"
-#include "od2_io_tasks.h"
-#include "od2_task_table.h"
-#include "od2_control_task.h"
-#include "od2_work_pool.h"
+#include "app_control_console.h"
+#include "app_console.h"
+#include "app_exchange.h"
+#include "app_trace.h"
+#include "app_maintenance.h"
+#include "app_supervisor.h"
+#include "net_ble_unpair.h"
+#include "device_diagnostics.h"
+#include "tray_device.h"
+#include "tof_service.h"
+#include "app_io_tasks.h"
+#include "app_task_table.h"
+#include "app_control_task.h"
+#include "app_work_pool.h"
 #include "osal_api.h"
 
-static const od2_console_command_t *cmds[20];
+static const app_console_command_t *cmds[20];
 static unsigned n,queued,view_state;
 static bool queue_ok=true,tof_available=true,homing_available=true;
-od2_status_t od2_console_register_command(const od2_console_command_t *c){
-    assert(n<20&&c&&c->handler);cmds[n++]=c;return OD2_OK;
+app_status_t app_console_register_command(const app_console_command_t *c){
+    assert(n<20&&c&&c->handler);cmds[n++]=c;return APP_OK;
 }
 static void run(const char *name,const char *line){
     char input[128];snprintf(input,sizeof input,"%s",line);
     for(unsigned i=0;i<n;++i)if(!strcmp(name,cmds[i]->name)){cmds[i]->handler(input);return;}
     assert(false);
 }
-od2_admission_t od2_exchange_submit(const od2_command_t *c,uint32_t *id){
-    assert(c->source==OD2_SOURCE_USB_CONSOLE&&c->type==OD2_CMD_DESK_HEIGHT&&c->int_value==801);
-    ++queued;*id=41+queued;return queue_ok?OD2_ADMISSION_QUEUED:OD2_ADMISSION_RECEIPT_UNAVAILABLE;
+app_admission_t app_exchange_submit(const app_command_t *c,uint32_t *id){
+    assert(c->source==APP_SOURCE_USB_CONSOLE&&c->type==APP_CMD_DESK_HEIGHT&&c->int_value==801);
+    ++queued;*id=41+queued;return queue_ok?APP_ADMISSION_QUEUED:APP_ADMISSION_RECEIPT_UNAVAILABLE;
 }
-bool od2_exchange_read_view(od2_observation_t *v){
+bool app_exchange_read_view(app_observation_t *v){
     if(!view_state){memset(v,0,sizeof *v);return false;}
-    *v=(od2_observation_t){.published_ms=90,.desk_valid=true,.keyboard_valid=view_state>=2,.follow_valid=view_state>=2};
-    v->desk=(od2_desk_snapshot_t){.online=true,.height_valid=view_state>=2,.height_mm=801,
+    *v=(app_observation_t){.published_ms=90,.desk_valid=true,.keyboard_valid=view_state>=2,.follow_valid=view_state>=2};
+    v->desk=(desk_snapshot_t){.online=true,.height_valid=view_state>=2,.height_mm=801,
         .target_valid=view_state>=2,.target_mm=850,.error_valid=view_state>=2,.error_code=0,.sampled_ms=80,.error_sampled_ms=70};
-    v->keyboard=(od2_keyboard_snapshot_t){.online=true,.position_valid=true,.origin_valid=true,.position_mm=11,
+    v->keyboard=(keyboard_service_snapshot_t){.online=true,.position_valid=true,.origin_valid=true,.position_mm=11,
         .target_mm=22,.velocity_rpm=33,.iq_current_valid=view_state==2,.bus_current_valid=view_state==3,.current_ma=44,.iq_current_raw=55,.sampled_ms=99,
         .position_sampled_ms=90,.velocity_sampled_ms=89,.iq_current_sampled_ms=88,.idle_mode_verified=true,
-        .health=OD2_KEYBOARD_HEALTH_HOMING_FAILED,.motion_failure=OD2_KEYBOARD_MOTION_BLOCKED};
+        .health=APP_KEYBOARD_HEALTH_HOMING_FAILED,.motion_failure=APP_KEYBOARD_MOTION_BLOCKED};
     v->pressure.delta_raw=view_state>=2?400:0;v->pressure.raw_a=51;
-    v->pressure.diagnostic=(od2_pressure_diagnostic_t){.started=true,.phase=OD2_PRESSURE_PHASE_FAILED,
-       .last_failure=OD2_PRESSURE_FAILURE_TRAY_STOP_TIMEOUT,.last_failure_ms=82,.sample_age_ms=11,
+    v->pressure.diagnostic=(pressure_diagnostic_t){.started=true,.phase=APP_PRESSURE_PHASE_FAILED,
+       .last_failure=APP_PRESSURE_FAILURE_TRAY_STOP_TIMEOUT,.last_failure_ms=82,.sample_age_ms=11,
        .last_failure_trigger_mask=2,.sample_present_mask=1};
-    v->config[0]=(od2_setting_diag_t){.type=OD2_CMD_KEYBOARD_SPEED,.requested=120,.applied=120,
+    v->config[0]=(app_setting_diag_t){.type=APP_CMD_KEYBOARD_SPEED,.requested=120,.applied=120,
        .applied_known=true,.restart_baseline_known=true,.restart_value=80,.dirty=true,.save_attempted=true,
-       .save_error=OD2_ERR_TIMEOUT};
-    v->config[1]=(od2_setting_diag_t){.type=OD2_CMD_FOLLOW_HEIGHT_DELTA,.requested=20};
-    v->tray_restore=(od2_tray_restore_diag_t){.state=OD2_TRAY_RESTORE_FAILED,.value=80,.attempts=2,
-       .last_error=OD2_ERR_TIMEOUT,.started_ms=10,.last_attempt_ms=20};
+       .save_error=APP_ERR_TIMEOUT};
+    v->config[1]=(app_setting_diag_t){.type=APP_CMD_FOLLOW_HEIGHT_DELTA,.requested=20};
+    v->tray_restore=(app_tray_restore_diag_t){.state=APP_TRAY_RESTORE_FAILED,.value=80,.attempts=2,
+       .last_error=APP_ERR_TIMEOUT,.started_ms=10,.last_attempt_ms=20};
     return true;
 }
-void od2_trace_snapshot(od2_trace_bounds_t *b){
-    *b=(od2_trace_bounds_t){.first_sequence=10,.last_sequence=15,.overwritten=9,.admissions={[OD2_ADMISSION_RECEIPT_UNAVAILABLE]=1}};
+void app_trace_snapshot(app_trace_bounds_t *b){
+    *b=(app_trace_bounds_t){.first_sequence=10,.last_sequence=15,.overwritten=9,.admissions={[APP_ADMISSION_RECEIPT_UNAVAILABLE]=1}};
 }
-bool od2_trace_read(uint64_t seq,od2_trace_entry_t *e){
+bool app_trace_read(uint64_t seq,app_trace_entry_t *e){
     if(seq==12)return false; /* reader's earlier bound covered a stale overwritten slot */
-    *e=(od2_trace_entry_t){.sequence=seq,.trace_id=seq<13?42:43,.request_id=7,.timestamp_ms=88,
-        .source=OD2_SOURCE_BLE_DIRECT,.command_type=OD2_CMD_DESK_HEIGHT,.stage=OD2_TRACE_ADMISSION,
-        .error=OD2_OK,.detail=OD2_ADMISSION_QUEUED};
-    if(seq==11){e->stage=OD2_TRACE_DEQUEUE;e->detail=OD2_TRACE_DEQUEUE_URGENT;}
-    if(seq==13){e->stage=OD2_TRACE_CONTROL_RESULT;e->error=OD2_ERR_TIMEOUT;e->os_error=OD2_ERROR_HOMING_IN_PROGRESS;
-                e->detail=OD2_TRACE_TERMINAL_EXPECTED|OD2_TRACE_RECEIPT_LOST;}
-    if(seq==14){e->stage=OD2_TRACE_TERMINAL;e->detail=OD2_COMMAND_OUTCOME_CANCELED_BY_STOP|OD2_TRACE_NO_RECEIPT;}
-    if(seq==15){e->stage=OD2_TRACE_SDK_SETTLED;e->detail=OD2_NOTICE_OUTCOME;}
+    *e=(app_trace_entry_t){.sequence=seq,.trace_id=seq<13?42:43,.request_id=7,.timestamp_ms=88,
+        .source=APP_SOURCE_BLE_DIRECT,.command_type=APP_CMD_DESK_HEIGHT,.stage=APP_TRACE_ADMISSION,
+        .error=APP_OK,.detail=APP_ADMISSION_QUEUED};
+    if(seq==11){e->stage=APP_TRACE_DEQUEUE;e->detail=APP_TRACE_DEQUEUE_URGENT;}
+    if(seq==13){e->stage=APP_TRACE_CONTROL_RESULT;e->error=APP_ERR_TIMEOUT;e->os_error=APP_ERROR_HOMING_IN_PROGRESS;
+                e->detail=APP_TRACE_TERMINAL_EXPECTED|APP_TRACE_RECEIPT_LOST;}
+    if(seq==14){e->stage=APP_TRACE_TERMINAL;e->detail=APP_COMMAND_OUTCOME_CANCELED_BY_STOP|APP_TRACE_NO_RECEIPT;}
+    if(seq==15){e->stage=APP_TRACE_SDK_SETTLED;e->detail=APP_NOTICE_OUTCOME;}
     return true;
 }
-od2_maintenance_view_t od2_maintenance_read(void){
-    return (od2_maintenance_view_t){.token=5,.phase=OD2_MAINTENANCE_IDLE,
-        .last_outcome=OD2_MAINTENANCE_REVOKED,.reason=OD2_MAINT_REASON_TRAY_VELOCITY_STALE};
+app_maintenance_view_t app_maintenance_read(void){
+    return (app_maintenance_view_t){.token=5,.phase=APP_MAINTENANCE_IDLE,
+        .last_outcome=APP_MAINTENANCE_REVOKED,.reason=APP_MAINT_REASON_TRAY_VELOCITY_STALE};
 }
-bool od2_tray_device_homing_diagnostic(od2_tray_homing_diagnostic_t *h){
+bool tray_device_homing_diagnostic(tray_homing_diagnostic_t *h){
     if(!homing_available)return false;
-    *h=(od2_tray_homing_diagnostic_t){.phase=OD2_TRAY_HOMING_RECOVERING,
+    *h=(tray_homing_diagnostic_t){.phase=APP_TRAY_HOMING_RECOVERING,
        .last_reason="limit-recovery",.sampled_ms=94};
     return true;
 }
-void od2_exchange_statistics(od2_endpoint_t ep,od2_route_stats_t *r){(void)ep;*r=(od2_route_stats_t){.full=3};}
-bool od2_supervisor_snapshot(od2_system_snapshot_t *s){*s=(od2_system_snapshot_t){.initialized_mask=3};return true;}
-const char *od2_supervisor_step_name(od2_boot_step_t step){return step==OD2_BOOT_TASK_TABLE?"task-table":"other";}
-bool od2_supervisor_step_snapshot(od2_boot_step_t step,od2_boot_step_view_t *v){
-    *v=(od2_boot_step_view_t){0};
-    if(step==OD2_BOOT_TASK_TABLE)*v=(od2_boot_step_view_t){.attempts=2,.current_error=OD2_OK,
-        .first_error=OD2_ERR_NO_MEM,.last_error=OD2_ERR_TIMEOUT,.first_error_ms=11,.last_error_ms=12,.updated_ms=13};
+void app_exchange_statistics(app_endpoint_t ep,app_route_stats_t *r){(void)ep;*r=(app_route_stats_t){.full=3};}
+bool app_supervisor_snapshot(app_system_snapshot_t *s){*s=(app_system_snapshot_t){.initialized_mask=3};return true;}
+const char *app_supervisor_step_name(app_boot_step_t step){return step==APP_BOOT_TASK_TABLE?"task-table":"other";}
+bool app_supervisor_step_snapshot(app_boot_step_t step,app_boot_step_view_t *v){
+    *v=(app_boot_step_view_t){0};
+    if(step==APP_BOOT_TASK_TABLE)*v=(app_boot_step_view_t){.attempts=2,.current_error=APP_OK,
+        .first_error=APP_ERR_NO_MEM,.last_error=APP_ERR_TIMEOUT,.first_error_ms=11,.last_error_ms=12,.updated_ms=13};
     return true;
 }
-const char *od2_status_name(od2_status_t e){return e==OD2_OK?"OK":e==OD2_ERR_NO_MEM?"NO_MEM":"TIMEOUT";}
-void od2_ble_unpair_status(od2_ble_unpair_status_t *s){
-    *s=(od2_ble_unpair_status_t){.phase=OD2_BLE_UNPAIR_DRAINING,.generation=8,
+const char *app_status_name(app_status_t e){return e==APP_OK?"OK":e==APP_ERR_NO_MEM?"NO_MEM":"TIMEOUT";}
+void net_ble_unpair_status(net_ble_unpair_status_t *s){
+    *s=(net_ble_unpair_status_t){.phase=NET_BLE_UNPAIR_DRAINING,.generation=8,
         .reason="drain-wait",.deadline_ms=150,.deadline_armed=true};
 }
-void od2_tray_device_rx_statistics(od2_tray_rx_stats_t *s){
-    *s=(od2_tray_rx_stats_t){.valid_frames=9,.discarded_bytes=3,.resync_events=1,.read_errors=2,.last_valid_ms=96};
+void tray_device_rx_statistics(tray_rx_stats_t *s){
+    *s=(tray_rx_stats_t){.valid_frames=9,.discarded_bytes=3,.resync_events=1,.read_errors=2,.last_valid_ms=96};
 }
-bool od2_tof_service_get_status(od2_tof_status_t *s){
+bool tof_service_get_status(tof_status_t *s){
     if(!tof_available)return false;
-    *s=(od2_tof_status_t){.slot_count=2,.slots={{.ready=true,.sample_present=true,.distance_valid=true,
+    *s=(tof_status_t){.slot_count=2,.slots={{.ready=true,.sample_present=true,.distance_valid=true,
         .distance_mm=42,.sample_sequence=3,.sampled_ms=97},{.sample_present=false,.distance_valid=false}}};return true;
 }
-bool od2_tof_service_slot_health(size_t slot,od2_tof_slot_health_t *s){
+bool tof_service_slot_health(size_t slot,tof_slot_health_t *s){
     if(slot)return false;
-    *s=(od2_tof_slot_health_t){.attempts=7,.read_failures=1,.no_new_frame=1,.new_frames=5,.valid_ranges=4,
+    *s=(tof_slot_health_t){.attempts=7,.read_failures=1,.no_new_frame=1,.new_frames=5,.valid_ranges=4,
         .last_attempt_ms=98,.last_frame_ms=97,.last_valid_ms=95};return true;
 }
-static const od2_task_descriptor_t fake_row={.worker={.name="m0603_link",.priority=7,.stack_bytes=4096}};
-const od2_task_table_t od2_tasks={.rows=&fake_row,.count=1};
-const od2_work_member_spec_t *od2_work_pool_member_spec(od2_work_slot_t id){
-    (void)id;static const od2_work_member_spec_t spec={.name="hand",.lane_name="fast",.budget_us=1000};return &spec;
+static const app_task_descriptor_t fake_row={.worker={.name="m0603_link",.priority=7,.stack_bytes=4096}};
+const app_task_table_t app_tasks={.rows=&fake_row,.count=1};
+const app_work_member_spec_t *app_work_pool_member_spec(app_work_slot_t id){
+    (void)id;static const app_work_member_spec_t spec={.name="hand",.lane_name="fast",.budget_us=1000};return &spec;
 }
-void od2_work_pool_statistics(od2_work_slot_t slot,od2_work_stats_t *s){(void)slot;*s=(od2_work_stats_t){.calls=9,.enabled=false,.active=true,.closing=true,.active_started_ms=UINT32_MAX-4,.last_start_ms=80};}
-uint32_t od2_work_pool_fast_stack_free(void){return 31;}
-uint32_t od2_work_pool_stack_free(void){return 32;}
-void od2_control_cycle_statistics(od2_control_cycle_stats_t *s){*s=(od2_control_cycle_stats_t){.cycles=4};}
-void od2_motor_task_statistics(od2_motor_cycle_stats_t *s){*s=(od2_motor_cycle_stats_t){.steps=7,.max_gap_us=20000,.max_step_us=80,.missed_intervals=1};}
+void app_work_pool_statistics(app_work_slot_t slot,app_work_stats_t *s){(void)slot;*s=(app_work_stats_t){.calls=9,.enabled=false,.active=true,.closing=true,.active_started_ms=UINT32_MAX-4,.last_start_ms=80};}
+uint32_t app_work_pool_fast_stack_free(void){return 31;}
+uint32_t app_work_pool_stack_free(void){return 32;}
+void app_control_cycle_statistics(app_control_cycle_stats_t *s){*s=(app_control_cycle_stats_t){.cycles=4};}
+void app_motor_task_statistics(app_motor_cycle_stats_t *s){*s=(app_motor_cycle_stats_t){.steps=7,.max_gap_us=20000,.max_step_us=80,.missed_intervals=1};}
 bool osal_worker_measure(const osal_worker_t *w,uint32_t *free){assert(w==&fake_row.worker);*free=42;return true;}
 bool osal_worker_read_health(const osal_worker_t *w,osal_worker_health_t *h){assert(w==&fake_row.worker);*h=(osal_worker_health_t){.running=false,.returned=true};return true;}
-void od2_tasks_supervise(uint32_t ms){(void)ms;}
+void app_tasks_supervise(uint32_t ms){(void)ms;}
 uint32_t osal_now_ms(void){return 100;}
 int64_t osal_now_us(void){return 100000;}
 osal_ticks_t osal_ticks_from_ms(uint32_t ms){return ms;}
@@ -134,8 +134,8 @@ size_t osal_heap_free_bytes(osal_heap_scope_t s){(void)s;return 1000;}
 size_t osal_heap_minimum_bytes(osal_heap_scope_t s){(void)s;return 500;}
 uint32_t osal_task_stack_high_water_mark(osal_task_handle_t t){(void)t;return 42;}
 int main(void){
-    assert(od2_control_register_console_commands(od2_tasks_print_diagnostics,od2_device_diagnostics_read)==OD2_OK&&n==6);
-    assert(od2_control_register_console_commands(od2_tasks_print_diagnostics,od2_device_diagnostics_read)==OD2_OK&&n==6);
+    assert(app_control_register_console_commands(app_tasks_print_diagnostics,device_diagnostics_read)==APP_OK&&n==6);
+    assert(app_control_register_console_commands(app_tasks_print_diagnostics,device_diagnostics_read)==APP_OK&&n==6);
     puts("BEGIN ingress");run("height","height 801");queue_ok=false;run("height","height 801");assert(queued==2);
     puts("BEGIN invalid");run("status","status");run("diag","diag config");
     puts("BEGIN partial");view_state=1;run("status","status");
@@ -156,9 +156,9 @@ with tempfile.TemporaryDirectory(prefix="od2-diagnostic-console-") as td:
     t=Path(td);(t/"h.c").write_text(H,encoding="utf8")
     cc=shutil.which("gcc") or shutil.which("clang");assert cc
     inc=[t,C/"application/tasks/src/io_tasks",*C.rglob("include")]
-    src=[C/"application/access/diagnostics/od2_control_console.c",C/"application/access/diagnostics/od2_diagnostic_console.c",C/"application/access/diagnostics/od2_trace_console.c",C/"application/access/diagnostics/od2_control_diagnostic_console.c",
-         C/"hardware/device/od2_device_diagnostics.c",C/"application/tasks/src/core/od2_task_diagnostics.c",
-         C/"common/contracts/od2_contracts.c"]
+    src=[C/"application/access/diagnostics/app_control_console.c",C/"application/access/diagnostics/app_diagnostic_console.c",C/"application/access/diagnostics/app_trace_console.c",C/"application/access/diagnostics/app_control_diagnostic_console.c",
+         C/"hardware/device/device_diagnostics.c",C/"application/tasks/src/core/app_task_diagnostics.c",
+         C/"common/contracts/app_contracts_legacy.c"]
     exe=t/"diag.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",*[f"-I{x}" for x in inc],str(t/"h.c"),
                     *[str(x) for x in src],"-lm","-o",str(exe)],check=True,timeout=40)

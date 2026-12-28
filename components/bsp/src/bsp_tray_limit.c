@@ -15,7 +15,7 @@ bool bsp_tray_limit_init(void)
     if (limit_ready_) {
         return true;
     }
-    limit_ready_ = bsp_gpio_input_pullup(OD2_TRAY_LIMIT_GPIO);
+    limit_ready_ = bsp_gpio_input_pullup(APP_TRAY_LIMIT_GPIO);
     return limit_ready_;
 }
 
@@ -29,11 +29,11 @@ bool bsp_tray_limit_active(bool *active)
     if (active == NULL || !limit_ready_) {
         return false;
     }
-    *active = gpio_get_level(OD2_TRAY_LIMIT_GPIO) == 0;
+    *active = gpio_get_level(APP_TRAY_LIMIT_GPIO) == 0;
     return true;
 }
 
 bool bsp_tray_limit_active_from_isr(void)
 {
-    return !limit_ready_ || gpio_get_level(OD2_TRAY_LIMIT_GPIO) == 0;
+    return !limit_ready_ || gpio_get_level(APP_TRAY_LIMIT_GPIO) == 0;
 }

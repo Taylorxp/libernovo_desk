@@ -1,7 +1,7 @@
 /** @file m0603_config_sync.h @brief M0603 速度环 PI 参数同步状态及有界确认。 */
 #pragma once
+#include "drv_m0603_config.h"
 #include "m0603b223_proto.h"
-#include "od2_m0603_config.h"
 
 typedef struct motor_config_sync {
     uint8_t  config_index;
@@ -13,7 +13,7 @@ typedef struct motor_config_sync {
 } motor_config_sync_t;
 typedef struct m0603_config_sync_context {
     motor_config_sync_t      *state;
-    const od2_m0603_config_t *config;
+    const drv_m0603_config_t *config;
     uint8_t                   motor_id;
     bool (*send)(const m0603b223_speed_pi_config_t *request);
     bool (*stop)(void);

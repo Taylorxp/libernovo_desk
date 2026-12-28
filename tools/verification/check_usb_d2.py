@@ -50,22 +50,22 @@ int xSemaphoreGive(SemaphoreHandle_t);
 
 HARNESS = r"""
 #include <assert.h>
-#include "od2_status.h"
+#include "app_status.h"
 #include <pthread.h>
 #include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include "od2_console.c"
-#include "od2_task_table.h"
+#include "app_console.c"
+#include "app_task_table.h"
 #include "esp_timer.h"
-#include "od2_serial_protocol.h"
-#include "od2_desk_service.h"
-#include "od2_keyboard.h"
-#include "od2_pressure_guard.h"
-#include "od2_tof_service.h"
-#include "od2_exchange.h"
+#include "d2_serial_protocol.h"
+#include "desk_service.h"
+#include "keyboard_service.h"
+#include "pressure_guard.h"
+#include "tof_service.h"
+#include "app_exchange.h"
 
 static pthread_t worker;
 static _Thread_local bool in_worker;
@@ -99,11 +99,11 @@ osal_task_handle_t osal_task_create_static(const osal_task_config_t *cfg){
            cfg->stack_buffer && cfg->task_storage);creates++;atomic_store(&parked,false);
     run=cfg->entry;assert(!pthread_create(&worker,NULL,entry,cfg->parameter));return &worker;
 }
-void od2_work_pool_fast_run(void *c){(void)c;assert(0);}
-void od2_work_pool_slow_run(void *c){(void)c;assert(0);}
-void od2_motor_task_run(void *c){(void)c;assert(0);}
-void od2_control_run(void *c){(void)c;assert(0);}
-void od2_tof_task_run(void *c){(void)c;assert(0);}
+void app_work_pool_fast_run(void *c){(void)c;assert(0);}
+void app_work_pool_slow_run(void *c){(void)c;assert(0);}
+void app_motor_task_run(void *c){(void)c;assert(0);}
+void app_control_run(void *c){(void)c;assert(0);}
+void app_tof_task_run(void *c){(void)c;assert(0);}
 osal_task_handle_t osal_task_current(void){return in_worker? &worker : NULL;}
 void osal_task_delete(osal_task_handle_t h){assert(h==&worker && !in_worker);assert(!pthread_join(worker,NULL));joins++;}
 bool osal_task_is_suspended(osal_task_handle_t h){assert(h==&worker);return atomic_load(&parked);}
@@ -120,9 +120,9 @@ void osal_critical_exit(osal_critical_t *p){__atomic_store_n(&p->state,0,__ATOMI
 bool platform_fw_identity(platform_fw_identity_t *out){out->version_str="test";return true;}
 void platform_restart(void){assert(0);}
 int64_t esp_timer_get_time(void){return now_us;}
-od2_status_t od2_serial_port_start(void){assert(!installed);opens++;installed=true;return OD2_OK;}
-void od2_serial_port_stop(void){assert(installed && joins==opens);installed=false;closes++;}
-int od2_serial_port_read_bytes(void *buf,uint32_t len,uint32_t wait){
+app_status_t bsp_serial_port_start(void){assert(!installed);opens++;installed=true;return APP_OK;}
+void bsp_serial_port_stop(void){assert(installed && joins==opens);installed=false;closes++;}
+int bsp_serial_port_read_bytes(void *buf,uint32_t len,uint32_t wait){
     assert(installed && in_worker && len==1 && wait>=1 && wait<=100 && head<tail);
     if(now_us==0 || (now_us>=200000 && now_us<214000)) assert(wait==100);
     if(now_us>=20000 && now_us<185000) assert(wait<=10);
@@ -130,8 +130,8 @@ int od2_serial_port_read_bytes(void *buf,uint32_t len,uint32_t wait){
     if(ev[head].at>now_us)now_us=ev[head].at;
     unsigned code=ev[head++].code;
     switch(code){
-    case ENABLE:assert(od2_serial_protocol_start()==OD2_OK);return 0;
-    case DISABLE:od2_serial_protocol_stop();return 0;
+    case ENABLE:assert(d2_serial_protocol_start()==APP_OK);return 0;
+    case DISABLE:d2_serial_protocol_stop();return 0;
     case QUEUE_FULL:allow_cmd=false;return 0;
     case QUEUE_OK:allow_cmd=true;return 0;
     case TX_FAIL:fail_next=true;return 0;
@@ -140,11 +140,11 @@ int od2_serial_port_read_bytes(void *buf,uint32_t len,uint32_t wait){
     }
 }
 static void probe(char *line){assert(in_worker);if(!strcmp(line,"probe slow"))now_us+=100000;probes++;}
-bool od2_exchange_command(const od2_command_t *cmd){assert(in_worker && cmd->source==OD2_SOURCE_USB_CONSOLE);assert(cmd->type==OD2_CMD_KEYBOARD_EMERGENCY_STOP);commands++;return allow_cmd;}
-bool od2_exchange_read_view(od2_observation_t *s){
-    *s=(od2_observation_t){.desk={.height_valid=true,.height_mm=713},
+bool app_exchange_command(const app_command_t *cmd){assert(in_worker && cmd->source==APP_SOURCE_USB_CONSOLE);assert(cmd->type==APP_CMD_KEYBOARD_EMERGENCY_STOP);commands++;return allow_cmd;}
+bool app_exchange_read_view(app_observation_t *s){
+    *s=(app_observation_t){.desk={.height_valid=true,.height_mm=713},
         .keyboard={.position_mm=1.25f},.pressure={.delta_raw=400},.desk_valid=true,.keyboard_valid=true};return true;}
-od2_status_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t timeout){
+app_status_t bsp_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t timeout){
     assert(installed && in_worker && timeout==10 && n_sent<128);
     assert(p[0]==13 && p[1]==10 && p[2]==0xaa && p[3]==0x55 && n==(size_t)(p[4]+7));
     assert((p[n-2] | (unsigned)p[n-1]<<8)==crc(p+4,n-6));
@@ -157,27 +157,27 @@ od2_status_t od2_serial_port_write_binary(const uint8_t *p,size_t n,uint32_t tim
     }else{
         assert((p[5]==0x81||p[5]==0x82)&&n==10);sent[i].id=p[6];sent[i].error=p[7];
     }
-    if(fail_next){fail_next=false;now_us+=10000;return OD2_FAIL;}
-    return OD2_OK;
+    if(fail_next){fail_next=false;now_us+=10000;return APP_FAIL;}
+    return APP_OK;
 }
-static od2_status_t fixture_prepare(const osal_worker_t *w){(void)w;return od2_console_prepare();}
-static bool fixture_stop(const osal_worker_t *w){(void)w;od2_console_request_stop();return true;}
-static void fixture_release(const osal_worker_t *w){(void)w;od2_console_release();}
-#define OD2_FIXTURE_START(w) fixture_prepare(w)
-#define OD2_FIXTURE_STOP(w) fixture_stop(w)
-#define OD2_FIXTURE_RELEASE(w) fixture_release(w)
-#define OD2_FIXTURE_CAN_STOP(w) ((void)(w),true)
+static app_status_t fixture_prepare(const osal_worker_t *w){(void)w;return app_console_prepare();}
+static bool fixture_stop(const osal_worker_t *w){(void)w;app_console_request_stop();return true;}
+static void fixture_release(const osal_worker_t *w){(void)w;app_console_release();}
+#define APP_FIXTURE_START(w) fixture_prepare(w)
+#define APP_FIXTURE_STOP(w) fixture_stop(w)
+#define APP_FIXTURE_RELEASE(w) fixture_release(w)
+#define APP_FIXTURE_CAN_STOP(w) ((void)(w),true)
 static void run_session(void){
-    atomic_store(&waiting,false);assert(od2_task_row_start(&od2_task_table[OD2_TASK_USB])==OD2_OK && installed);
+    atomic_store(&waiting,false);assert(app_task_row_start(&app_task_table[APP_TASK_USB])==APP_OK && installed);
     while(!atomic_load(&waiting))sched_yield();
-    assert(od2_task_row_stop(&od2_task_table[OD2_TASK_USB]));assert(!installed && head==tail);
-    assert(od2_task_row_stop(&od2_task_table[OD2_TASK_USB]));assert(joins==creates && closes==opens);
+    assert(app_task_row_stop(&app_task_table[APP_TASK_USB]));assert(!installed && head==tail);
+    assert(app_task_row_stop(&app_task_table[APP_TASK_USB]));assert(joins==creates && closes==opens);
 }
 int main(void){
-    static const od2_console_transport_t port={od2_serial_port_start,od2_serial_port_stop,od2_serial_port_read_bytes,od2_serial_port_write_binary};
-    assert(od2_console_bind_transport(&port));
-    const od2_console_command_t cmd={"probe","test",probe};assert(od2_console_register_command(&cmd)==OD2_OK);
-    assert(od2_serial_protocol_register()==OD2_OK);
+    static const app_console_transport_t port={bsp_serial_port_start,bsp_serial_port_stop,bsp_serial_port_read_bytes,bsp_serial_port_write_binary};
+    assert(app_console_bind_transport(&port));
+    const app_console_command_t cmd={"probe","test",probe};assert(app_console_register_command(&cmd)==APP_OK);
+    assert(d2_serial_protocol_register()==APP_OK);
     text(1000,"probe 1\r\n");text(2000,"proto on\r\n");frame(4000,0x0b,false);
     add(5000,QUEUE_FULL);frame(5500,0x0b,false);add(6000,QUEUE_OK);
     frame(7000,0x0b,true);frame(8000,0x0e,false);
@@ -235,10 +235,10 @@ with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
     includes += [ROOT / "main", ROOT / "components/application/tasks/src/core", ROOT / "components/application/tasks/src/io_tasks", *sorted(sources.rglob("include"))]
     exe = tmp / "test.exe"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-unused-parameter", "-pthread",
-                    *[f"-I{d}" for d in includes], str(tmp / "test.c"), str(ROOT / "components/application/tasks/src/core/od2_task_table.c"),
-                    str(sources / "middleware/osal/src/osal_worker.c"), str(sources / "application/tasks/src/core/od2_task_manager.c"),
-                    str(sources / "application/access/diagnostics/od2_serial_protocol.c"), str(sources / "application/tasks/src/io_tasks/od2_usb_task.c"),
-                    str(sources / "common/contracts/od2_contracts.c"), "-o", str(exe)], check=True)
+                    *[f"-I{d}" for d in includes], str(tmp / "test.c"), str(ROOT / "components/application/tasks/src/core/app_task_table.c"),
+                    str(sources / "middleware/osal/src/osal_worker.c"), str(sources / "application/tasks/src/core/app_task_manager.c"),
+                    str(sources / "application/access/diagnostics/d2_serial_protocol.c"), str(sources / "application/tasks/src/io_tasks/app_usb_task.c"),
+                    str(sources / "common/contracts/app_contracts_legacy.c"), "-o", str(exe)], check=True)
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
     if result.returncode:
         raise SystemExit(result.stderr or f"USB/D2 host fixture exited {result.returncode}")

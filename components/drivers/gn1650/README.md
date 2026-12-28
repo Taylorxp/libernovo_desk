@@ -10,4 +10,4 @@ GN1650 使用类 I2C 两线同步协议，不是标准 I2C。DIO 为 GPIO5、CLK
 
 当前映射：K1/K2/K3 依次为 SW1/SW3/SW5，K4/K5/K6 依次为 SW2/SW4/SW6。
 
-`od2_gn1650_display_text()` 接收三位字符和 `decimal_point_mask`，bit0～bit2 分别在第 1～3 位叠加小数点段 `0x80`；驱动缓存同时比较文本和掩码。第四位 RAM 固定写 0，DIG4 保持熄灭并继续作为按键公共基线。
+`drv_gn1650_display_text()` 接收三位字符和 `decimal_point_mask`，bit0～bit2 分别在第 1～3 位叠加小数点段 `0x80`；驱动缓存同时比较文本和掩码。第四位 RAM 固定写 0，DIG4 保持熄灭并继续作为按键公共基线。

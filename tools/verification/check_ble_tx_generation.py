@@ -33,9 +33,9 @@ HOST = r'''
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
-#include "od2_ble_host.h"
-#include "od2_ble_unpair.h"
-#include "od2_ble_tx.h"
+#include "net_ble_host.h"
+#include "net_ble_unpair.h"
+#include "ble_direct_tx.h"
 #include "desk_ble_frame.h"
 #include "desk_ble_message.h"
 #include "esp_log.h"
@@ -54,7 +54,7 @@ static int session_lock_;
 static bool host_turn;
 static unsigned allocs,frees,sdk_calls,attempts,success,generation;
 static uint16_t connection_,mtu;
-static uint16_t od2_ble_gatt_response_handle(void){return 3;}
+static uint16_t net_ble_gatt_response_handle(void){return 3;}
 static bool response_subscribed_,notify_exhaustion_logged_;
 static struct os_mbuf pkt;
 static uint8_t expected[8192], body_bytes[500];
@@ -62,12 +62,12 @@ static size_t expected_size, delivered;
 static uint64_t message_id;
 static bool reconnected;
 static void change(void){++generation;connection_=8;reconnected=true;}
-uint32_t od2_ble_session_generation(void){return generation;}
-static uint16_t od2_ble_session_connection(void){return connection_;}
-static bool od2_ble_session_subscribed(void){return response_subscribed_;}
-static uint16_t od2_ble_session_claim_connection(uint32_t g){assert(!session_lock_);return g==generation?connection_:BLE_HS_CONN_HANDLE_NONE;}
-static bool od2_ble_session_set_subscription(uint16_t h,bool v){assert(h==connection_);response_subscribed_=v;return true;}
-uint16_t od2_ble_negotiated_mtu(void){return mtu;}
+uint32_t net_ble_session_generation(void){return generation;}
+static uint16_t net_ble_session_connection(void){return connection_;}
+static bool net_ble_session_subscribed(void){return response_subscribed_;}
+static uint16_t net_ble_session_claim_connection(uint32_t g){assert(!session_lock_);return g==generation?connection_:BLE_HS_CONN_HANDLE_NONE;}
+static bool net_ble_session_set_subscription(uint16_t h,bool v){assert(h==connection_);response_subscribed_=v;return true;}
+uint16_t net_ble_negotiated_mtu(void){return mtu;}
 static uint16_t prv_sync_negotiated_mtu(uint16_t h){
     assert(!session_lock_ && h==7);
     assert(host_turn);
@@ -125,17 +125,17 @@ static void npl_eventq_unlock(bool yes){assert(locked && yes);locked=false;++unl
 static void unpair_host_event(struct ble_npl_event *ev){assert(host_turn && ev==&unpair_event_);++maintenances;}
 static bool host_tx_idle(void){assert(host_turn);return wire_idle;}
 static void host_tx_drained(uint32_t g){assert(host_turn && g==generation);++drains;}
-od2_ble_unpair_phase_t od2_ble_unpair_phase(uint32_t *g){
-    assert(g);*g=generation;return draining?OD2_BLE_UNPAIR_DRAINING:OD2_BLE_UNPAIR_IDLE;
+net_ble_unpair_phase_t net_ble_unpair_phase(uint32_t *g){
+    assert(g);*g=generation;return draining?NET_BLE_UNPAIR_DRAINING:NET_BLE_UNPAIR_IDLE;
 }
-enum {OD2_UNPAIR_WAKE_HOST=1,OD2_UNPAIR_PROBE_DRAIN=2};
+enum {NET_BLE_UNPAIR_WAKE_HOST=1,NET_BLE_UNPAIR_PROBE_DRAIN=2};
 #include "notify.inc"
 #include <stdio.h>
-static const od2_ble_host_hooks_t *hooks_;
+static const net_ble_host_hooks_t *hooks_;
 static unsigned host_inits,port_stops,event_creates,event_frees,port_frees,direct_creates,direct_frees;
 static bool fail_stop,sync_fails,advertise_fails,started_,stop_pending_,online,live_event;
 static bool mtu_exchange_requested_,mtu_retry_pending_;
-static void od2_ble_adv_reset(void){}
+static void net_ble_adv_reset(void){}
 static int unpair_lock_,sync_storage_,*sync_signal_,gatt_port_;
 static uint16_t mtu_;
 static char device_name_[32];
@@ -159,7 +159,7 @@ static void ble_svc_gap_init(void){}
 static void ble_svc_gatt_init(void){}
 static int ble_svc_gap_device_name_set(const char *s){return !*s;}
 static int ble_att_set_preferred_mtu(unsigned n){assert(n==512);return 0;}
-static bool od2_ble_gatt_register(const int *port){assert(port==&gatt_port_);return true;}
+static bool net_ble_gatt_register(const int *port){assert(port==&gatt_port_);return true;}
 static void ble_store_config_init(void){}
 static void host_task(void *p){(void)p;}
 static void ble_npl_event_init(struct ble_npl_event *e,void (*cb)(struct ble_npl_event *),void *arg){
@@ -182,8 +182,8 @@ static void nop_hook(void){}
 static void link_hook(bool b){(void)b;}
 static void status_hook(esp_err_t e){(void)e;}
 static esp_err_t direct_start_hook(void){assert(io_.open);++direct_creates;return ESP_OK;}
-static void direct_stop_hook(void){assert(!io_.open);++direct_frees;od2_ble_tx_reset();}
-static od2_ble_host_hooks_t hooks={.session_changed=session_hook,.identity=identity_hook,.receive=receive_hook,
+static void direct_stop_hook(void){assert(!io_.open);++direct_frees;ble_direct_tx_reset();}
+static net_ble_host_hooks_t hooks={.session_changed=session_hook,.identity=identity_hook,.receive=receive_hook,
     .request_state=nop_hook,.direct_start=direct_start_hook,.direct_stop=direct_stop_hook,.mesh_start=direct_start_hook,
     .mesh_stop=nop_hook,.mesh_link=link_hook,.mesh_status=status_hook};
 #include "lifecycle.inc"
@@ -206,7 +206,7 @@ static desk_ble_message_t make_msg(bool full){
     return m;
 }
 static void clean(void){
-    od2_ble_tx_reset();assert(!od2_ble_tx_busy());
+    ble_direct_tx_reset();assert(!ble_direct_tx_busy());
     allocs=frees=attempts=success=sdk_calls=0;delivered=0;sdk_duration=clock_ms=0;generation=42;connection_=7;
     response_subscribed_=true;reconnected=false;mtu=160;mode=NORMAL;
     atomic_store(&io_.state,IO_IDLE);atomic_store(&io_.open,true);atomic_store(&io_.maintenance,false);
@@ -217,19 +217,19 @@ static void begin(bool full,uint32_t now){
     desk_ble_message_t m=make_msg(full);
     desk_ble_message_output_t o={.data=expected,.capacity=sizeof(expected)};
     assert(desk_ble_message_encode(&m,&o));expected_size=o.size;
-    assert(od2_ble_tx_begin(&m,generation,now)==ESP_OK && od2_ble_tx_busy());
+    assert(ble_direct_tx_begin(&m,generation,now)==ESP_OK && ble_direct_tx_busy());
     /* The cursor must own encoded bytes, not the temporary DeskMessage source. */
     memset(body_bytes,0xe3,sizeof(body_bytes));
     assert(!success && !attempts);
     m.message_id++;
-    assert(od2_ble_tx_begin(&m,generation,now)!=ESP_OK && od2_ble_tx_busy());
+    assert(ble_direct_tx_begin(&m,generation,now)!=ESP_OK && ble_direct_tx_busy());
 }
 static int fast(uint32_t ms){
-    unsigned prior=sdk_calls;bool injected=interleave;clock_ms=ms;int r=od2_ble_tx_step(ms);assert(!host_turn && (injected || prior==sdk_calls));return r;
+    unsigned prior=sdk_calls;bool injected=interleave;clock_ms=ms;int r=ble_direct_tx_step(ms);assert(!host_turn && (injected || prior==sdk_calls));return r;
 }
 static int step(uint32_t ms){
     unsigned before=attempts, prev_sdk=sdk_calls;
-    int r=fast(ms);if(se.queued){assert(r==OD2_TX_WAIT);dispatch();r=fast(clock_ms);}
+    int r=fast(ms);if(se.queued){assert(r==APP_TX_WAIT);dispatch();r=fast(clock_ms);}
     assert(attempts-before<=1 && sdk_calls-prev_sdk<=1);
     assert(allocs==frees+sdk_calls);  /* NimBLE owns even an SDK-rejected mbuf. */
     return r;
@@ -237,130 +237,130 @@ static int step(uint32_t ms){
 int main(void){
     /* A normal response uses one submission per call, even if all fragments are due. */
     clean(); begin(false,20);
-    for(unsigned i=0;i<64 && od2_ble_tx_busy();i++)(void)step(20+i);
-    assert(delivered==expected_size && success>=2 && !od2_ble_tx_busy());
+    for(unsigned i=0;i<64 && ble_direct_tx_busy();i++)(void)step(20+i);
+    assert(delivered==expected_size && success>=2 && !ble_direct_tx_busy());
 
     /* Full-state inter-fragment pacing: no busy-wait, including tick wrap to zero. */
     clean(); uint32_t start=UINT32_MAX-49; begin(true,start);
     unsigned pieces=(unsigned)((expected_size+127)/128);
     for(unsigned i=0;i<pieces;i++){
-        if(i) {unsigned prev=attempts;assert(step(start+100*i-1)==OD2_TX_WAIT && attempts==prev);}
+        if(i) {unsigned prev=attempts;assert(step(start+100*i-1)==APP_TX_WAIT && attempts==prev);}
         int r=step(start+100*i);
-        assert(r==(i+1==pieces?OD2_TX_DONE:OD2_TX_WAIT));
+        assert(r==(i+1==pieces?APP_TX_DONE:APP_TX_WAIT));
     }
-    assert(success==pieces && delivered==expected_size && !od2_ble_tx_busy());
+    assert(success==pieces && delivered==expected_size && !ble_direct_tx_busy());
 
-    clean();begin(true,20);sdk_duration=7;assert(step(20)==OD2_TX_WAIT && success==1);
-    assert(step(126)==OD2_TX_WAIT && success==1);step(127);assert(success==2);
+    clean();begin(true,20);sdk_duration=7;assert(step(20)==APP_TX_WAIT && success==1);
+    assert(step(126)==APP_TX_WAIT && success==1);step(127);assert(success==2);
     clean();begin(false,10);mode=EXHAUST;
-    assert(step(10)==OD2_TX_WAIT && attempts==1);assert(step(14)==OD2_TX_WAIT && attempts==1);
-    assert(step(15)==OD2_TX_WAIT && attempts==2);mode=NORMAL;
-    assert(step(19)==OD2_TX_WAIT && attempts==2);assert(step(20)==OD2_TX_WAIT && success==1);
-    while(od2_ble_tx_busy()) step(25);assert(delivered==expected_size);
+    assert(step(10)==APP_TX_WAIT && attempts==1);assert(step(14)==APP_TX_WAIT && attempts==1);
+    assert(step(15)==APP_TX_WAIT && attempts==2);mode=NORMAL;
+    assert(step(19)==APP_TX_WAIT && attempts==2);assert(step(20)==APP_TX_WAIT && success==1);
+    while(ble_direct_tx_busy()) step(25);assert(delivered==expected_size);
 
     clean();begin(false,start);mode=EXHAUST;
-    for(unsigned t=0;t<100;t+=5)assert(step(start+t)==OD2_TX_WAIT);
-    assert(step(start+100)==OD2_TX_FAILED && !od2_ble_tx_busy() && !success);
+    for(unsigned t=0;t<100;t+=5)assert(step(start+t)==APP_TX_WAIT);
+    assert(step(start+100)==APP_TX_FAILED && !ble_direct_tx_busy() && !success);
     /* The retry window is for the message, not renewed after earlier full-state fragments. */
-    clean();begin(true,1);assert(step(1)==OD2_TX_WAIT && success==1);
-    mode=EXHAUST;assert(step(101)==OD2_TX_FAILED && success==1 && !od2_ble_tx_busy());
+    clean();begin(true,1);assert(step(1)==APP_TX_WAIT && success==1);
+    mode=EXHAUST;assert(step(101)==APP_TX_FAILED && success==1 && !ble_direct_tx_busy());
 
     for(unsigned i=0;i<3;i++){
         clean();begin(false,0);mode=(enum mode)(MTU_CHANGE+i);
-        int r=step(0);if(i==2 && r==OD2_TX_WAIT)r=step(1);
-        assert(r==OD2_TX_FAILED && !od2_ble_tx_busy() && success==(i==2?1U:0U));
+        int r=step(0);if(i==2 && r==APP_TX_WAIT)r=step(1);
+        assert(r==APP_TX_FAILED && !ble_direct_tx_busy() && success==(i==2?1U:0U));
         assert(reconnected && allocs==frees+sdk_calls);
     }
-    clean();begin(false,0);mode=EXHAUST;assert(step(0)==OD2_TX_WAIT);
-    change();mode=NORMAL;assert(step(5)==OD2_TX_FAILED && !success && !od2_ble_tx_busy());
-    clean();begin(false,0);mode=SDK_ERROR;assert(step(0)==OD2_TX_FAILED && !success && sdk_calls==1);
+    clean();begin(false,0);mode=EXHAUST;assert(step(0)==APP_TX_WAIT);
+    change();mode=NORMAL;assert(step(5)==APP_TX_FAILED && !success && !ble_direct_tx_busy());
+    clean();begin(false,0);mode=SDK_ERROR;assert(step(0)==APP_TX_FAILED && !success && sdk_calls==1);
 
-    clean();begin(true,0);assert(step(0)==OD2_TX_WAIT && success==1);od2_ble_tx_reset();
-    (void)step(500);assert(!od2_ble_tx_busy() && success==1);
+    clean();begin(true,0);assert(step(0)==APP_TX_WAIT && success==1);ble_direct_tx_reset();
+    (void)step(500);assert(!ble_direct_tx_busy() && success==1);
 
     /* A claimed Host frame cannot be replaced, resumed or grown by later P5 turns. */
-    clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT && !attempts && se.queued && io_.state==IO_QUEUED);
-    for(unsigned n=1;n<75;n++)assert(fast(n)==OD2_TX_WAIT && !sdk_calls);
+    clean();begin(false,0);assert(fast(0)==APP_TX_WAIT && !attempts && se.queued && io_.state==IO_QUEUED);
+    for(unsigned n=1;n<75;n++)assert(fast(n)==APP_TX_WAIT && !sdk_calls);
     const uint8_t replacement[1]={0xff};
-    assert(od2_ble_host_submit_notify(replacement,1,generation)==ESP_ERR_NO_MEM);
-    change();assert(fast(80)==OD2_TX_WAIT && od2_ble_tx_busy());dispatch();
-    assert(!sdk_calls && fast(81)==OD2_TX_FAILED && !od2_ble_tx_busy() && io_.state==IO_IDLE);
+    assert(net_ble_host_submit_notify(replacement,1,generation)==ESP_ERR_NO_MEM);
+    change();assert(fast(80)==APP_TX_WAIT && ble_direct_tx_busy());dispatch();
+    assert(!sdk_calls && fast(81)==APP_TX_FAILED && !ble_direct_tx_busy() && io_.state==IO_IDLE);
     /* Pending cursor only reaches DONE after consuming a real Host result, not just enqueue. */
-    clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT);dispatch();
-    assert(fast(1)==OD2_TX_WAIT && success==1 && od2_ble_tx_busy());
-    assert(fast(1)==OD2_TX_WAIT && se.queued);dispatch();
-    while(delivered<expected_size){assert(od2_ble_tx_busy() && fast(1)==OD2_TX_WAIT && !se.queued);
-        assert(fast(1)==OD2_TX_WAIT && se.queued);dispatch();}
-    assert(od2_ble_tx_busy() && fast(1)==OD2_TX_DONE && delivered==expected_size);
-    clean();begin(false,0);full=true;assert(fast(0)==OD2_TX_WAIT && !se.queued && io_.state==IO_IDLE && !sdk_calls);
-    full=false;lock_busy=true;assert(fast(5)==OD2_TX_WAIT && !se.queued && io_.state==IO_IDLE);
-    lock_busy=false;assert(fast(10)==OD2_TX_WAIT && se.queued);dispatch();assert(fast(12)==OD2_TX_WAIT && success==1);
+    clean();begin(false,0);assert(fast(0)==APP_TX_WAIT);dispatch();
+    assert(fast(1)==APP_TX_WAIT && success==1 && ble_direct_tx_busy());
+    assert(fast(1)==APP_TX_WAIT && se.queued);dispatch();
+    while(delivered<expected_size){assert(ble_direct_tx_busy() && fast(1)==APP_TX_WAIT && !se.queued);
+        assert(fast(1)==APP_TX_WAIT && se.queued);dispatch();}
+    assert(ble_direct_tx_busy() && fast(1)==APP_TX_DONE && delivered==expected_size);
+    clean();begin(false,0);full=true;assert(fast(0)==APP_TX_WAIT && !se.queued && io_.state==IO_IDLE && !sdk_calls);
+    full=false;lock_busy=true;assert(fast(5)==APP_TX_WAIT && !se.queued && io_.state==IO_IDLE);
+    lock_busy=false;assert(fast(10)==APP_TX_WAIT && se.queued);dispatch();assert(fast(12)==APP_TX_WAIT && success==1);
     /* Fake a competing maintenance event that claims the slot during a rejected post; no duplicate fragment. */
-    clean();begin(false,0);full=true;interleave=true;assert(fast(0)==OD2_TX_WAIT && !se.queued && success==1 && io_.state==IO_DONE);
-    full=false;assert(fast(1)==OD2_TX_WAIT && success==1 && io_.state==IO_IDLE);
+    clean();begin(false,0);full=true;interleave=true;assert(fast(0)==APP_TX_WAIT && !se.queued && success==1 && io_.state==IO_DONE);
+    full=false;assert(fast(1)==APP_TX_WAIT && success==1 && io_.state==IO_IDLE);
     /* TX, unpair drain and maintenance can share an event but not payloads. */
-    clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT && se.queued);
-    schedule_maintenance();apply_unpair_work_(OD2_UNPAIR_PROBE_DRAIN);draining=true;wire_idle=false;
+    clean();begin(false,0);assert(fast(0)==APP_TX_WAIT && se.queued);
+    schedule_maintenance();apply_unpair_work_(NET_BLE_UNPAIR_PROBE_DRAIN);draining=true;wire_idle=false;
     assert(posts==1 && !maintenances && !drains);dispatch();assert(maintenances==1 && success==1 && drains==0);
-    apply_unpair_work_(OD2_UNPAIR_PROBE_DRAIN);wire_idle=true;dispatch();assert(drains==1 && maintenances==1);
-    clean();begin(false,0);assert(fast(0)==OD2_TX_WAIT);atomic_store(&io_.open,false);
-    dispatch();assert(!success && !attempts && od2_ble_host_submit_notify(replacement,1,generation)==ESP_ERR_INVALID_STATE);
+    apply_unpair_work_(NET_BLE_UNPAIR_PROBE_DRAIN);wire_idle=true;dispatch();assert(drains==1 && maintenances==1);
+    clean();begin(false,0);assert(fast(0)==APP_TX_WAIT);atomic_store(&io_.open,false);
+    dispatch();assert(!success && !attempts && net_ble_host_submit_notify(replacement,1,generation)==ESP_ERR_INVALID_STATE);
     /* Stop drains the owner outside P5 and resets the cursor; closed queued callback never notifies. */
-    od2_ble_tx_reset();assert(!od2_ble_tx_busy());assert(fast(100)==OD2_TX_WAIT);
+    ble_direct_tx_reset();assert(!ble_direct_tx_busy());assert(fast(100)==APP_TX_WAIT);
 
     /* Public lifecycle: a failing SDK stop cannot recycle the event, even on startup rollback. */
     for(unsigned test=0;test<3;test++){
         clean();atomic_store(&io_.open,false);
         unsigned frees0=event_frees,creates0=event_creates,h=host_inits,c=direct_creates,d=direct_frees,ps=port_stops;
         fail_stop=true;sync_fails=test==1;advertise_fails=test==2;
-        esp_err_t initial=od2_ble_host_start(&hooks);
-        if(!test){assert(initial==ESP_OK);begin(false,1);assert(fast(1)==OD2_TX_WAIT && se.queued);
-            od2_ble_host_stop();
+        esp_err_t initial=net_ble_host_start(&hooks);
+        if(!test){assert(initial==ESP_OK);begin(false,1);assert(fast(1)==APP_TX_WAIT && se.queued);
+            net_ble_host_stop();
         } else assert(initial==(test==1?ESP_ERR_TIMEOUT:ESP_FAIL));
         assert(stop_pending_ && !started_ && !io_.open && live_event && online && event_frees==frees0);
-        assert(od2_ble_host_start(&hooks)==ESP_ERR_INVALID_STATE && host_inits==h+1 && event_creates==creates0+1);
-        assert(direct_frees==d+1 && direct_creates==c+1);od2_ble_host_stop();
+        assert(net_ble_host_start(&hooks)==ESP_ERR_INVALID_STATE && host_inits==h+1 && event_creates==creates0+1);
+        assert(direct_frees==d+1 && direct_creates==c+1);net_ble_host_stop();
         assert(stop_pending_ && port_stops==ps+2 && event_frees==frees0 && !success);
-        fail_stop=false;od2_ble_host_stop();assert(!live_event && !online && !stop_pending_ && event_frees==frees0+1);
+        fail_stop=false;net_ble_host_stop();assert(!live_event && !online && !stop_pending_ && event_frees==frees0+1);
         assert(port_stops==ps+3 && direct_frees==d+1 && !success);
-        sync_fails=advertise_fails=false;assert(od2_ble_host_start(&hooks)==ESP_OK && io_.state==IO_IDLE && io_.open);
-        esp_err_t old;uint32_t old_ms;assert(!od2_ble_host_take_notify(&old,&old_ms));
+        sync_fails=advertise_fails=false;assert(net_ble_host_start(&hooks)==ESP_OK && io_.state==IO_IDLE && io_.open);
+        esp_err_t old;uint32_t old_ms;assert(!net_ble_host_take_notify(&old,&old_ms));
         connection_=7;response_subscribed_=true;mtu=160;
-        begin(false,100);for(unsigned i=0;i<20 && od2_ble_tx_busy();i++)step(100+i);
-        assert(success>=2 && delivered==expected_size);od2_ble_host_stop();
+        begin(false,100);for(unsigned i=0;i<20 && ble_direct_tx_busy();i++)step(100+i);
+        assert(success>=2 && delivered==expected_size);net_ble_host_stop();
         assert(!online && !live_event && !stop_pending_ && event_frees==frees0+2 && port_frees==event_frees);
     }
     clean();desk_ble_message_t m=make_msg(true);mtu=23;
-    assert(od2_ble_tx_begin(&m,generation,0)!=ESP_OK && !od2_ble_tx_busy());
+    assert(ble_direct_tx_begin(&m,generation,0)!=ESP_OK && !ble_direct_tx_busy());
     return 0;
 }
 '''
 
 with tempfile.TemporaryDirectory(prefix="od2-async-tx-") as tmp:
     d = Path(tmp)
-    (d/"esp_err.h").write_text("#pragma once\n#include \"od2_status.h\"\ntypedef od2_status_t esp_err_t;\n" +
-                                "".join(f"#define ESP_{k} OD2_{k}\n" for k in
+    (d/"esp_err.h").write_text("#pragma once\n#include \"app_status.h\"\ntypedef app_status_t esp_err_t;\n" +
+                                "".join(f"#define ESP_{k} APP_{k}\n" for k in
                                         ("OK","FAIL","ERR_INVALID_STATE","ERR_INVALID_ARG","ERR_INVALID_SIZE","ERR_NO_MEM","ERR_TIMEOUT")),encoding="utf-8")
     (d/"app_log.h").write_text("#pragma once\n#define APP_LOGI(...) ((void)0)\n#define APP_LOGD(...) ((void)0)\n#define APP_LOGE(...) ((void)0)\n#define APP_LOGW(...) ((void)0)\n",encoding="utf-8")
     (d/"esp_timer.h").write_text("#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n", encoding="utf-8")
     (d/"esp_log.h").write_text(
         "#pragma once\n#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGD(...) ((void)0)\n#define ESP_LOGE(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\n", encoding="utf-8")
-    host=locate("od2_ble_host.c").read_text(encoding="utf-8")
+    host=locate("net_ble_host.c").read_text(encoding="utf-8")
     box=re.search(r"^enum\s*\{\s*IO_IDLE.*?^\}\s*io_;",host,re.M|re.S)
     if not box: raise RuntimeError("Missing production Host IO mailbox")
-    (d/"try_put.inc").write_text((ROOT/"cmake"/"od2_npl_try_post.inc").read_text(encoding="utf-8"),encoding="utf-8")
-    funcs=("wake_host","schedule_maintenance","od2_ble_notify","od2_ble_host_submit_notify","io_host_event",
-           "od2_ble_host_take_notify","apply_unpair_work_")
+    (d/"try_put.inc").write_text((ROOT/"cmake"/"net_npl_try_post.inc").read_text(encoding="utf-8"),encoding="utf-8")
+    funcs=("wake_host","schedule_maintenance","net_ble_notify","net_ble_host_submit_notify","io_host_event",
+           "net_ble_host_take_notify","apply_unpair_work_")
     (d/"notify.inc").write_text(box.group()+"\n"+"\n".join(function(host,f) for f in funcs),encoding="utf-8")
-    (d/"lifecycle.inc").write_text("\n".join(function(host,f) for f in ("stop_host_port","od2_ble_host_start","od2_ble_host_stop")),encoding="utf-8")
+    (d/"lifecycle.inc").write_text("\n".join(function(host,f) for f in ("stop_host_port","net_ble_host_start","net_ble_host_stop")),encoding="utf-8")
     (d/"probe.c").write_text(HOST,encoding="utf-8")
-    tx=locate("od2_ble_tx.c"); frame=locate("desk_ble_frame.c"); msg=locate("desk_ble_message.c")
+    tx=locate("ble_direct_tx.c"); frame=locate("desk_ble_frame.c"); msg=locate("desk_ble_message.c")
     cc=shutil.which("gcc") or shutil.which("clang")
     if not cc: raise SystemExit("Install a C11 host compiler")
     exe=d/"test.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-const-variable",
-                    "-Wno-misleading-indentation","-Wno-unused-variable","-I",str(d),"-I",str(locate("od2_status.h").parent),"-I",str(tx.parent),"-I",str(locate("desk_ble_frame.h").parent),
-                    "-I",str(locate("od2_ble_host.h").parent),str(tx),str(frame),str(msg),str(d/"probe.c"),
+                    "-Wno-misleading-indentation","-Wno-unused-variable","-I",str(d),"-I",str(locate("app_status.h").parent),"-I",str(tx.parent),"-I",str(locate("desk_ble_frame.h").parent),
+                    "-I",str(locate("net_ble_host.h").parent),str(tx),str(frame),str(msg),str(d/"probe.c"),
                     "-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real async TX + frame/envelope codec + Host: immutable payload, one submission/step, "
@@ -382,7 +382,7 @@ MTU = r"""
 static const char *TAG="mtu";
 static int unpair_lock_;
 static uint16_t connection_=7,mtu_=23,host_mtu=23;
-static uint16_t od2_ble_session_connection(void){return connection_;}
+static uint16_t net_ble_session_connection(void){return connection_;}
 static bool mtu_retry_pending_,mtu_exchange_requested_,encrypt=true,log_enabled=true;
 static uint32_t mtu_retry_due_ms_;
 static unsigned reads,requests;
@@ -425,7 +425,7 @@ int main(void){
 """
 with tempfile.TemporaryDirectory(prefix="od2-log-mtu-") as tmp:
     d=Path(tmp)
-    host=locate("od2_ble_host.c").read_text(encoding="utf-8")
+    host=locate("net_ble_host.c").read_text(encoding="utf-8")
     (d/"mtu.inc").write_text("\n".join(function(host,f) for f in ("prv_sync_negotiated_mtu","prv_request_mtu_exchange")),encoding="utf-8")
     (d/"probe.c").write_text(MTU,encoding="utf-8")
     (d/"esp_log.h").write_text("#pragma once\n#define ESP_LOGI(...) do {if(log_enabled)log_sink(__VA_ARGS__);}while(0)\n",encoding="utf-8")

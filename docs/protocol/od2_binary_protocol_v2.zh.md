@@ -12,8 +12,8 @@
 触发上下限由上位机按「空载基准 ± 触发偏差」计算并钳位到 5～4085，与固件触发判定一致；
 命令 `0x13` 按一档/二档/三档设置压力膜防撞灵敏度，写入 NVS 断电保持；
 命令 `0x14` / `0x15` 分别重新采集压力膜 A/B 路空载基准（仅内存生效，不写 NVS）。
-普通文本日志与二进制帧共用 USB Serial/JTAG，文本日志走 `stdout`，二进制帧走 `od2_serial_port`
-原始字节接口，`od2_console` 的文本命令继续可用。
+普通文本日志与二进制帧共用 USB Serial/JTAG，文本日志走 `stdout`，二进制帧走 `bsp_serial_port`
+原始字节接口，`app_console` 的文本命令继续可用。
 
 ## 启用方式
 
@@ -139,7 +139,7 @@ ACK 不是业务门禁通过、驱动已执行、Flash 已保存或机构已停�
 
 - `up` / `down`：持续运动，直到收到 `stop` 或 `emergency_stop`。
 - `stop` / `emergency_stop`：请求普通停止 / 急停，协议 ACK 不等于物理轴已经停稳。
-- 固件映射：`OD2_CMD_DESK_UP` / `DESK_DOWN` / `DESK_STOP` / `DESK_EMERGENCY_STOP`。
+- 固件映射：`APP_CMD_DESK_UP` / `DESK_DOWN` / `DESK_STOP` / `DESK_EMERGENCY_STOP`。
 
 ```text
 up              AA 55 03 10 01 01 6F 7F
@@ -151,7 +151,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 #### `0x02` DESK_HEIGHT
 
 - 设置绝对高度并启动移动；成功后状态帧 `desk_target_mm` 有效。
-- 固件映射：`OD2_CMD_DESK_HEIGHT`。
+- 固件映射：`APP_CMD_DESK_HEIGHT`。
 
 ```text
 900 mm          AA 55 06 10 02 84 03 00 00 75 40
@@ -160,7 +160,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 #### `0x03` DESK_GEAR_RUN
 
 - 运行档位，联动桌面高度与小桌板位置。
-- 固件映射：`OD2_CMD_DESK_GEAR_RUN`。
+- 固件映射：`APP_CMD_DESK_GEAR_RUN`。
 
 ```text
 档位 2          AA 55 06 10 03 02 00 00 00 D5 49
@@ -169,7 +169,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 #### `0x04` DESK_GEAR_SAVE
 
 - 保存当前桌面高度与小桌板位置到指定档位。
-- 固件映射：`OD2_CMD_DESK_GEAR_SAVE`。
+- 固件映射：`APP_CMD_DESK_GEAR_SAVE`。
 
 ```text
 保存档位 2      AA 55 06 10 04 02 00 00 00 01 2E
@@ -178,7 +178,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 #### `0x05` DESK_SPEED_LIMIT
 
 - 桌面速度上限；桌面运动中设置会被拒绝。
-- 固件映射：`OD2_CMD_DESK_SPEED_LIMIT`。
+- 固件映射：`APP_CMD_DESK_SPEED_LIMIT`。
 
 ```text
 128             AA 55 06 10 05 80 00 00 00 00 B4
@@ -187,7 +187,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 #### `0x06` DESK_RUN_SPEED
 
 - 桌面运行速度。
-- 固件映射：`OD2_CMD_DESK_RUN_SPEED`。
+- 固件映射：`APP_CMD_DESK_RUN_SPEED`。
 
 ```text
 128             AA 55 06 10 06 80 00 00 00 D2 5A
@@ -201,7 +201,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 - 必须已建立原点（`kb_flags` bit1），否则拒绝。
 - 普通目标上限 225 mm；230 mm 结构极限只用于外伸接近末端时的堵转归类，普通目标不得指向 230。外伸中途或内收方向的阻挡上报碰撞 `0x80`，不会改写位置。
 - 外伸结构上限锁存后禁止继续外伸，允许收回和重新回零。
-- 固件映射：`OD2_CMD_KEYBOARD_POSITION`。
+- 固件映射：`APP_CMD_KEYBOARD_POSITION`。
 
 ```text
 100 mm          AA 55 06 10 07 00 00 C8 42 C0 DA
@@ -210,7 +210,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 #### `0x08` KEYBOARD_SPEED
 
 - 小桌板速度上限，单位 rpm。
-- 固件映射：`OD2_CMD_KEYBOARD_SPEED`。
+- 固件映射：`APP_CMD_KEYBOARD_SPEED`。
 
 ```text
 120 rpm         AA 55 06 10 08 78 00 00 00 F4 8F
@@ -219,7 +219,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 #### `0x09` KEYBOARD_ACCELERATION
 
 - 速度环加速度，单位 ms/rpm。
-- 固件映射：`OD2_CMD_KEYBOARD_ACCELERATION`。
+- 固件映射：`APP_CMD_KEYBOARD_ACCELERATION`。
 
 ```text
 10              AA 55 06 10 09 0A 00 00 00 B8 8A
@@ -228,7 +228,7 @@ emergency_stop  AA 55 03 10 01 03 2D 5F
 #### `0x0A` KEYBOARD_STOP
 
 - 受控停止。
-- 固件映射：`OD2_CMD_KEYBOARD_STOP`。
+- 固件映射：`APP_CMD_KEYBOARD_STOP`。
 
 ```text
 AA 55 02 10 0A C5 00
@@ -237,7 +237,7 @@ AA 55 02 10 0A C5 00
 #### `0x0B` KEYBOARD_EMERGENCY_STOP
 
 - 请求小桌板急停；投递、驱动反馈和机构停稳分别确认。
-- 固件映射：`OD2_CMD_KEYBOARD_EMERGENCY_STOP`。
+- 固件映射：`APP_CMD_KEYBOARD_EMERGENCY_STOP`。
 
 ```text
 AA 55 02 10 0B E4 10
@@ -247,7 +247,7 @@ AA 55 02 10 0B E4 10
 
 - 机器回零，必须实际触发 GPIO41 低有效限位。
 - 上电时若 GPIO41 已稳定触发，直接进入限位停稳确认；不为释放开关先外伸。未触限时才按回零流程寻找机械限位。
-- 固件映射：`OD2_CMD_KEYBOARD_HOME`。
+- 固件映射：`APP_CMD_KEYBOARD_HOME`。
 
 ```text
 AA 55 02 10 0C 03 60
@@ -256,7 +256,7 @@ AA 55 02 10 0C 03 60
 #### `0x0D` KEYBOARD_CLEAR_FAULT
 
 - 清除反馈安全后由软件锁存的可恢复故障，包括 Iq 碰撞 `0x80`。
-- 固件映射：`OD2_CMD_KEYBOARD_CLEAR_FAULT`。
+- 固件映射：`APP_CMD_KEYBOARD_CLEAR_FAULT`。
 
 ```text
 AA 55 02 10 0D 22 70
@@ -267,7 +267,7 @@ AA 55 02 10 0D 22 70
 - 设置小桌板母线电流防撞阈值，单位为协议母线电流原始值，范围 1..32767。
 - 当前分支由母线电流阈值参与外伸和收回双向遇阻判定，不再依赖 Iq 电流判据。
 - 与 BLE、键盘共用同一参数；变更后自动写入 ESP32 NVS，运动期间延迟到空闲保存。
-- 固件映射：`OD2_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT`。
+- 固件映射：`APP_CMD_KEYBOARD_SPEED_LOOP_STALL_CURRENT`。
 
 ```text
 1400            AA 55 06 10 10 78 05 00 00 ...
@@ -280,7 +280,7 @@ AA 55 02 10 0D 22 70
 - 设置 Iq 相对运行基线的突变阈值，单位为协议 Iq 电流原始值，范围 1..32767。
 - 运动开始后有 200 ms 起步屏蔽；屏蔽结束后连续 3 个新样本满足增量且位置不推进时触发。
 - 与 BLE、键盘共用同一参数；变更后自动写入 ESP32 NVS，运动期间延迟到空闲保存。
-- 固件映射：`OD2_CMD_KEYBOARD_COLLISION_DELTA`。
+- 固件映射：`APP_CMD_KEYBOARD_COLLISION_DELTA`。
 
 ```text
 2048            AA 55 06 10 11 00 08 00 00 ...
@@ -296,7 +296,7 @@ AA 55 02 10 0D 22 70
   再用 `0x12` 可随时回到任一档位。
 - 与 BLE `keyboard_speed_loop_stall_level`、USB `keyboard stall-level` 共用同一参数；
   档位只改变母线电流遇阻阈值，外伸 230 mm 结构极限与收回普通遇阻语义均不变。
-- 固件映射：`OD2_CMD_KEYBOARD_STALL_LEVEL`。
+- 固件映射：`APP_CMD_KEYBOARD_STALL_LEVEL`。
 
 ```text
 一档            AA 55 06 10 12 01 00 00 00 ...
@@ -313,7 +313,7 @@ AA 55 02 10 0D 22 70
 - 档位取值 `1..3` 之外（含 `0`、`4`）回 `ERROR` 码 `0`（BAD_ARG），偏差保持不变；NVS 写入失败同样回执失败且不生效。
 - 状态帧偏移 51 回读当前偏差，偏移 53 回读档位；当前只有档位命令，无原始偏差精调命令，偏移 53 理论上不会出现 `0`，保留 `0` 语义给现场自定义场景。
 - 与 USB `pressure level` 共用同一参数；档位只改变触发偏差，采样、滤波、空载基准和回退逻辑均不变。
-- 固件映射：`OD2_CMD_PRESSURE_LEVEL`。
+- 固件映射：`APP_CMD_PRESSURE_LEVEL`。
 
 ```text
 一档            AA 55 06 10 13 01 00 00 00 ...
@@ -330,7 +330,7 @@ AA 55 02 10 0D 22 70
   成功后上报新基准，失败或超时恢复旧基准。
 - 基准只在内存中生效，不写入 NVS；断电后按现有自动学习重新建立。
 - 该命令不是运动命令，保护事务进行中由保护组件拒绝并记录日志。
-- 与 USB `pressure calibrate a` 共用同一逻辑；固件映射：`OD2_CMD_PRESSURE_CALIBRATE_A`。
+- 与 USB `pressure calibrate a` 共用同一逻辑；固件映射：`APP_CMD_PRESSURE_CALIBRATE_A`。
 
 ```text
 校准 A          AA 55 02 10 14 ...
@@ -340,7 +340,7 @@ AA 55 02 10 0D 22 70
 
 - 重新采集压力膜 B 路空载基准（无参数），行为与 `0x14` 对称，只影响状态帧偏移 49 `pressure_baseline_b`。
 - 基准只在内存中生效，不写入 NVS；与 USB `pressure calibrate b` 共用同一逻辑。
-- 固件映射：`OD2_CMD_PRESSURE_CALIBRATE_B`。
+- 固件映射：`APP_CMD_PRESSURE_CALIBRATE_B`。
 
 ```text
 校准 B          AA 55 02 10 15 ...
@@ -393,10 +393,10 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 
 ## 5. 与文本命令共存
 
-- `od2_console` 读取 USB 字节时先交给二进制帧状态机；返回 true 的帧字节不回显、不进入文本行。
+- `app_console` 读取 USB 字节时先交给二进制帧状态机；返回 true 的帧字节不回显、不进入文本行。
 - 上行状态帧、ACK、ERROR 发送前补 `CRLF`；上位机命令帧发送前也补 `CRLF`，确保对端在行首识别帧头。
 - 非帧字节仍按原逻辑处理，`help`、`status`、`motorcfg`、`keyboard` 等文本命令保持不变。
-- 二进制帧通过 `od2_serial_port` 原始字节接口整帧写入，不经过 `stdout` 的 `LF → CRLF` 行尾转换；
+- 二进制帧通过 `bsp_serial_port` 原始字节接口整帧写入，不经过 `stdout` 的 `LF → CRLF` 行尾转换；
   文本日志继续走 `stdout`，两者共用 USB Serial/JTAG 驱动发送队列，避免帧被日志截断或帧内 `0x0A` 被改写。
 - `STATE_GET` 立即补发一帧状态并回 ACK。
 
@@ -417,7 +417,7 @@ ERR KEYBOARD_POSITION    AA 55 03 82 07 00 B1 D3
 
 ## 7. 浏览器上位机
 
-浏览器版位于固件工程根目录 `od2_ble/index.html`，使用 Web Serial 连接同一 COM 口，
+浏览器版位于固件工程根目录 `ble_access/index.html`，使用 Web Serial 连接同一 COM 口，
 解析 D2 帧、绘制九张波形并提供快捷控制，其中电机电流图同时绘制 `kb_iq_raw` 与偏移 25 的
 母线电流 `kb_bus_raw`；小桌板卡片提供“遇阻档位”下拉（1～4 档，1000/1400/1800/2200 raw）
 与母线防撞阈值输入，压力膜提供“压力档位”下拉（1～3 档）、“校准 A 路/校准 B 路”按钮

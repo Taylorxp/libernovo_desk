@@ -12,6 +12,6 @@ BSP 的公开接口在 include，板卡配置和实际资源所有者在 src。�
 | bsp_keypad.c | GPIO5 DIO / GPIO6 CLK 开漏线与等待，不含 GN1650 协议 |
 | bsp_pressure_film.c | ADC2 A=GPIO16/B=GPIO15，32 次转换截尾均值及原始饱和位 |
 | bsp_tof.c | I2C1 GPIO38/39，GPIO40 多槽链路 |
-| od2_serial_port.c | USB Serial/JTAG |
+| bsp_serial_port.c | USB Serial/JTAG |
 
 设备初始化/回收由对应驱动串行调用；禁止采样在途时释放资源。板卡启动只准备资源，不开电机桥；电机驱动初始化检查安全配置、nFAULT，然后使能，失败尝试断桥并回收 UART2。GPIO3/46 为 strap 引脚。所有协议、运动范围和业务状态均不属于 BSP。

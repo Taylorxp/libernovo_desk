@@ -55,8 +55,8 @@ HARNESS = r"""
 #include "bsp_desk.h"
 #include "bsp_tray.h"
 #include "bsp_pressure_film.h"
-#include "od2_device_adapters.h"
-#include "od2_platform.h"
+#include "device_adapters.h"
+#include "bsp_platform.h"
 #include "driver/uart.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_oneshot.h"
@@ -95,12 +95,12 @@ int main(void){
     bsp_tray_m0603b223_deinit();assert(!owned[2]&&!pin[9]&&!pin[13]&&!pin[14]);
     assert(bsp_tray_m0603b223_init());bsp_tray_m0603b223_deinit();
     bad_adc_config=true;bad_adc_delete=true;assert(!bsp_pressure_film_init()&&adc);assert(!bsp_pressure_film_init());
-    bad_adc_config=false;bad_adc_delete=false;assert(bsp_pressure_film_init());od2_pressure_sample_t s;
-    assert(od2_pressure_device_read(&s)&&s.raw_a==116&&s.raw_b==116&&s.valid_mask==3&&samples[4]==32&&samples[5]==32);
-    adc_mode=1;assert(!od2_pressure_device_read(&s)&&s.raw_a==4095&&s.saturated_mask==1&&s.valid_mask==2);
-    samples[5]=0;adc_mode=2;assert(!od2_pressure_device_read(&s)&&s.raw_a==-1&&s.valid_mask==2);
-    bsp_pressure_film_deinit();assert(!adc&&!od2_pressure_device_read(&s));assert(bsp_pressure_film_init());bsp_pressure_film_deinit();
-    fail_gpio=9;const od2_platform_init_result_t result=od2_platform_init();
+    bad_adc_config=false;bad_adc_delete=false;assert(bsp_pressure_film_init());pressure_sample_t s;
+    assert(pressure_device_read(&s)&&s.raw_a==116&&s.raw_b==116&&s.valid_mask==3&&samples[4]==32&&samples[5]==32);
+    adc_mode=1;assert(!pressure_device_read(&s)&&s.raw_a==4095&&s.saturated_mask==1&&s.valid_mask==2);
+    samples[5]=0;adc_mode=2;assert(!pressure_device_read(&s)&&s.raw_a==-1&&s.valid_mask==2);
+    bsp_pressure_film_deinit();assert(!adc&&!pressure_device_read(&s));assert(bsp_pressure_film_init());bsp_pressure_film_deinit();
+    fail_gpio=9;const bsp_platform_init_result_t result=bsp_platform_init();
     assert(result.desk_uart&&result.tray_uart&&result.limit_gpio&&result.pressure_adc&&!result.tray_bridge);
     assert(!pin[9]&&!pin[13]&&!pin[14]);
     return 0;
@@ -116,8 +116,8 @@ with tempfile.TemporaryDirectory(prefix="od2-bsp-") as folder:
         f=t/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(source,encoding="utf-8")
     cc=shutil.which("gcc") or shutil.which("clang")
     assert cc
-    files=["bsp_gpio","bsp_uart","bsp_desk","bsp_tray_limit","bsp_tray_m0603b223","bsp_pressure_film","od2_platform"]
+    files=["bsp_gpio","bsp_uart","bsp_desk","bsp_tray_limit","bsp_tray_m0603b223","bsp_pressure_film","bsp_platform"]
     exe=t/"bsp.exe"
-    subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",f"-I{t}",f"-I{BSP/'include'}",f"-I{BSP/'src'}",f"-I{ROOT/'components/hardware/device/include'}",f"-I{ROOT/'components/common/contracts/include'}",str(t/"h.c"),str(ROOT/"components/hardware/device/od2_pressure_device.c"),*[str(BSP/"src"/(name+".c")) for name in files],"-o",str(exe)],check=True,timeout=45)
+    subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",f"-I{t}",f"-I{BSP/'include'}",f"-I{BSP/'src'}",f"-I{ROOT/'components/hardware/device/include'}",f"-I{ROOT/'components/common/contracts/include'}",str(t/"h.c"),str(ROOT/"components/hardware/device/pressure_device.c"),*[str(BSP/"src"/(name+".c")) for name in files],"-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=10)
 print("PASS: real BSP UART cleanup retry; limit fail-closed; bridge fault/retry and delays; ADC cleanup, trim and saturation; independent boot status.")

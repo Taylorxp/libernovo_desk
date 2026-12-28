@@ -37,7 +37,7 @@ void m0603_config_sync_step(const m0603_config_sync_context_t *context, uint32_t
     if (state->config_sync_done || state->config_sync_failed) {
         return;
     }
-    if (state->config_index >= OD2_M0603_SPEED_PI_SEGMENTS * 2U) {
+    if (state->config_index >= DRV_M0603_SPEED_PI_SEGMENTS * 2U) {
         state->config_sync_done = true;
         APP_LOGI(TAG, "Motor parameter table applied");
         return;

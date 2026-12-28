@@ -1,0 +1,24 @@
+# Explicit IDF component roots, grouped by owner.
+set(APP_COMPONENT_PATHS
+    components/application/access
+    components/application/core
+    components/application/domain_services
+    components/application/exchange
+    components/application/preferences
+    components/application/tasks
+    components/bsp
+    components/common/contracts
+    components/drivers/gn1650
+    components/drivers/gp2ap04vt
+    components/drivers/jcb35n
+    components/drivers/m0603
+    components/hardware/device
+    components/middleware/desk_ble_protocol
+    components/middleware/ipc
+    components/middleware/logging
+    components/middleware/osal
+    components/middleware/platform
+    components/middleware/storage
+    components/services/network
+    components/third_party/cjson
+)

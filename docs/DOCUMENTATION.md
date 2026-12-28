@@ -23,6 +23,8 @@
 
 ## 离线图文与维护
 
+源码名称按 [职责命名规则](development/module_naming.md)，历史仓库出处和原来的线协议/NVS 名称不随 C 符号重命名。
+
 架构与通信的 Markdown 是正文真源。HTML 双页共含六幅可独立打开的 [SVG 动图](diagrams/)，可暂停动画、按章节跳转、离线查看和打印；箭头仅表示概念流向。修改 Markdown 或图稿后在根目录运行 `python tools/py/render_architecture_docs.py`（Python 依赖 markdown-it-py），再运行 `python tools/py/render_architecture_docs.py --check` 确认八个生成物同步。无需服务器、CDN 或外网。
 
 ## 来源与取舍
@@ -33,7 +35,7 @@
 |---|---|---|
 | A `proto/desk_ble_v1.proto`、`protocol/desk_ble/README.md`、`applications/od2_ble/README.md`、`protocol/ble_mesh_protocol/README.md` | 保留 schema、传输和产品契约 | BLE 帧分片/重组、会话、受理/终态关联、Mesh 七字节载荷、来源去环、解绑/地址独立。A 的旧 README 提及 6.0.1 的供应商库，**不是当前 6.0.3 工具链的安装指令**；不替换已安装 SDK |
 | A `docs/protocol/od2_binary_protocol_v2.zh.md`、`applications/od2_serial_protocol/README.md`、`applications/od2_console/README.md` | 保留工装协议与命令口区别 | 继承完整 D2 布局、人机文本终端和可选工装的互斥/启用条件；B 已裁掉的调试协议不能成为删除 A 工装的依据 |
-| A `applications/od2_control/`、`od2_desk_service/`、`od2_keyboard/`、`od2_follow_service/`、`od2_hand_controller/`、`od2_tof_service/` 内的 README | 迁移业务描述，不继承旧任务/路径图 | 档位两轴动作、到位和接管、跟随状态、按键与采样；对照动作代码和当前搭建状态记录到功能目录 |
+| A `applications/od2_control/`、`desk_service/`、`keyboard_service/`、`follow_service/`、`hand_controller/`、`tof_service/` 内的 README | 迁移业务描述，不继承旧任务/路径图 | 档位两轴动作、到位和接管、跟随状态、按键与采样；对照动作代码和当前搭建状态记录到功能目录 |
 | A `applications/od2_AppStored/README.md`、`applications/od2_config_store/README.md` 与分区表 | 保留存储语义 | 按版本读取、已有偏好/用户修改位的含义、故障和恢复边界；不能改用 B 的 NVS 布局 |
 | A `drivers/od2_m0603/README.md`、`drivers/od2_jcb35n/README.md`、`docs/压力膜/防撞逻辑说明.md` | 保留驱动细节，并标出历史误导 | M0603 GPIO41 原点、225 mm 正常目标和 230 mm 结构边界分开；旧电流 ADC 描述不能覆盖现行 GPIO16 压力膜 A、母线电流来自 UART。新膜说明指出旧膜 PDF 不是现行电气标定依据 |
 | A `State/current.md`、`State/pitfalls.md` | 来源保留，作为回归向量 | 如起步停滞宽限和直连广播占用故障。历史“已实机验证”必须带源版本；复用测试场景，不迁移“通过”结论。用户工作树日志不作为发布物 |

@@ -104,7 +104,7 @@ static int16_t slew_assist_current(const motor_assist_t *assist, int16_t target_
 
 /* 用中值速度、方向和回差更新手推助力目标，换向时先保持零电流。 */
 static int16_t
-update_assist_control_state(motor_assist_t *assist, const od2_m0603_config_t *config, int16_t speed, uint32_t now_ms)
+update_assist_control_state(motor_assist_t *assist, const drv_m0603_config_t *config, int16_t speed, uint32_t now_ms)
 {
     update_assist_speed_filter(assist, speed);
     if (assist->speed_history_count < ASSIST_SPEED_FILTER_SAMPLES) {
@@ -222,7 +222,7 @@ update_assist_control_state(motor_assist_t *assist, const od2_m0603_config_t *co
 
 /** @brief 根据速度方向和位置安全范围维护电流助力。 */
 void m0603_assist_step(
-    motor_assist_t *assist, const od2_m0603_config_t *config, drv_m0603b223_telemetry_t *telemetry, bool mode_allowed,
+    motor_assist_t *assist, const drv_m0603_config_t *config, drv_m0603b223_telemetry_t *telemetry, bool mode_allowed,
     bool limit_active, uint32_t now_ms, m0603_assist_output_fn output)
 {
     int16_t output_current = 0;

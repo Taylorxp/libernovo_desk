@@ -10,5 +10,5 @@ else()
     "CONFIG_APP_LOG_BACKEND must be ESP_IDF or NONE")
 endif()
 
-idf_component_register(SRCS "src/od2_status_name.c" INCLUDE_DIRS "include" REQUIRES ${APP_LOG_REQUIRES} PRIV_REQUIRES contracts esp_common)
+idf_component_register(SRCS "src/app_status_name.c" INCLUDE_DIRS "include" REQUIRES ${APP_LOG_REQUIRES} PRIV_REQUIRES contracts esp_common)
 target_compile_definitions(${COMPONENT_LIB} PUBLIC "CONFIG_APP_LOG_BACKEND_${CONFIG_APP_LOG_BACKEND}=1")

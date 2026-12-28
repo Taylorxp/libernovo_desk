@@ -7,9 +7,9 @@ if(NOT (CONFIG_APP_TOF_SENSOR_COUNT GREATER 0 AND CONFIG_APP_TOF_SENSOR_COUNT LE
 endif()
 
 # Register exact component roots; layer directories are not components.
-include("${CMAKE_CURRENT_LIST_DIR}/cmake/od2_component_paths.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/app_component_paths.cmake")
 set(EXTRA_COMPONENT_DIRS)
-foreach(component_path IN LISTS OD2_COMPONENT_PATHS)
+foreach(component_path IN LISTS APP_COMPONENT_PATHS)
     list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/${component_path}")
 endforeach()
 
@@ -22,15 +22,15 @@ project(od2_new)
 
 # Mesh 与 NimBLE 共存时修补实际连接 MTU 分段和 Mesh 扩展广播随机地址。
 if(CONFIG_BT_NIMBLE_ENABLED AND CONFIG_BLE_MESH)
-    include("${CMAKE_CURRENT_LIST_DIR}/cmake/od2_mesh_mtu_fix.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/cmake/net_mesh_mtu_fix.cmake")
 endif()
 
 if(CONFIG_BT_NIMBLE_ENABLED)
-    include("${CMAKE_CURRENT_LIST_DIR}/cmake/od2_npl_try_post.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/cmake/net_npl_try_post.cmake")
 endif()
 
 # 修复旧 I2C 驱动超时复位时未先屏蔽中断导致的中断看门狗。
-include("${CMAKE_CURRENT_LIST_DIR}/cmake/od2_i2c_fsm_reset_fix.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/bsp_i2c_fsm_reset_fix.cmake")
 
 # 默认构建依赖 merge-bin，使 IDE 编译按钮同步生成 factory.bin。
 add_custom_target(factory ALL DEPENDS merge-bin)

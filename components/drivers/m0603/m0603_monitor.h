@@ -1,7 +1,7 @@
 /** @file m0603_monitor.h @brief 速度环遇阻及位置进度保护的独立监测上下文。 */
 #pragma once
+#include "drv_m0603_link.h"
 #include "drv_m0603b223_motor.h"
-#include "od2_m0603_link.h"
 
 typedef struct m0603_monitor {
     uint32_t motion_deceleration_um;
@@ -27,10 +27,10 @@ typedef struct m0603_monitor_target {
 } m0603_monitor_target_t;
 
 typedef struct m0603_monitor_input {
-    const od2_m0603_snapshot_t *snapshot;
-    const od2_m0603_config_t   *config;
+    const drv_m0603_snapshot_t *snapshot;
+    const drv_m0603_config_t   *config;
     bool (*stop)(drv_m0603b223_speed_loop_stop_reason_t reason);
-    void (*failure)(od2_m0603_motion_failure_t failure);
+    void (*failure)(drv_m0603_motion_failure_t failure);
     void (*latch_outer)(void);
 } m0603_monitor_input_t;
 

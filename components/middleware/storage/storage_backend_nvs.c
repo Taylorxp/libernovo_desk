@@ -9,7 +9,7 @@ static bool record_valid(const storage_backend_record_t *record)
 {
     return record && record->session && record->session->opened && record->key_name;
 }
-od2_status_t storage_backend_start(void)
+app_status_t storage_backend_start(void)
 {
     esp_err_t result = nvs_flash_init();
     if (result == ESP_ERR_NVS_NO_FREE_PAGES || result == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -19,12 +19,12 @@ od2_status_t storage_backend_start(void)
     }
     return result;
 }
-od2_status_t
+app_status_t
 storage_backend_open(storage_backend_session_t *session, const char *namespace_name, storage_backend_access_t access)
 {
     if (!session || session->opened || !namespace_name ||
         (access != STORAGE_BACKEND_READ_ONLY && access != STORAGE_BACKEND_READ_WRITE)) {
-        return OD2_ERR_INVALID_ARG;
+        return APP_ERR_INVALID_ARG;
     }
     nvs_handle_t    handle;
     const esp_err_t result =
@@ -42,66 +42,66 @@ void storage_backend_close(storage_backend_session_t *session)
         *session = (storage_backend_session_t){ 0 };
     }
 }
-od2_status_t storage_backend_commit(const storage_backend_session_t *session)
+app_status_t storage_backend_commit(const storage_backend_session_t *session)
 {
     if (!session || !session->opened) {
-        return OD2_ERR_INVALID_ARG;
+        return APP_ERR_INVALID_ARG;
     }
     return nvs_commit((nvs_handle_t)session->opaque_handle);
 }
 
-od2_status_t storage_backend_get_blob_into(const storage_backend_record_t *record, void *data, size_t *size_bytes)
+app_status_t storage_backend_get_blob_into(const storage_backend_record_t *record, void *data, size_t *size_bytes)
 {
     if (!record_valid(record) || !data || !size_bytes) {
-        return OD2_ERR_INVALID_ARG;
+        return APP_ERR_INVALID_ARG;
     }
     return nvs_get_blob((nvs_handle_t)record->session->opaque_handle, record->key_name, data, size_bytes);
 }
 
-od2_status_t storage_backend_set_blob(const storage_backend_record_t *record, const void *data, size_t size_bytes)
+app_status_t storage_backend_set_blob(const storage_backend_record_t *record, const void *data, size_t size_bytes)
 {
     if (!record_valid(record) || !data) {
-        return OD2_ERR_INVALID_ARG;
+        return APP_ERR_INVALID_ARG;
     }
     return nvs_set_blob((nvs_handle_t)record->session->opaque_handle, record->key_name, data, size_bytes);
 }
 
-od2_status_t storage_backend_get_u8(const storage_backend_record_t *record, uint8_t *value)
+app_status_t storage_backend_get_u8(const storage_backend_record_t *record, uint8_t *value)
 {
     if (!record_valid(record) || !value) {
-        return OD2_ERR_INVALID_ARG;
+        return APP_ERR_INVALID_ARG;
     }
     return nvs_get_u8((nvs_handle_t)record->session->opaque_handle, record->key_name, value);
 }
 
-od2_status_t storage_backend_set_u8(const storage_backend_record_t *record, uint8_t value)
+app_status_t storage_backend_set_u8(const storage_backend_record_t *record, uint8_t value)
 {
     if (!record_valid(record)) {
-        return OD2_ERR_INVALID_ARG;
+        return APP_ERR_INVALID_ARG;
     }
     return nvs_set_u8((nvs_handle_t)record->session->opaque_handle, record->key_name, value);
 }
 
-od2_status_t storage_backend_get_u16(const storage_backend_record_t *record, uint16_t *value)
+app_status_t storage_backend_get_u16(const storage_backend_record_t *record, uint16_t *value)
 {
     if (!record_valid(record) || !value) {
-        return OD2_ERR_INVALID_ARG;
+        return APP_ERR_INVALID_ARG;
     }
     return nvs_get_u16((nvs_handle_t)record->session->opaque_handle, record->key_name, value);
 }
 
-od2_status_t storage_backend_set_u16(const storage_backend_record_t *record, uint16_t value)
+app_status_t storage_backend_set_u16(const storage_backend_record_t *record, uint16_t value)
 {
     if (!record_valid(record)) {
-        return OD2_ERR_INVALID_ARG;
+        return APP_ERR_INVALID_ARG;
     }
     return nvs_set_u16((nvs_handle_t)record->session->opaque_handle, record->key_name, value);
 }
 
-od2_status_t storage_backend_set_string(const storage_backend_record_t *record, const char *data)
+app_status_t storage_backend_set_string(const storage_backend_record_t *record, const char *data)
 {
     if (!record_valid(record) || !data) {
-        return OD2_ERR_INVALID_ARG;
+        return APP_ERR_INVALID_ARG;
     }
     return nvs_set_str((nvs_handle_t)record->session->opaque_handle, record->key_name, data);
 }

@@ -34,7 +34,7 @@ static void reset_bus_stall_tracking(m0603_monitor_t *state)
 
 static bool detect_bus_stall(m0603_monitor_t *state, const m0603_monitor_input_t *input)
 {
-    const od2_m0603_snapshot_t *snapshot      = input->snapshot;
+    const drv_m0603_snapshot_t *snapshot      = input->snapshot;
     const uint16_t              threshold_raw = input->config->speed_loop_stall_bus_current_raw;
     if (threshold_raw == 0U) {
         reset_bus_stall_tracking(state);
@@ -81,8 +81,8 @@ static void update_outward_stall(
         state->stall_tracking = false;
         return;
     }
-    const od2_m0603_snapshot_t *snapshot    = input->snapshot;
-    const od2_m0603_config_t   *config      = input->config;
+    const drv_m0603_snapshot_t *snapshot    = input->snapshot;
+    const drv_m0603_config_t   *config      = input->config;
     const bool                  motor_stall = (snapshot->fault_code & 0x08U) != 0U;
     const bool                  target_near = fabsf(snapshot->target_mm - snapshot->position_mm) <= 1.0F;
     const bool                  outward     = snapshot->origin_valid && !snapshot->homing_active &&
@@ -116,7 +116,7 @@ static void update_outward_stall(
             raw_current_to_ma(snapshot->bus_current_raw));
         return;
     }
-    input->failure(OD2_M0603_MOTION_OUTER_BLOCKED);
+    input->failure(DRV_M0603_MOTION_OUTER_BLOCKED);
     state->stall_tracking           = false;
     state->speed_recovery_requested = true;
     input->latch_outer();
@@ -129,7 +129,7 @@ static void update_outward_stall(
         raw_current_to_ma(snapshot->bus_current_raw));
 }
 
-static bool speed_loop_motion_expected(const od2_m0603_snapshot_t *snapshot)
+static bool speed_loop_motion_expected(const drv_m0603_snapshot_t *snapshot)
 {
     if (snapshot == NULL || snapshot->fault || snapshot->outer_limit_reached) {
         return false;
@@ -150,7 +150,7 @@ update_generic_speed_loop_stall(m0603_monitor_t *state, const m0603_monitor_inpu
     if (state->speed_recovery_requested || !bus_stall_detected) {
         return;
     }
-    const od2_m0603_snapshot_t *snapshot = input->snapshot;
+    const drv_m0603_snapshot_t *snapshot = input->snapshot;
     const bool                  outward_normal_motion =
         snapshot->origin_valid && !snapshot->homing_active && snapshot->target_mm > snapshot->position_mm + 0.5F;
     /* 母线触发只要求母线反馈新鲜，不再依赖 Iq 有效性。 */
@@ -165,7 +165,7 @@ update_generic_speed_loop_stall(m0603_monitor_t *state, const m0603_monitor_inpu
             raw_current_to_ma(snapshot->bus_current_raw));
         return;
     }
-    input->failure(OD2_M0603_MOTION_BLOCKED);
+    input->failure(DRV_M0603_MOTION_BLOCKED);
     state->speed_recovery_requested = true;
     APP_LOGW(
         TAG,
@@ -187,7 +187,7 @@ static void reset_progress_tracking(m0603_monitor_t *state)
 static void
 update_speed_loop_progress_stall(m0603_monitor_t *state, const m0603_monitor_input_t *input, uint32_t now_ms)
 {
-    const od2_m0603_snapshot_t *snapshot = input->snapshot;
+    const drv_m0603_snapshot_t *snapshot = input->snapshot;
     if (state->speed_recovery_requested) {
         reset_progress_tracking(state);
         if (snapshot->current_loop_active || !snapshot->speed_loop_active) {
@@ -273,7 +273,7 @@ update_speed_loop_progress_stall(m0603_monitor_t *state, const m0603_monitor_inp
     }
     const bool outward_stall = !snapshot->homing_active && snapshot->target_mm > snapshot->position_mm;
     /* 进度停滞只按受阻失败上报，不锁存外端结构极限，避免低速近目标误报 0x1003。 */
-    input->failure(OD2_M0603_MOTION_BLOCKED);
+    input->failure(DRV_M0603_MOTION_BLOCKED);
     APP_LOGW(
         TAG, "Progress stall classified as blocked: cycle=%lu outward=%u near_target=%u",
         (unsigned long)snapshot->motion_cycle_id, (unsigned int)outward_stall, (unsigned int)near_target);
