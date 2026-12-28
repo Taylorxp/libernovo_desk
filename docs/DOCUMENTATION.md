@@ -8,7 +8,8 @@
 
 | 想弄清的问题 | 当前仓库的入口 |
 |---|---|
-| 谁写状态、命令在哪里被受理、为何保留电机线程、快慢作业如何隔离 | [架构与通信契约](ARCHITECTURE.md) |
+| 谁写状态、边界在哪里、为何保留电机线程、任务如何隔离 | [架构与模块所有权](ARCHITECTURE.md) · [离线 HTML](architecture.html) |
+| 三条端点、队列配额、准入/受理/完成、会话和后台通信如何工作 | [通信机制与运行契约](COMMUNICATION.md) · [离线 HTML](communication.html) |
 | 怎样在目标目录实际编译、格式化、核对产物 | [Windows 开发与交付门禁](development/BUILD.md)；使用本仓入口，不在 A 或 B 工作树构建 |
 | 一条功能从哪里触发，何时返回，失败如何表现 | [逐项功能目录](FUNCTIONS.md) |
 | 遇到故障先查哪个文件、哪些证据能定位责任、增加功能该改哪一层 | [功能流与现场排障索引](FLOW_INDEX.md) |
@@ -19,6 +20,10 @@
 | 保护为何这样处理、旧硬件问题如何复现 | [双路压力膜信号和防撞](reference/hardware/pressure/防撞逻辑说明.md)、[A 既往问题记录](archive/a/State/pitfalls.md)。以目标代码核对，旧日志不是新镜像验收 |
 
 原 A 层级说明：[应用](archive/a/applications.md)、[驱动](archive/a/drivers.md)、[平台](archive/a/platform.md)、[协议](archive/a/protocol.md)已隔离为[历史资料](archive/a/README.md)。这四份中的目录与通用 broker 不代表当前实现。
+
+## 离线图文与维护
+
+架构与通信的 Markdown 是正文真源。HTML 双页共含六幅可独立打开的 [SVG 动图](diagrams/)，可暂停动画、按章节跳转、离线查看和打印；箭头仅表示概念流向。修改 Markdown 或图稿后在根目录运行 `python tools/py/render_architecture_docs.py`（Python 依赖 markdown-it-py），再运行 `python tools/py/render_architecture_docs.py --check` 确认八个生成物同步。无需服务器、CDN 或外网。
 
 ## 来源与取舍
 

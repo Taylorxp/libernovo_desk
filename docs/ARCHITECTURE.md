@@ -1,8 +1,32 @@
-# OD2 架构与通信契约
+# OD2 分层架构与模块所有权
 
 **原则：沿用 A 的产品，吸收 B 的单写者、事件驱动分层控制。** “单写者”是每类权威状态只有一个有权决定它的执行上下文，而不是全部代码放一个线程；“事件驱动”不等于让所有消息广播；“分层”限制依赖和所有权，不要求每个函数调用必经所有层。M0603 的实际反馈和串口状态属于设备驱动，不能为了统一而挪给 BLE 或 Control。
 
 [文档导航与出处](DOCUMENTATION.md) · [功能流与现场排障索引](FLOW_INDEX.md) · [逐项功能](FUNCTIONS.md) · [资源清单](RESOURCES.md) · [验收矩阵](VERIFICATION.md)
+
+## 当前实现速览
+
+**阅读地图：** 本文负责层级、唯一状态所有者、依赖及任务生命周期；[通信契约](COMMUNICATION.md) 负责逐通路的生产/消费、容量、并发、失败与回执；[离线 HTML 架构](architecture.html) / [通信 HTML](communication.html) 提供带动图的阅读版，Markdown 是内容真源。
+
+![OD2 运行关系：接入、Exchange、Control 与硬件边界](diagrams/architecture.svg)
+
+从用户输入到动作由 Access → Exchange → Control → Domain → Device → Driver → BSP 推进；这是**主要运行流向，不是逐层强制调用或 CMake 依赖图**。Tasks 负责实际运行上下文，Common Contracts 只定义跨层值类型，Middleware 提供基础机制，Network 独占 SDK，Main 负责组合与启停。设备反馈经适配层成为带有效性/年龄的事实，Control 唯一发布业务观察值，Access 只读。Core 不承担线程创建、UART 或 GATT。
+
+![任务表与两个共享池：六个应用工作者、SDK Host 独立](diagrams/tasks.svg)
+
+| 当前任务 | 优先级 | 名义等待基准 | 静态栈 | 固定职责 |
+|---|---:|---:|---:|---|
+| m0603_link | 7 | 10 ms | 4096 B | 电机通信、真实回零、设备状态 |
+| od2_control | 6 | 10 ms | 6144 B | 业务单写者、绝对周期、普通输入配额 4 |
+| od2_fast | 5 | 5 ms | 8192 B | Hand / Direct 快执行组 |
+| usb_console | 5 | 100 ms | 4096 B | CLI/D2；D2 期限优先 |
+| tof_service | 4 | 20 ms | 4096 B | TOF 独立采样 |
+| od2_bg | 3 | 10 ms | 8192 B | OTA / Mesh / Prefs / tray_store |
+
+共 34,816 B 应用静态栈；不包含 app_main、SDK Host、FreeRTOS 系统任务等。表的周期是调度基准，非执行耗时或最坏时延。两组共享池各一个常驻工作者，成员不额外创建任务。同组一步可能推迟下一成员；不借此声称 Flash/SDK 不影响控制。
+
+**模块扩展判断：** 兼容已有能力的设备替换在 Device/Driver 及组装处；复用已有命令的接入扩展在 Access/Exchange 而非 Core；基于已有能力的新业务在 Core/Domain 而非 Driver。新物理轴或新能力、新可靠回执仍须扩展明确契约；现行架构不是支持任意扩展的万能框架。源码边界和 Host 实验通过不替代实时及机电台架验收。
+
 
 ## 1. 两个基线与实现边界
 
@@ -72,6 +96,37 @@ B `f84945a8`：Control 仲裁、固定类型路由和只读状态投影，快/�
 | [OTA 原生端口](../components/services/network/include/ble_ota_port.h) | 服务层持有原生分区选择/容量、擦写句柄与 SHA-256 上下文及镜像确认接口。Access 仍负责块协议、会话、输入租约、校验判定、启动分区切换策略与结果时序 |
 
 异步执行与平台抽象是两件事：如 storage 会话、Flash/分区 API 仍为同步机制，须从原定慢组执行，不得因换了接口就挪进 Control 或快组。低层 BSP、驱动、NimBLE、Mesh/OTA 和 NVS 后端可以直接调用其 SDK；通用/业务 API 不以厂商句柄充当公共契约。Host 替身可验证调用边界与确定性状态变化，不能证明 ESP32 的并发、时延或物理安全，也不等于整机可在任意主机运行。
+
+### 2.2 当前编译依赖清单（与运行图不同）
+
+以 6923765 的真实组件 CMake 的 REQUIRES/PRIV_REQUIRES 为准，只列仓内直接依赖（含 main、cJSON，不列外部 SDK 组件）。方向为本行组件 → 被依赖组件。22 个组件、72 条直接边，无循环。运行图中的返回值、回调与注入端口不一定构成反向编译依赖。下表是基线快照，调整组件后按真实 CMake 重新核对，不能只改图。
+
+| 组件（链接实际 CMake） | 仓内直接依赖 |
+|---|---|
+| [access](../components/application/access/CMakeLists.txt) | cjson, contracts, desk_ble_protocol, exchange, logging, network, osal, platform, storage |
+| [core](../components/application/core/CMakeLists.txt) | contracts, domain_services, logging |
+| [domain_services](../components/application/domain_services/CMakeLists.txt) | contracts, logging, osal |
+| [exchange](../components/application/exchange/CMakeLists.txt) | contracts, ipc, logging, osal |
+| [preferences](../components/application/preferences/CMakeLists.txt) | contracts, osal, storage |
+| [tasks](../components/application/tasks/CMakeLists.txt) | access, contracts, core, device, domain_services, exchange, logging, osal, preferences |
+| [bsp](../components/bsp/CMakeLists.txt) | contracts, logging |
+| [contracts](../components/common/contracts/CMakeLists.txt) | 无 |
+| [gn1650](../components/drivers/gn1650/CMakeLists.txt) | bsp, contracts, logging |
+| [gp2ap04vt](../components/drivers/gp2ap04vt/CMakeLists.txt) | bsp, logging, osal |
+| [jcb35n](../components/drivers/jcb35n/CMakeLists.txt) | bsp |
+| [m0603](../components/drivers/m0603/CMakeLists.txt) | bsp, contracts, logging, osal, storage |
+| [device](../components/hardware/device/CMakeLists.txt) | bsp, contracts, gn1650, gp2ap04vt, jcb35n, logging, m0603, osal |
+| [desk_ble_protocol](../components/middleware/desk_ble_protocol/CMakeLists.txt) | cjson |
+| [ipc](../components/middleware/ipc/CMakeLists.txt) | osal |
+| [logging](../components/middleware/logging/CMakeLists.txt) | contracts |
+| [osal](../components/middleware/osal/CMakeLists.txt) | 无 |
+| [platform](../components/middleware/platform/CMakeLists.txt) | 无 |
+| [storage](../components/middleware/storage/CMakeLists.txt) | contracts |
+| [network](../components/services/network/CMakeLists.txt) | contracts, desk_ble_protocol, logging, platform, storage |
+| [cjson](../components/third_party/cjson/CMakeLists.txt) | 无 |
+| [main](../main/CMakeLists.txt) | access, bsp, contracts, device, domain_services, exchange, logging, osal, storage, tasks |
+
+**典型禁止关系：** Access 不依赖 Core、Domain、Device、Driver、BSP、Tasks；Core 只依赖 contracts/domain_services/logging，不依赖 Exchange、Device、OSAL 或 SDK；Domain 不依赖具体设备、驱动或接入；Driver 私有头不可跨组件引用，SDK 原生板级资源接口留在 BSP；通用中间件不得逆向依赖产品层。Tasks 通过依赖装配各领域 owner，Main 是组合根，不把二者的依赖数量视为业务耦合。静态检查以 [architecture_check.py](../tools/py/architecture_check.py) 为准，不能证明间接回调或全部运行时竞争正确。
 
 ## 3. 三条真实业务链路
 

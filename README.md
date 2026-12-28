@@ -10,7 +10,8 @@
 
 | 文档 | 回答的问题 |
 |---|---|
-| [架构与通信契约](docs/ARCHITECTURE.md) | 哪一层/线程拥有数据，命令、受理与实际完成怎样区分 |
+| [架构与模块所有权](docs/ARCHITECTURE.md) · [HTML](docs/architecture.html) | 哪一层/线程拥有数据，任务如何组织 |
+| [通信机制与运行契约](docs/COMMUNICATION.md) · [HTML](docs/communication.html) | 固定路由、回执、采样、执行组及排查；含 SVG 动图 |
 | [功能流与现场排障索引](docs/FLOW_INDEX.md) | 新增/修改功能、症状定位、五类诊断及Host验收 |
 | [详细功能目录](docs/FUNCTIONS.md) | 每项功能的入口、条件、结果与兼容边界 |
 | [资源登记表](docs/RESOURCES.md) | 芯片、引脚、分区/NVS、任务栈、缓冲与队列分别由谁使用 |
@@ -27,7 +28,7 @@ Windows 在仓库根目录运行；使用已经安装的 ESP-IDF 6.0.3 工具链
 .\tools\windows\dev.cmd host
 ```
 
-`check` 针对本仓运行静态、格式与固件构建检查；`host` 运行主机回归（本轮 13 套），包含真实 C 路径和无 SDK 的上层编译门禁，两者均不烧录、不监视串口或驱动实物。GitLab CI 仅手动验证，不发布；本次未触发。环境、单项入口和参数见[开发与交付门禁](docs/development/BUILD.md)及 [dev.ps1](tools/windows/dev.ps1)。`build/od2_new.bin` 是应用分区镜像，`build/factory.bin` 是包含多个区域的合并镜像，两者不可互换，也不能拿 B 的镜像交叉升级。布局见 [partitions.csv](partitions.csv)。
+`check` 针对本仓运行静态、格式与固件构建检查；`host` 运行主机回归（6923765 基线 36 套），包含真实 C 路径和无 SDK 的上层编译门禁，两者均不烧录、不监视串口或驱动实物。GitLab CI 仅手动验证，不发布；本次未触发。环境、单项入口和参数见[开发与交付门禁](docs/development/BUILD.md)及 [dev.ps1](tools/windows/dev.ps1)。`build/od2_new.bin` 是应用分区镜像，`build/factory.bin` 是包含多个区域的合并镜像，两者不可互换，也不能拿 B 的镜像交叉升级。布局见 [partitions.csv](partitions.csv)。
 
 ## 代码入口
 
