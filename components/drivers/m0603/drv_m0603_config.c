@@ -107,48 +107,17 @@ typedef struct m0603_stored_config_v11 {
     m0603_config_v11_t config;
 } m0603_stored_config_v11_t;
 
-/* 计算参数表校验值，避免读取损坏或旧布局数据。 */
-static uint32_t config_checksum(const drv_m0603_config_t *config)
+/**
+ * @brief 对任意历史布局的原始配置字节计算原 FNV-1a 校验。
+ * @param config 配置结构地址；包含该版本原始填充字节。
+ * @param size 对应版本配置结构大小，单位字节。
+ * @return 与历史持久化记录一致的无符号 32 位校验值。
+ */
+static uint32_t config_checksum(const void *config, size_t size)
 {
-    const uint8_t *data = (const uint8_t *)config;
+    const uint8_t *data = config;
     uint32_t       hash = 2166136261U;
-    for (size_t index = 0U; index < sizeof(*config); ++index) {
-        hash ^= data[index];
-        hash *= 16777619U;
-    }
-    return hash;
-}
-
-/* 计算旧版参数表校验值，迁移时保持与原保存格式一致。 */
-static uint32_t config_checksum_v2(const m0603_config_v2_t *config)
-{
-    const uint8_t *data = (const uint8_t *)config;
-    uint32_t       hash = 2166136261U;
-    for (size_t index = 0U; index < sizeof(*config); ++index) {
-        hash ^= data[index];
-        hash *= 16777619U;
-    }
-    return hash;
-}
-
-/* 计算 v3～v6 参数表校验值，迁移时保持与原保存格式一致。 */
-static uint32_t config_checksum_v3(const m0603_config_v3_t *config)
-{
-    const uint8_t *data = (const uint8_t *)config;
-    uint32_t       hash = 2166136261U;
-    for (size_t index = 0U; index < sizeof(*config); ++index) {
-        hash ^= data[index];
-        hash *= 16777619U;
-    }
-    return hash;
-}
-
-/* 计算 v7～v11 参数表校验值，迁移时保持与原保存格式一致。 */
-static uint32_t config_checksum_v11(const m0603_config_v11_t *config)
-{
-    const uint8_t *data = (const uint8_t *)config;
-    uint32_t       hash = 2166136261U;
-    for (size_t index = 0U; index < sizeof(*config); ++index) {
+    for (size_t index = 0U; index < size; ++index) {
         hash ^= data[index];
         hash *= 16777619U;
     }
@@ -329,13 +298,15 @@ app_status_t drv_m0603_config_load(drv_m0603_config_t *config)
         m0603_stored_config_t stored = { 0 };
         memcpy(&stored, blob, sizeof(stored));
         if (stored.magic == M0603_CONFIG_MAGIC && stored.version == M0603_CONFIG_VERSION &&
-            stored.size == sizeof(stored.config) && stored.checksum == config_checksum(&stored.config) &&
+            stored.size == sizeof(stored.config) &&
+            stored.checksum == config_checksum(&stored.config, sizeof(stored.config)) &&
             drv_m0603_config_validate(&stored.config)) {
             *config = stored.config;
             return APP_OK;
         }
         if (stored.magic == M0603_CONFIG_MAGIC && stored.version == 12U && stored.size == sizeof(stored.config) &&
-            stored.checksum == config_checksum(&stored.config) && drv_m0603_config_validate(&stored.config)) {
+            stored.checksum == config_checksum(&stored.config, sizeof(stored.config)) &&
+            drv_m0603_config_validate(&stored.config)) {
             drv_m0603_config_t upgraded  = stored.config;
             const uint32_t bus_stall_bit = UINT32_C(1) << (uint32_t)DRV_M0603_PARAM_SPEED_LOOP_STALL_BUS_CURRENT_RAW;
             /* v12 未修改的 1024 raw 旧默认值升级为四档体系的二档 1400 raw。 */
@@ -355,7 +326,7 @@ app_status_t drv_m0603_config_load(drv_m0603_config_t *config)
         upgrade_config_v11(&stored_v11.config, &upgraded);
         if (stored_v11.magic == M0603_CONFIG_MAGIC && stored_v11.version >= 7U && stored_v11.version <= 11U &&
             stored_v11.size == sizeof(stored_v11.config) &&
-            stored_v11.checksum == config_checksum_v11(&stored_v11.config)) {
+            stored_v11.checksum == config_checksum(&stored_v11.config, sizeof(stored_v11.config))) {
             const uint32_t modified_bit = UINT32_C(1) << (uint32_t)DRV_M0603_PARAM_ASSIST_MAX_SPEED_RPM;
             if (stored_v11.version == 7U && (upgraded.user_modified_mask & modified_bit) == 0U) {
                 upgraded.assist_max_speed_rpm = 180U;
@@ -385,7 +356,8 @@ app_status_t drv_m0603_config_load(drv_m0603_config_t *config)
         drv_m0603_config_t upgraded = { 0 };
         upgrade_config_v3(&stored_v3.config, &upgraded);
         if (stored_v3.magic == M0603_CONFIG_MAGIC && stored_v3.version >= 3U && stored_v3.version <= 6U &&
-            stored_v3.size == sizeof(stored_v3.config) && stored_v3.checksum == config_checksum_v3(&stored_v3.config) &&
+            stored_v3.size == sizeof(stored_v3.config) &&
+            stored_v3.checksum == config_checksum(&stored_v3.config, sizeof(stored_v3.config)) &&
             drv_m0603_config_validate(&upgraded)) {
             *config = upgraded;
             (void)drv_m0603_config_save(&upgraded);
@@ -398,7 +370,8 @@ app_status_t drv_m0603_config_load(drv_m0603_config_t *config)
         drv_m0603_config_t upgraded = { 0 };
         upgrade_config_v2(&stored_v2.config, &upgraded);
         if (stored_v2.magic == M0603_CONFIG_MAGIC && stored_v2.version == 2U &&
-            stored_v2.size == sizeof(stored_v2.config) && stored_v2.checksum == config_checksum_v2(&stored_v2.config) &&
+            stored_v2.size == sizeof(stored_v2.config) &&
+            stored_v2.checksum == config_checksum(&stored_v2.config, sizeof(stored_v2.config)) &&
             drv_m0603_config_validate(&upgraded)) {
             *config = upgraded;
             (void)drv_m0603_config_save(&upgraded);
@@ -419,7 +392,7 @@ app_status_t drv_m0603_config_save(const drv_m0603_config_t *config)
         .size    = sizeof(*config),
         .config  = *config,
     };
-    stored.checksum                   = config_checksum(&stored.config);
+    stored.checksum                   = config_checksum(&stored.config, sizeof(stored.config));
     storage_backend_session_t session = { 0 };
     app_status_t              error   = storage_backend_open(&session, "od2_m0603", STORAGE_BACKEND_READ_WRITE);
     if (error == APP_OK) {

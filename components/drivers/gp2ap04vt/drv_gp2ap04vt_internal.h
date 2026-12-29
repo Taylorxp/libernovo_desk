@@ -64,13 +64,6 @@ drv_gp2ap04vt_slot_t *drv_gp2ap04vt_slots(void);
 bool drv_gp2ap04vt_ranging_active(void);
 
 /**
- * @brief 设置测距运行标志。
- *
- * @param active 是否运行测距。
- */
-void drv_gp2ap04vt_set_ranging_active(bool active);
-
-/**
  * @brief 按槽配置寄存器并启动测距（含恢复偏移下发）。
  *
  * @retval true 该槽配置与测距启动成功。
@@ -118,6 +111,6 @@ void drv_gp2ap04vt_porting_lock(void);
 void drv_gp2ap04vt_porting_unlock(void);
 
 /**
- * @brief 重置逐槽最新样本缓存为默认值（drv_gp2ap04vt_init 调用）。
+ * @brief 复位各槽距离变化日志状态（drv_gp2ap04vt_init 调用）。
  */
-void drv_gp2ap04vt_rst_latest_samples(void);
+void drv_gp2ap04vt_reset_distance_log(void);

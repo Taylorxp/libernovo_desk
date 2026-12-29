@@ -19,7 +19,6 @@ typedef struct bsp_tof_transaction {
 
 bool    bsp_tof_init(void);
 void    bsp_tof_deinit(void);
-bool    bsp_tof_write(const uint8_t *data, size_t size);
 bool    bsp_tof_write_addr(uint8_t address, const uint8_t *data, size_t size);
 bool    bsp_tof_transaction(const bsp_tof_transaction_t *transaction);
 uint8_t bsp_tof_broadcast_addr(void);

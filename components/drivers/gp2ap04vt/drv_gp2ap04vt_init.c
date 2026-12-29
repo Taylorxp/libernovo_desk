@@ -45,11 +45,6 @@ bool drv_gp2ap04vt_ranging_active(void)
     return ranging_;
 }
 
-void drv_gp2ap04vt_set_ranging_active(bool active)
-{
-    ranging_ = active;
-}
-
 void drv_gp2ap04vt_set_restored_offs(size_t slot, int32_t offs_user, bool valid)
 {
     if (slot >= GP2AP04VT_SENSOR_CNT) {
@@ -256,7 +251,7 @@ bool drv_gp2ap04vt_init(void)
     _Static_assert(DRV_GP2AP04VT_MAX_SLOTS == GP2AP04VT_LOGIC_MAX_SENSORS, "slot count diverged from logic");
     if (!drv_gp2ap04vt_porting_mutex_create())
         return false;
-    drv_gp2ap04vt_rst_latest_samples();
+    drv_gp2ap04vt_reset_distance_log();
 
     if (!initialize_slots_()) {
         return false;

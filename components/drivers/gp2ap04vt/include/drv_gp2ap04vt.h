@@ -48,7 +48,7 @@ size_t drv_gp2ap04vt_sensor_cnt(void);
 void drv_gp2ap04vt_set_restored_offs(size_t slot, int32_t offs_user, bool valid);
 
 /**
- * @brief 读取单槽测距样本（校准态槽位转校准轮询，见 drv_gp2ap04vt_start_offset_calibration）。
+ * @brief 读取单槽测距样本（校准态槽位转校准轮询，见 drv_gp2ap04vt_start_offs_cal）。
  *
  * @param slot 槽位序号（>= sensor_count 返回 false）。
  * @param samp 出参，写入本拍样本。
@@ -56,20 +56,6 @@ void drv_gp2ap04vt_set_restored_offs(size_t slot, int32_t offs_user, bool valid)
  * @retval false 参数为空、槽位越界或驱动未就绪。
  */
 bool drv_gp2ap04vt_read_slot(size_t slot, drv_gp2ap04vt_samp_t *samp);
-
-/**
- * @brief 读取某槽最近一次 read_slot 缓存的样本（旁路消费者入口）。
- *
- * 供 tof2uart 等调试/旁路通道取数：只读缓存，不发起 I2C 事务、
- * 不消费 data-ready flag，与 tof 任务轮询零竞争。
- *
- * @param slot 槽位序号（>= sensor_count 返回 false）。
- * @param samp 出参，写入缓存副本（首次读取前为默认值：ready=false、
- *               distance_valid=false、distance_mm=NAN）。
- * @retval true 槽位存在且缓存副本已写入。
- * @retval false 参数为空或槽位越界。
- */
-bool drv_gp2ap04vt_latest_slot_samp(size_t slot, drv_gp2ap04vt_samp_t *samp);
 
 /**
  * @brief 启动某槽 20mm 偏移校准（源组件校准按钮/串口命令入口）。
@@ -114,12 +100,3 @@ void drv_gp2ap04vt_deinit(void);
  * @retval false 总线未初始化或芯片初始化失败。
  */
 bool drv_gp2ap04vt_is_rdy(void);
-
-/**
- * @brief 读取一次测距结果（连续测距模式的轮询取数）。
- *
- * @param distance_mm 成功时写入三点中值距离（mm，0.1mm 分辨率输入）。
- * @retval true 取到新一帧有效测距且 distance_mm 已更新。
- * @retval false 传感器未就绪、参数为空、暂无新数据、测距无效或设备 IO 失败。
- */
-bool drv_gp2ap04vt_measure_distance_mm(float *distance_mm);

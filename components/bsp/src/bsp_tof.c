@@ -38,11 +38,6 @@ uint8_t bsp_tof_broadcast_addr(void)
     return TOF_I2C_ADDRESS;
 }
 
-bool bsp_tof_write(const uint8_t *data, size_t size)
-{
-    return bsp_tof_write_addr(TOF_I2C_ADDRESS, data, size);
-}
-
 bool bsp_tof_write_addr(uint8_t address, const uint8_t *data, size_t size)
 {
     return bsp_i2c_write(BSP_I2C_PORT_I2C1, address, data, size, TOF_TRANSACTION_TIMEOUT_MS);

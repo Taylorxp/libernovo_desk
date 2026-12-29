@@ -250,29 +250,43 @@ with tempfile.TemporaryDirectory(prefix="od2-prefs-") as td:
                 lines.append(f"memcpy(v.config.{k},d->{k},sizeof(v.config.{k}));")
             else:
                 lines.append(f"v.config.{k}=d->{k};")
-        lines += [f"v.checksum=config_checksum_v{rev}(&v.config);seed(&v,sizeof(v));","}"]
+        lines += [f"v.checksum=fixture_checksum(&v.config,sizeof(v.config));seed(&v,sizeof(v));","}"]
         fixtures.append("\n".join(lines))
     legacy = """
+static uint32_t fixture_checksum(const void *record,size_t n){
+    const unsigned char *p=record;
+    uint32_t h=UINT32_C(2166136261);
+    while(n--)h=(h^*p++)*UINT32_C(16777619);
+    return h;
+}
 static void seed(const void*p,size_t n){
     assert(n<=sizeof(db[0].bytes));used=1;record_t*r=&db[0];memset(r,0,sizeof(*r));
     strcpy(r->ns,"od2_m0603");strcpy(r->key,"config");r->type='b';r->n=n;memcpy(r->bytes,p,n);
 }
 """ + "\n".join(fixtures) + """
+static void seed_version(unsigned v,const drv_m0603_config_t *d){
+    if(v<=2)seed_v2(v,d);else if(v<=6)seed_v3(v,d);else if(v<=11)seed_v11(v,d);
+    else {m0603_stored_config_t r={0};r.config=*d;r.version=v;r.magic=M0603_CONFIG_MAGIC;
+        r.size=sizeof(r.config);r.checksum=fixture_checksum(&r.config,sizeof(r.config));seed(&r,sizeof(r));}
+}
 static void motor_cases(void){
     drv_m0603_config_t cfg,d;drv_m0603_config_set_defaults(&d);
     assert(drv_m0603_config_load(&cfg)==ESP_ERR_NVS_NOT_FOUND && !opened);
     open_error=-82;assert(drv_m0603_config_load(&cfg)==-82 && !opened);open_error=0;
     for(unsigned v=2;v<=13;v++){
-        if(v<=2)seed_v2(v,&d);else if(v<=6)seed_v3(v,&d);else if(v<=11)seed_v11(v,&d);
-        else{m0603_stored_config_t r={0};r.config=d;r.version=v;r.magic=M0603_CONFIG_MAGIC;
-            r.size=sizeof(d);r.checksum=config_checksum(&r.config);seed(&r,sizeof(r));}
+        seed_version(v,&d);
         unsigned before=io_calls;memset(&cfg,0,sizeof(cfg));
         assert(drv_m0603_config_load(&cfg)==ESP_OK && !opened && drv_m0603_config_validate(&cfg));
         assert(io_calls-before==(v<13?7U:3U));
         const unsigned char*raw=(const unsigned char*)&cfg;printf("loaded %u ",v);
         for(size_t i=0;i<sizeof(cfg);i++)printf("%02x",raw[i]);puts("");
+        _Static_assert(offsetof(m0603_stored_config_t,checksum)==offsetof(m0603_stored_config_v2_t,checksum) &&
+                       offsetof(m0603_stored_config_t,checksum)==offsetof(m0603_stored_config_v3_t,checksum) &&
+                       offsetof(m0603_stored_config_t,checksum)==offsetof(m0603_stored_config_v11_t,checksum),"checksum layout");
+        seed_version(v,&d);db[0].bytes[offsetof(m0603_stored_config_t,checksum)]^=0x01;
+        assert(drv_m0603_config_load(&cfg)==ESP_ERR_INVALID_VERSION && !opened);
     }
-    db[0].bytes[0]^=0xff;assert(drv_m0603_config_load(&cfg)==ESP_ERR_INVALID_VERSION);
+    seed_version(13,&d);db[0].bytes[0]^=0xff;assert(drv_m0603_config_load(&cfg)==ESP_ERR_INVALID_VERSION);
     db[0].type='s';assert(drv_m0603_config_load(&cfg)==-73);db[0].type='b';
     db[0].n=sizeof(m0603_stored_config_t)+1;assert(drv_m0603_config_load(&cfg)==-74);
     /* Preserve A's migration rule: old value still applies in RAM when write-back fails. */

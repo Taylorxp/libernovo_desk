@@ -28,16 +28,9 @@ static int64_t last_warn_us_[DRV_GP2AP04VT_MAX_SLOTS];
 static float   last_logged_distance_mm_[DRV_GP2AP04VT_MAX_SLOTS];
 static bool    distance_log_valid_[DRV_GP2AP04VT_MAX_SLOTS];
 
-/* 逐槽最新样本缓存：read_slot 成功后在锁内更新，旁路消费者
- * （tof2uart 调试流）经 drv_gp2ap04vt_latest_slot_sample 零总线取数。 */
-static drv_gp2ap04vt_samp_t latest_samples_[DRV_GP2AP04VT_MAX_SLOTS];
-
-void drv_gp2ap04vt_rst_latest_samples(void)
+void drv_gp2ap04vt_reset_distance_log(void)
 {
     for (size_t slot = 0U; slot < DRV_GP2AP04VT_MAX_SLOTS; ++slot) {
-        latest_samples_[slot] = (drv_gp2ap04vt_samp_t){
-            .distance_mm = NAN,
-        };
         last_logged_distance_mm_[slot] = NAN;
         distance_log_valid_[slot]      = false;
     }
@@ -307,33 +300,6 @@ bool drv_gp2ap04vt_read_slot(size_t slot, drv_gp2ap04vt_samp_t *samp)
     }
     drv_gp2ap04vt_porting_lock();
     const bool ok = read_slot_impl_(slot, samp);
-    if (ok && slot < DRV_GP2AP04VT_MAX_SLOTS) {
-        latest_samples_[slot] = *samp;
-    }
     drv_gp2ap04vt_porting_unlock();
     return ok;
-}
-
-bool drv_gp2ap04vt_latest_slot_samp(size_t slot, drv_gp2ap04vt_samp_t *samp)
-{
-    if (samp == NULL || slot >= drv_gp2ap04vt_sensor_cnt()) {
-        return false;
-    }
-    drv_gp2ap04vt_porting_lock();
-    *samp = latest_samples_[slot];
-    drv_gp2ap04vt_porting_unlock();
-    return true;
-}
-
-bool drv_gp2ap04vt_measure_distance_mm(float *distance_mm)
-{
-    if (distance_mm == NULL) {
-        return false;
-    }
-    drv_gp2ap04vt_samp_t samp = { 0 };
-    if (!drv_gp2ap04vt_read_slot(0U, &samp) || !samp.distance_valid) {
-        return false;
-    }
-    *distance_mm = samp.distance_mm;
-    return true;
 }
