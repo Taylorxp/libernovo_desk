@@ -21,7 +21,7 @@ APPLICATION = {"access", "core", "domain_services", "exchange", "preferences", "
 PRIVATE = {"m0603b223_proto.h": "m0603", "app_contracts.h": "m0603",
            "jcb35n_proto.h": "jcb35n", "gp2ap04vt_logic.h": "gp2ap04vt",
            "gp2ap04vt_api.h": "gp2ap04vt", "gp2ap04vt_firmware.h": "gp2ap04vt",
-           "ble_mesh_protocol.h": "access"}
+           "ble_mesh_protocol.h": "access", "desk_ble_wire.h": "desk_ble_protocol"}
 FORBIDDEN["common"] = set(FORBIDDEN) | {"third_party"}
 ROLES = {"bsp": "bsp", "common": "common", "drivers": "driver", "hardware": "device",
          "middleware": "middleware", "services": "network", "third_party": "third_party",

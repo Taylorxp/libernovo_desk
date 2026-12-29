@@ -37,6 +37,7 @@ HARNESS=r"""
 #include "ble_direct_state_codec.h"
 #include "ble_direct_legacy_command.h"
 #include "desk_ble_legacy.h"
+#include "desk_ble_wire.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -90,7 +91,49 @@ static void check_state(const app_observation_t *view,const app_system_snapshot_
     assert(desk_ble_message_encode(&ma,&oa)&&desk_ble_message_encode(&mb,&ob)&&oa.size==ob.size&&!memcmp(wire_a,wire_b,oa.size));
     cJSON_Delete(*previous_a);cJSON_Delete(*previous_b);*previous_a=a;*previous_b=b;
 }
+
+static void wire_boundaries(void) {
+    const uint64_t values[]={0,127,128,16383,16384,UINT32_MAX,UINT64_MAX};
+    for(size_t i=0;i<sizeof values/sizeof *values;i++){
+        uint8_t bytes[10]; desk_ble_wire_writer_t w={bytes,sizeof bytes,0};
+        assert(desk_ble_wire_write_varint(&w,values[i]));
+        for(size_t size=0;size<=w.size;size++){
+            desk_ble_wire_reader_t r={bytes,size,0};uint64_t result=42;
+            assert(desk_ble_wire_read_varint(&r,&result)==(size==w.size));
+            if(size==w.size) assert(result==values[i]); else assert(result==42);
+            assert(r.position==size);
+            uint8_t partial[10];desk_ble_wire_writer_t short_w={partial,size,0};
+            assert(desk_ble_wire_write_varint(&short_w,values[i])==(size==w.size));
+            assert(short_w.size==size&&!memcmp(bytes,partial,size));
+        }
+    }
+    const uint8_t overflow[]={0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,2};
+    desk_ble_wire_reader_t r={overflow,sizeof overflow,0};uint64_t result=42;
+    assert(!desk_ble_wire_read_varint(&r,&result)&&r.position==10&&result==42);
+    const uint8_t nonminimal[]={0x80,0};r=(desk_ble_wire_reader_t){nonminimal,2,0};
+    assert(desk_ble_wire_read_varint(&r,&result)&&result==0);
+    const uint8_t good[]={0,0x7f,0xc2,0x80,0xe0,0xa0,0x80,0xf4,0x8f,0xbf,0xbf};
+    const uint8_t bad[][4]={{0xc0,0x80},{0xe0,0x80,0x80},{0xed,0xa0,0x80},{0xf4,0x90,0x80,0x80},{0x80},{0xe2,0x28,0xa1}};
+    assert(desk_ble_wire_valid_utf8(good,sizeof good));
+    assert(!desk_ble_wire_valid_utf8(good,sizeof good-1));
+    for(size_t i=0;i<sizeof bad/sizeof *bad;i++)assert(!desk_ble_wire_valid_utf8(bad[i],sizeof bad[i]));
+    for(size_t n=127;n<=128;n++) {
+        uint8_t buffer[132];size_t offset;desk_ble_wire_writer_t w={buffer,sizeof buffer,0};
+        assert(desk_ble_wire_begin_message(&w,10,&offset));
+        memset(buffer+w.size,0xaa,n);w.size+=n;
+        assert(desk_ble_wire_end_message(&w,offset));
+        r=(desk_ble_wire_reader_t){buffer,w.size,0};
+        assert(desk_ble_wire_read_varint(&r,&result)&&result==10);
+        assert(desk_ble_wire_read_varint(&r,&result)&&result==n&&w.size-r.position==n);
+        for(size_t j=r.position;j<w.size;j++)assert(buffer[j]==0xaa);
+        w=(desk_ble_wire_writer_t){buffer,n+2,0};
+        assert(desk_ble_wire_begin_message(&w,10,&offset));w.size+=n;
+        assert(desk_ble_wire_end_message(&w,offset)==(n==127));
+    }
+}
+
 int main(void){
+    wire_boundaries();
     const char *jsons[]={
       "{\"desk_height_mm\":820,\"desk_motion\":\"stop\",\"action_id\":\"x\"}","{\"desk_motion\":\"up\"}","{\"desk_motion\":\"unknown\"}",
       "{\"keyboard_position_mm\":12.5}","{\"keyboard_motion\":\"forward\"}","{\"keyboard_motion\":\"reverse\"}","{\"keyboard_motion\":\"query\",\"desk_height_mm\":1000}",
@@ -128,8 +171,8 @@ with tempfile.TemporaryDirectory(prefix="od2-ble-projection-") as folder:
     cc=shutil.which("gcc") or shutil.which("clang");assert cc
     exe=t/"test.exe"
     comp=R/"components";wire=comp/"middleware/desk_ble_protocol"
-    inc=[t,D,comp/"common/contracts/include",comp/"third_party/cjson",wire/"include"]
-    files=[D/"ble_direct_state_codec.c",D/"ble_direct_legacy_command.c",comp/"third_party/cjson/cJSON.c",next(wire.rglob("desk_ble_legacy.c")),next(wire.rglob("desk_ble_message.c"))]
+    inc=[t,D,comp/"common/contracts/include",comp/"third_party/cjson",wire/"include",wire]
+    files=[D/"ble_direct_state_codec.c",D/"ble_direct_legacy_command.c",comp/"third_party/cjson/cJSON.c",next(wire.rglob("desk_ble_legacy.c")),next(wire.rglob("desk_ble_message.c")),wire/"desk_ble_wire.c"]
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",*[f"-I{i}" for i in inc],str(t/"h.c"),str(t/"reference.c"),*[str(f) for f in files],"-lm","-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: 58 Legacy command maps/replies and 250 full/delta state projections, real Legacy and DeskMessage bytes match pre-split.")

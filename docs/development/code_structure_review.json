@@ -185,17 +185,17 @@
       }
     },
     "components/middleware/desk_ble_protocol/desk_ble_legacy.c": {
-      "sha256": "03fcd33a852eff76b8e10cdcaea959ba27b9bbf2080f25caf6c75a2a9b44e751",
+      "sha256": "e3f8e9772e0578d41712356421054270d8f9d99bc49b7d440ed2346c5e636e14",
       "findings": {
-        "function:read_value": "LegacyObject 值解码含数字有效性、UTF-8 校验、递归容器与失败释放；单次所有权转移必须成对。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。"
+        "function:read_value": "LegacyObject 值解码含数字有效性、UTF-8 校验、递归容器与失败释放；单次所有权转移必须成对。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。 本轮：Legacy 值的互斥分支仍由本文件解析；仅把有界 varint、嵌套长度和 UTF-8 原语提取到同组件私有实现，深度、字段限制、清理分支和错误语义未变。"
       }
     },
     "components/middleware/desk_ble_protocol/desk_ble_message.c": {
-      "sha256": "c8f3f69f37e7037c545367c101e8dbe1e97cd0068cae2c5749334a838cb2e1d4",
+      "sha256": "618308238c16e85fdbd3a208cd0e9632583dd3e428b7169785a45804a69895b4",
       "findings": {
-        "function:read_state": "DeskMessage state 分派桌轴、小桌板、步进、档位和动作字段，预留未知字段；按原字段号保留向前兼容。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。",
-        "function:desk_ble_message_decode": "根据消息类型读取 command、response、state 或 event 并跳过未知 wire 字段；保留编码合同。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。",
-        "file": "与 proto 对应的手写 codec，包含多个消息子结构；大型文件可按消息拆而不能改变共享 wire 格式。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。"
+        "function:read_state": "DeskMessage state 分派桌轴、小桌板、步进、档位和动作字段，预留未知字段；按原字段号保留向前兼容。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。 本轮：原生状态各字段、重复检查与未知字段策略仍在本函数；共享原语仅代替相同的游标操作。",
+        "function:desk_ble_message_decode": "根据消息类型读取 command、response、state 或 event 并跳过未知 wire 字段；保留编码合同。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。 本轮：信封有效性、字段存在性和最终验证仍由本函数拥有；读取 varint 调用等价的私有实现。",
+        "file": "与 proto 对应的手写 codec，包含多个消息子结构；大型文件可按消息拆而不能改变共享 wire 格式。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。 本轮：仍为信封的完整编解码 owner，各状态子类型字段与协议标签保持集中；删除重复线格式原语后仍超过600行，按业务字段进一步拆分未能证明降低维护成本。"
       }
     },
     "components/services/network/net_ble_host.c": {

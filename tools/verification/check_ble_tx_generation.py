@@ -361,7 +361,7 @@ with tempfile.TemporaryDirectory(prefix="od2-async-tx-") as tmp:
     exe=d/"test.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-const-variable",
                     "-Wno-misleading-indentation","-Wno-unused-variable","-I",str(d),"-I",str(locate("app_status.h").parent),"-I",str(tx.parent),"-I",str(locate("desk_ble_frame.h").parent),
-                    "-I",str(locate("net_ble_host.h").parent),str(tx),str(frame),str(msg),str(d/"probe.c"),
+                    "-I",str(locate("net_ble_host.h").parent),str(tx),str(frame),str(msg),str(msg.parent/'desk_ble_wire.c'),str(d/"probe.c"),
                     "-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real async TX + frame/envelope codec + Host: immutable payload, one submission/step, "
