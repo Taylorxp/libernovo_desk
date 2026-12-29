@@ -31,7 +31,7 @@ for name in functions:
     if not found:
         raise RuntimeError(f"Cannot locate real production function {name}")
     parts.append(found.group())
-for name in ("publish_command", "publish_simple_command"):
+for name in ("publish_simple_command",):
     parts.append(re.search(r"^static void "+name+r"\s*\([^;{}]*\)\s*\{.*?^}",hand,re.M|re.S).group())
 types = []
 for tag in ("control_step",):

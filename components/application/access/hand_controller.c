@@ -109,17 +109,6 @@ static struct {
     bool     mesh_left;
 } unpair_gesture_;
 
-/* 发布统一命令，所有输入源共用相同控制路径。 */
-static void publish_command(const app_command_t *source_command)
-{
-    if (source_command == NULL) {
-        return;
-    }
-    app_command_t command = *source_command;
-    command.source        = APP_SOURCE_HAND_CONTROLLER;
-    (void)app_exchange_command(&command);
-}
-
 /* 构造并发布一条手控器命令。 */
 static void publish_simple_command(app_command_type_t type, int32_t int_value, bool bool_value)
 {
@@ -130,7 +119,7 @@ static void publish_simple_command(app_command_type_t type, int32_t int_value, b
         .bool_value   = bool_value,
         .intent_flags = type == APP_CMD_DESK_GEAR_SAVE ? APP_INTENT_LOCAL_SAVE_INDICATION : 0U,
     };
-    publish_command(&command);
+    (void)app_exchange_command(&command);
 }
 
 /* 按住方向键期间续发运动请求，确保控制入口就绪后无需松开再按。 */

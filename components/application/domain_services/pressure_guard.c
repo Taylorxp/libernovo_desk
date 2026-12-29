@@ -57,20 +57,20 @@ typedef struct pressure_film_guard_state {
     pressure_signal_t                  signal_b;
     uint32_t                           sampled_ms;         /**< 最近采样时刻。 */
     uint32_t                           last_sample_try_ms; /**< 最近一次采样尝试时刻。 */
-    uint32_t                           report_ms;          /**< 最近诊断日志时刻。 */
     uint32_t stationary_idle_since_ms;                     /**< 连续静止且控制空闲的起点，用于越限自动收敛计时。 */
     uint16_t delta_raw;                                    /**< 本路触发绝对偏差。 */
     uint8_t  trigger_candidate_mask;                       /**< 当前连续越限的候选通道位。 */
     uint8_t  trigger_confirm_count;                        /**< 候选通道已连续越限的采样点数。 */
     bool     stationary_idle_valid;                        /**< 已建立连续静止空闲计时，允许越限自动收敛判定。 */
     bool     protection_enabled;                           /**< 越限保护开关，关闭时仅屏蔽触发保护。 */
-    uint32_t last_stationary_log_ms;                       /**< 最近一次因运动或控制非空闲清零静止计时的日志时刻。 */
-    uint32_t last_feedback_log_ms;                         /**< 最近一次因反馈无效清零静止计时的日志时刻。 */
 } pressure_film_guard_state_t;
 
 static pressure_film_guard_state_t guard_;
 /** @brief 校准与阈值诊断节流状态；与保护判据独立。 */
 typedef struct pressure_log_context {
+    uint32_t report_ms;              /**< 最近诊断日志时刻。 */
+    uint32_t last_stationary_log_ms; /**< 最近一次因运动或控制非空闲清零静止计时的日志时刻。 */
+    uint32_t last_feedback_log_ms;   /**< 最近一次因反馈无效清零静止计时的日志时刻。 */
     /* 记录候选窗口重置与越限门控日志的上次打印时刻，用于限频避免刷屏。 */
     uint32_t calibration_reset_log_ms;
     uint32_t calibration_gate_log_ms;
@@ -297,8 +297,9 @@ static void prv_calibrate_stationary(const pressure_guard_view_t *view)
 {
     if (!prv_calibration_is_stationary(view)) {
         /* 诊断日志：限频记录静止前提失败的具体原因与跨任务时间戳，定位收敛计时被反复清零的问题。 */
-        if (guard_.last_stationary_log_ms == 0U || view->now_ms - guard_.last_stationary_log_ms >= 1000U) {
-            guard_.last_stationary_log_ms               = view->now_ms;
+        if (pressure_log_.last_stationary_log_ms == 0U ||
+            view->now_ms - pressure_log_.last_stationary_log_ms >= 1000U) {
+            pressure_log_.last_stationary_log_ms        = view->now_ms;
             const desk_snapshot_t             *desk     = view->desk;
             const keyboard_service_snapshot_t *keyboard = view->keyboard;
             const bool                         desk_fresh =
@@ -336,8 +337,8 @@ static void prv_calibrate_stationary(const pressure_guard_view_t *view)
     }
     if (!feedback_valid) {
         /* 诊断日志：限频记录反馈失效的具体原因与跨任务时间戳，确认是否存在未来时间戳导致无符号下溢。 */
-        if (guard_.last_feedback_log_ms == 0U || view->now_ms - guard_.last_feedback_log_ms >= 1000U) {
-            guard_.last_feedback_log_ms                        = view->now_ms;
+        if (pressure_log_.last_feedback_log_ms == 0U || view->now_ms - pressure_log_.last_feedback_log_ms >= 1000U) {
+            pressure_log_.last_feedback_log_ms                 = view->now_ms;
             const desk_snapshot_t             *desk            = view->desk;
             const keyboard_service_snapshot_t *keyboard        = view->keyboard;
             const int32_t                      keyboard_age_ms = (int32_t)(view->now_ms - keyboard->sampled_ms);
@@ -453,10 +454,10 @@ bool pressure_guard_maintenance_safe(void)
 /* 周期输出原始值、滤波值、基准和阶段，便于实机标定与验收。 */
 static void prv_log_status(uint32_t now_ms)
 {
-    if (now_ms - guard_.report_ms < PRESSURE_FILM_REPORT_PERIOD_MS) {
+    if (now_ms - pressure_log_.report_ms < PRESSURE_FILM_REPORT_PERIOD_MS) {
         return;
     }
-    guard_.report_ms         = now_ms;
+    pressure_log_.report_ms  = now_ms;
     const int32_t baseline_a = guard_.calibration_a.ready ? (int32_t)guard_.calibration_a.baseline_raw : -1;
     const int32_t baseline_b = guard_.calibration_b.ready ? (int32_t)guard_.calibration_b.baseline_raw : -1;
 
@@ -777,6 +778,9 @@ app_status_t pressure_guard_start(pressure_read_t read, uint16_t stored_raw, app
                                  .transaction        = { .phase = APP_PRESSURE_PHASE_IDLE },
                                  .protection_enabled = true,
     };
+    pressure_log_.report_ms              = 0U;
+    pressure_log_.last_stationary_log_ms = 0U;
+    pressure_log_.last_feedback_log_ms   = 0U;
     osal_critical_enter(&pressure_view_.telemetry_lock);
     pressure_view_.telemetry = (pressure_guard_snapshot_t){
         .raw_a          = -1,
@@ -801,8 +805,11 @@ app_status_t pressure_guard_start(pressure_read_t read, uint16_t stored_raw, app
 /* 停止保护组件并丢弃基准、候选、滤波和事务状态；NVS 中的档位保留。 */
 void pressure_guard_stop(void)
 {
-    guard_                       = (pressure_film_guard_state_t){ 0 };
-    pressure_runtime_.is_started = false;
+    guard_                               = (pressure_film_guard_state_t){ 0 };
+    pressure_log_.report_ms              = 0U;
+    pressure_log_.last_stationary_log_ms = 0U;
+    pressure_log_.last_feedback_log_ms   = 0U;
+    pressure_runtime_.is_started         = false;
     /* 生命周期结束后旧波形字段保持原行为，仅将诊断标记为已停机。 */
     osal_critical_enter(&pressure_view_.telemetry_lock);
     pressure_view_.telemetry.diagnostic = (pressure_diagnostic_t){ .sample_age_ms = UINT32_MAX };
