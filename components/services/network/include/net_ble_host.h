@@ -35,8 +35,7 @@ bool net_ble_can_queue_state(void);
 /** Host 维护事件同时处理准备、超时恢复和资源统计。 */
 void net_ble_log_host_resources(void);
 /** 协议任务按截止时间触发已加密连接的 MTU 重试。 */
-void        net_ble_mtu_poll(uint32_t now_ms);
-const char *net_ble_device_name(void);
+void net_ble_mtu_poll(uint32_t now_ms);
 
 /**
  * @brief 从 NVS 读取并校验工厂分配的 Mesh 随机静态地址。

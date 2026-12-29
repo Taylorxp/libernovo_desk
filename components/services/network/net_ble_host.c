@@ -815,11 +815,6 @@ bool net_ble_can_queue_state(void)
     return net_ble_can_notify() && os_msys_num_free() > (int)(CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT + 16U);
 }
 
-const char *net_ble_device_name(void)
-{
-    return host_lifecycle_.device_name;
-}
-
 #if CONFIG_APP_ENABLE_BLE_MESH
 /* 加载工厂 Mesh 地址并设为随机身份，再启动 Mesh；直连公共地址不受影响。 */
 static esp_err_t prv_start_mesh(void)

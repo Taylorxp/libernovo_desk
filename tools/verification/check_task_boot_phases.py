@@ -140,6 +140,11 @@ app_status_t d2_serial_protocol_register(void){mark(D2);return APP_OK;}
 app_status_t app_console_prepare(void){return launch(&app_task_table[APP_TASK_USB].worker,APP_TASK_USB,USB,false)?APP_OK:APP_FAIL;}
 void app_console_request_stop(void){}
 void ble_access_confirm_running_image(void){assert(app_supervisor_ota_boot_allowed());mark(CONFIRM);}
+static bool component_ready(app_component_t component){
+    app_system_snapshot_t view;
+    assert(app_supervisor_snapshot(&view));
+    return (view.initialized_mask&(1U<<component))!=0;
+}
 static int verify_gate(unsigned omitted,bool missing,bool workers){
     /* Independent expected critical set; every step denied alone or omitted alone. */
     const app_boot_step_t required[]={APP_BOOT_TASK_TABLE,APP_BOOT_EXCHANGE,APP_BOOT_FAST_POOL,
@@ -216,8 +221,8 @@ int main(int argc,char **argv){
     app_system_snapshot_t snapshot;
     assert(app_supervisor_snapshot(&snapshot));
     const bool platform_fail = desk_uart_fail || pressure_adc_fail;
-    assert(app_supervisor_component_ready(APP_COMPONENT_DESK)==!desk_service_fail);
-    assert(app_supervisor_component_ready(APP_COMPONENT_PLATFORM)==!platform_fail);
+    assert(component_ready(APP_COMPONENT_DESK)==!desk_service_fail);
+    assert(component_ready(APP_COMPONENT_PLATFORM)==!platform_fail);
     assert(!!(snapshot.failed_mask&(1U<<APP_COMPONENT_DESK))==desk_service_fail);
     assert(!!(snapshot.failed_mask&(1U<<APP_COMPONENT_PLATFORM))==platform_fail);
     app_boot_step_view_t uart,service,platform,adc;
@@ -245,10 +250,10 @@ int main(int argc,char **argv){
         fake_ms=123;
         app_supervisor_record_step(APP_BOOT_FAST_POOL,APP_OK);
         assert(app_supervisor_step_snapshot(APP_BOOT_FAST_POOL,&second)&&second.attempts==2&&second.first_error==first.first_error&&second.current_error==APP_OK);
-        assert(!app_supervisor_component_ready(APP_COMPONENT_SYSTEM)); /* independent Control failure remains */
+        assert(!component_ready(APP_COMPONENT_SYSTEM)); /* independent Control failure remains */
         app_supervisor_record_step(APP_BOOT_CONTROL_TASK,APP_OK);
-        assert(app_supervisor_component_ready(APP_COMPONENT_SYSTEM));
-    }else assert(app_supervisor_component_ready(APP_COMPONENT_SYSTEM)==!(exchange_fail||control_fail));
+        assert(component_ready(APP_COMPONENT_SYSTEM));
+    }else assert(component_ready(APP_COMPONENT_SYSTEM)==!(exchange_fail||control_fail));
     assert(app_task_table_stop_group(&app_tasks,APP_TASK_GROUP_APPLICATION));
     assert(app_task_table_stop_group(&app_tasks,APP_TASK_GROUP_BACKGROUND));
     for(unsigned i=0;i<APP_TASK_COUNT;++i)assert(!running[i]);

@@ -26,14 +26,6 @@ bool drv_jcb35n_desk_init(void);
 void drv_jcb35n_desk_deinit(void);
 
 /**
- * @brief 返回驱动是否就绪。
- *
- * @retval true 已完成初始化。
- * @retval false 尚未初始化或已释放。
- */
-bool drv_jcb35n_desk_is_rdy(void);
-
-/**
  * @brief 发送上升命令。
  *
  * @retval true 驱动已就绪且命令帧发送成功。

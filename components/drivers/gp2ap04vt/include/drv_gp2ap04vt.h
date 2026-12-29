@@ -92,11 +92,3 @@ bool drv_gp2ap04vt_init(void);
  * @brief 幂等停止测距并释放 TOF 总线。
  */
 void drv_gp2ap04vt_deinit(void);
-
-/**
- * @brief 返回驱动是否就绪（芯片初始化成功且测距运行中）。
- *
- * @retval true 测距可用。
- * @retval false 总线未初始化或芯片初始化失败。
- */
-bool drv_gp2ap04vt_is_rdy(void);

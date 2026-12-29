@@ -197,28 +197,6 @@ bool bsp_i2c_write(bsp_i2c_port_t port, uint8_t addr, const uint8_t *dat, size_t
 #endif /* ESP_PLATFORM */
 }
 
-bool bsp_i2c_read(bsp_i2c_port_t port, uint8_t addr, uint8_t *dat, size_t size, uint32_t tout_ms)
-{
-    if (dat == NULL) {
-        return false;
-    }
-#ifdef ESP_PLATFORM
-    i2c_port_t            i2c_port = 0;
-    bsp_resource_state_t *state    = NULL;
-    if (!sel_i2c_resource(port, &i2c_port, &state) || *state != BSP_RESOURCE_STATE_RDY) {
-        return false;
-    }
-    const esp_err_t err = i2c_master_read_from_device(i2c_port, addr, dat, size, pdMS_TO_TICKS(tout_ms));
-    return transaction_succeeded_(i2c_port, addr, err);
-#else
-    (void)port;
-    (void)addr;
-    (void)size;
-    (void)tout_ms;
-    return true;
-#endif /* ESP_PLATFORM */
-}
-
 bool bsp_i2c_write_read(
     bsp_i2c_port_t port, uint8_t addr, const uint8_t *write_dat, size_t write_sz, uint8_t *read_dat, size_t read_sz,
     uint32_t tout_ms)

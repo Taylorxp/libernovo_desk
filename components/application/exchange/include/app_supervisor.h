@@ -62,4 +62,3 @@ bool app_supervisor_ota_boot_allowed(void);
 void app_supervisor_record(app_component_t component, app_status_t error);
 /** @brief 原 ABI 组件状态，由各独立步骤聚合。 */
 bool app_supervisor_snapshot(app_system_snapshot_t *snapshot);
-bool app_supervisor_component_ready(app_component_t component);

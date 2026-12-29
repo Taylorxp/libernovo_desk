@@ -193,14 +193,3 @@ bool app_supervisor_snapshot(app_system_snapshot_t *snapshot)
     osal_critical_exit(&lock_);
     return true;
 }
-
-bool app_supervisor_component_ready(app_component_t component)
-{
-    if ((unsigned)component >= APP_COMPONENT_COUNT)
-        return false;
-    osal_critical_enter(&lock_);
-    app_status_t error;
-    const bool   ready = aggregate(component, &error) == APP_COMPONENT_READY;
-    osal_critical_exit(&lock_);
-    return ready;
-}

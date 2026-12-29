@@ -276,8 +276,3 @@ void drv_gp2ap04vt_deinit(void)
     ranging_ = false;
     bsp_tof_deinit();
 }
-
-bool drv_gp2ap04vt_is_rdy(void)
-{
-    return ranging_;
-}

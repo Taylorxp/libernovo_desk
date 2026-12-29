@@ -58,11 +58,6 @@ void drv_jcb35n_desk_deinit(void)
     rx_pending_sz_ = 0U;
 }
 
-bool drv_jcb35n_desk_is_rdy(void)
-{
-    return desk_rdy_;
-}
-
 bool drv_jcb35n_desk_move_up(void)
 {
     return send_cmd(JCB35N_PROTO_CMD_MOVE_UP, 0U);

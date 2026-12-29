@@ -431,11 +431,6 @@ float keyboard_service_command_max_mm(void)
     return keyboard_lifecycle_.driver != NULL ? keyboard_lifecycle_.driver->command_max_mm : 0.0F;
 }
 
-float keyboard_service_structural_max_mm(void)
-{
-    return keyboard_lifecycle_.driver != NULL ? keyboard_lifecycle_.driver->structural_max_mm : 0.0F;
-}
-
 app_status_t keyboard_service_set_target_mm(float target_mm)
 {
     if (keyboard_motion_.homing_canceled || keyboard_service_is_homing() || keyboard_lifecycle_.driver == NULL ||

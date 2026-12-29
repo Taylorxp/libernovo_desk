@@ -57,20 +57,6 @@ void bsp_i2c_deinit(bsp_i2c_port_t port);
 bool bsp_i2c_write(bsp_i2c_port_t port, uint8_t addr, const uint8_t *dat, size_t size, uint32_t tout_ms);
 
 /**
- * @brief 从一个 7-bit I2C 从机地址直接读取原始字节。
- *
- * @param port 固定 I2C master 资源。
- * @param addr 7-bit I2C 从机地址。
- * @param dat 读接收缓冲。
- * @param size 请求读取字节数，单位 bytes。
- * @param tout_ms 事务最大等待时长，单位 ms。
- * @retval true I2C 读事务成功。
- * @retval false 参数为空、资源未 Ready 或事务失败。
- * @note 由 task 上下文调用，不得在 ISR 中调用。
- */
-bool bsp_i2c_read(bsp_i2c_port_t port, uint8_t addr, uint8_t *dat, size_t size, uint32_t tout_ms);
-
-/**
  * @brief 对一个 7-bit I2C 从机执行原始 write-read 组合事务。
  *
  * @param port 固定 I2C master 资源。

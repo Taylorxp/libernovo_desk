@@ -25,9 +25,6 @@ const char *keyboard_service_driver_identifier(void);
 /** 返回当前驱动允许的普通目标上限，单位毫米。 */
 float keyboard_service_command_max_mm(void);
 
-/** 返回当前驱动声明的结构极限，单位毫米。 */
-float keyboard_service_structural_max_mm(void);
-
 /** 供随动状态机直接提交小桌板目标，单位毫米。 */
 app_status_t keyboard_service_set_target_mm(float target_mm);
 
