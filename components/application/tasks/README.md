@@ -2,7 +2,7 @@
 
 - [src/core/app_task_table.c](src/core/app_task_table.c)：六个固定任务的配置、资源、启动阶段、运行入口和回收顺序。
 - [src/core/app_task_manager.c](src/core/app_task_manager.c)：prepare → create → request_stop → join → release，只有这一处创建和回收工作者。
-- [src/core/app_task_owners.c](src/core/app_task_owners.c)：装配设备/服务准备与释放回调，真实创建成功与否由管理器报告。
+- [src/core/app_task_owners.c](src/core/app_task_owners.c)：装配设备/服务准备与释放回调，真实创建成功与否由管理器报告；Control owner 不注册 CLI，诊断注册由 [产品组合根](../../../main/app_startup.c) 独立记录。
 - [src/control_task/app_control_task.c](src/control_task/app_control_task.c)：Control 执行编排；[app_control_schedule.c](src/control_task/app_control_schedule.c) 实现绝对周期、跳过逾期和普通命令配额，核心业务保持独立。
 - [src/io_tasks](src/io_tasks/)：独立 M0603、TOF、USB 任务循环、节拍、心跳及唤醒；Driver/Device/Access 只实现单步。
 - [src/service_pool/app_work_pool.c](src/service_pool/app_work_pool.c)：唯一六成员表（Hand、Direct、OTA、Mesh、Prefs、tray_store），固定回调、执行组、间隔、实际调度及统计。

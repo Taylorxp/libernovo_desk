@@ -120,7 +120,7 @@ BLE 解绑由 [net_ble_unpair.c](../components/services/network/net_ble_unpair.c
 | 已受理但不运动或不结束 | diag fault：设备反馈有效性、年龄、回零/保护首因 | 正向推进查 Core/Domain；缺设备事实查 Device/Driver/BSP |
 | 手机没有显示终态 | diag trace：TERMINAL、SDK_SETTLED/DROPPED | 有终态而无 SDK 结算查 Direct/Host；已 SDK 结算仍须核实客户端 |
 | 参数重启后恢复错误 | diag config：requested/applied/restart baseline、save_error | Core settings → Prefs → Storage 或 tray_store |
-| 启动缺功能 | diag boot：独立步骤首次/最近错误 | Tasks/组合根及相应资源 owner |
+| 启动缺功能 | diag boot：25 项独立步骤首次/最近错误；control_console 失败不等于 control_task 失败 | [组合根](../main/app_startup.c)、Tasks 及相应资源 owner |
 | 周期变慢 | diag timing：P6/P7、pool active/age、栈和堆 | 定位具体 step，再用实机工作负载测量 Flash/SDK/锁影响 |
 
 **先保留现场。** 已有串口会话优先复用。确认设备、端口与终端不会自动复位；ESP-IDF 6.0.3 的 IDF Monitor 默认连接时复位，需使用相应的 no-reset 选项（`idf.py monitor --no-reset -p COMx`，COMx 是确认后的实际端口；见 [ESP-IDF Monitor 官方说明](https://docs.espressif.com/projects/esp-idf/en/v6.0.3/esp32s3/api-guides/tools/idf-monitor.html#automatic-reset)）。先保存当前启动版本、现有 trace ID、原始输出，不发送运动命令重放故障。环覆盖或无效样本应明确标记不可用。避免在测时窗口内重复打印 console。这里是现场操作指引，不表示已连接设备或验证仓库 wrapper 的复位行为。

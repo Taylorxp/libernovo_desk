@@ -132,7 +132,7 @@
 |SDK 自管|NimBLE 绑定与身份记录、Mesh 入网/网络信息等|精确内部键属当前 IDF 版本，不是本产品可任意改名的应用 API。清 Direct 绑定、Mesh Node Reset、整分区擦除为不同范围。|
 |不写 NVS|童锁、随动开关、自动周期、待办命令、Mesh 近期 TID 窗口和发送序号、压力 A/B 基准、临时原始帧日志|掉电后不应承诺回放旧动作。驱动存在 TOF offset 入口，A 默认主链未见 offset NVS 读写；不能当作 B 的 NVS 槽格式。|
 
-NVS 初始化仅对 NO_FREE_PAGES / NEW_VERSION_FOUND 路径尝试擦除再初始化。常规恢复与整区清除的影响不同；测试恢复应保留工厂地址与旧配置副本。源索引：`app_main.c`、`app_stored.c`、`config_store.c`、`drv_m0603_config.c`、`pressure_guard.c`、`net_ble_mesh_address.c`、`ble_ota.c`。
+NVS 初始化仅对 NO_FREE_PAGES / NEW_VERSION_FOUND 路径尝试擦除再初始化。常规恢复与整区清除的影响不同；测试恢复应保留工厂地址与旧配置副本。源索引：`app_startup.c`、`app_stored.c`、`config_store.c`、`drv_m0603_config.c`、`pressure_guard.c`、`net_ble_mesh_address.c`、`ble_ota.c`。
 
 ## 3. A 基线执行资源（不是目标任务数）
 
@@ -386,3 +386,7 @@ USB status 新增 control.cycle 的 cycles、max_gap_ms、max_lateness_ms、max_
 ## 反过度设计专项资源核对
 
 同一 ESP-IDF 6.0.3、正常 build 口径（60ab90a1 对比 08799c7e 代码修改）。app-only bin 944,592→944,144 B（-448），静态 DRAM 121,415→121,319 B（-96，来自无消费者 TOF 缓存）。IRAM 83,839 B、6 应用工作者、34,816 B 静态栈、22 组件/72 条直接依赖保持。1842 项有效 SDK 配置及分区表哈希不变。未测最低堆、栈余量或控制时延，不能从源码尺寸推断实际运行收益。[详细证据](development/lean_audit.md)。
+
+### 启动编排专项（基线 6fe3aa39）
+
+aa6c0183 的 ESP-IDF 6.0.3 正常构建：app-only bin 944,144→944,096 B（-48；非运行时内存收益），静态 DRAM 121,319 B、IRAM 83,839 B 保持；分区表一致。6 应用任务、34,816 B 静态栈和 SDK main task 的 3584 B 配置不变。仍用 main task 每秒健康监督，未将其并入可能等待 SDK/I/O 的共享池。详见 [启动流程](../main/README.md)。

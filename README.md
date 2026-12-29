@@ -35,7 +35,7 @@ Windows 在仓库根目录运行；使用已经安装的 ESP-IDF 6.0.3 工具链
 
 ## 代码入口
 
-[main/app_main.c](main/app_main.c) 装配产品；[架构文档 §2](docs/ARCHITECTURE.md) 是代码目录的责任表。常用入口：
+[main/app_main.c](main/app_main.c) 是固件入口，[main/app_startup.c](main/app_startup.c) 装配产品；[架构文档 §2](docs/ARCHITECTURE.md) 是代码目录的责任表。常用入口：
 
 - 追一条按键或远端命令：[接入](components/application/access/) → [固定路由](components/application/exchange/) → [控制仲裁](components/application/core/) → [领域动作](components/application/domain_services/)。
 - 查电机帧或传感器：[器件驱动](components/drivers/)；JCB35N、M0603 的私有协议随各自驱动维护，不在通用中间件。
