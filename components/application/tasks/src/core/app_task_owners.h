@@ -9,7 +9,7 @@ app_status_t app_task_owner_start_fast(const osal_worker_t *worker);
 app_status_t app_task_owner_start_background(const osal_worker_t *worker);
 /** @brief 通过小桌板注册接口准备电机及启动任务。 @param worker 静态任务行。 @return 启动结果。 */
 app_status_t app_task_owner_start_motor(const osal_worker_t *worker);
-/** @brief 注册控制诊断后启动 Control。 @param worker 静态任务行。 @return 启动结果。 */
+/** @brief 准备 Control 核心服务，不依赖诊断命令注册。 @param worker 静态任务行。 @return 启动结果。 */
 app_status_t app_task_owner_start_control(const osal_worker_t *worker);
 /** @brief 初始化测距设备并启动采样任务。 @param worker 静态任务行。 @return 启动结果。 */
 app_status_t app_task_owner_start_tof(const osal_worker_t *worker);

@@ -2,7 +2,6 @@
 #include "app_task_owners.h"
 
 #include "app_console.h"
-#include "app_control_console.h"
 #include "app_control_task.h"
 #include "app_io_tasks.h"
 #include "app_log.h"
@@ -10,7 +9,6 @@
 #include "app_task_table.h"
 #include "app_work_pool.h"
 #include "device_adapters.h"
-#include "device_diagnostics.h"
 #include "keyboard_service.h"
 #include "tof_service.h"
 #include "tray_device.h"
@@ -60,12 +58,7 @@ app_status_t app_task_owner_start_motor(const osal_worker_t *worker)
 /** @copydoc app_task_owner_start_control */
 app_status_t app_task_owner_start_control(const osal_worker_t *worker)
 {
-    const app_status_t registration =
-        app_control_register_console_commands(app_tasks_print_diagnostics, device_diagnostics_read);
-    app_supervisor_record_step(APP_BOOT_CONTROL_CONSOLE, registration);
-    const app_status_t error =
-        registration == APP_OK ? app_control_task_prepare(worker, pressure_device_read) : registration;
-    return error;
+    return app_control_task_prepare(worker, pressure_device_read);
 }
 
 /** @copydoc app_task_owner_start_tof */

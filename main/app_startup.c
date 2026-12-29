@@ -2,6 +2,7 @@
 #include "app_startup.h"
 
 #include "app_console.h"
+#include "app_control_console.h"
 #include "app_exchange.h"
 #include "app_log.h"
 #include "app_supervisor.h"
@@ -12,6 +13,7 @@
 #include "d2_serial_protocol.h"
 #include "desk_service.h"
 #include "device_adapters.h"
+#include "device_diagnostics.h"
 #include "follow_service.h"
 #include "hand_controller.h"
 #include "storage_backend.h"
@@ -63,6 +65,9 @@ static bool start_control(void)
 {
     app_supervisor_record_step(APP_BOOT_TRAY_CONSOLE, tray_device_register_console(app_console_register_command));
     app_supervisor_record_step(APP_BOOT_FOLLOW, follow_service_start());
+    app_supervisor_record_step(
+        APP_BOOT_CONTROL_CONSOLE,
+        app_control_register_console_commands(app_tasks_print_diagnostics, device_diagnostics_read));
     return app_task_table_start_phase(&app_tasks, APP_TASK_PHASE_CONTROL);
 }
 

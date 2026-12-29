@@ -36,6 +36,17 @@ static unsigned trace[32], count, failures[APP_COMPONENT_COUNT], observed;
 static uint32_t fake_ms;
 volatile unsigned lock_depth;
 static bool running[APP_TASK_COUNT], degraded,desk_uart_fail,desk_service_fail,pressure_adc_fail;
+static bool console_fail,executor_fail,exchange_fail;
+static unsigned summary;
+void test_log(const char *tag,const char *format,...){
+    if(strcmp(tag,"app_startup"))return;
+    assert(!summary);
+    if(!strcmp(format,"Startup complete"))summary=1;
+    else if(!strcmp(format,"Startup complete in degraded mode; see diag boot"))summary=2;
+    else if(!strcmp(format,"Startup halted: task assembly failed"))summary=3;
+    else assert(0);
+}
+const char *app_status_name(app_status_t status){(void)status;return "status";}
 static jmp_buf done;
 static void mark(unsigned event){assert(count<32);trace[count++]=event;}
 static unsigned row_id(const osal_worker_t *worker){
@@ -64,7 +75,7 @@ void osal_critical_exit(osal_critical_t *l){(void)l;assert(lock_depth--==1);}
 bool app_exchange_fault(const app_component_fault_event_t *event){assert(!lock_depth);++failures[event->component];return false;}
 osal_ticks_t osal_ticks_from_ms(uint32_t ms){return ms;}
 void osal_delay_ticks(osal_ticks_t ticks){assert(ticks==1000 && observed==APP_TASK_COUNT);longjmp(done,1);}
-bool app_exchange_start(void){mark(EXCHANGE);return true;}
+bool app_exchange_start(void){mark(EXCHANGE);return !exchange_fail;}
 bool app_work_pool_fast_prepare(const osal_worker_t *w){return launch(w,APP_TASK_FAST,FAST,degraded);}
 bool app_work_pool_prepare(const osal_worker_t *w){return launch(w,APP_TASK_BACKGROUND,SLOW,false);}
 bool app_work_pool_can_stop(const osal_worker_t *w){(void)w;return true;}
@@ -96,7 +107,7 @@ bool tray_device_store_start(void (*wake)(void)){assert(wake==app_work_pool_kick
 void tray_device_store_stop(void){assert(!bound);}
 void app_tasks_print_diagnostics(void){}
 void app_tasks_supervise_forever(void){app_tasks_supervise(0);osal_delay_ticks(1000);}
-bool app_work_pool_attach_access(void){return true;}
+bool app_work_pool_attach_access(void){return !executor_fail;}
 void app_control_release(void){}
 void tof_service_release(void){}
 void app_console_release(void){}
@@ -110,9 +121,9 @@ app_status_t tray_device_register_console(app_console_register_fn fn){assert(fn=
 app_status_t follow_service_start(void){mark(FOLLOW);return APP_OK;}
 void device_diagnostics_read(device_diagnostic_t *out){(void)out;}
 app_status_t app_control_register_console_commands(void (*diagnostics)(void),device_diag_read_t read_devices){
-    assert(diagnostics==app_tasks_print_diagnostics&&read_devices==device_diagnostics_read);mark(CONTROL_CONSOLE);return degraded?APP_ERR_NO_MEM:APP_OK;
+    assert(diagnostics==app_tasks_print_diagnostics&&read_devices==device_diagnostics_read);mark(CONTROL_CONSOLE);return console_fail?APP_ERR_NO_MEM:APP_OK;
 }
-app_status_t app_control_task_prepare(const osal_worker_t *w,pressure_read_t read){assert(read==pressure_device_read);return launch(w,APP_TASK_CONTROL,CONTROL,false)?APP_OK:APP_FAIL;}
+app_status_t app_control_task_prepare(const osal_worker_t *w,pressure_read_t read){assert(read==pressure_device_read);return launch(w,APP_TASK_CONTROL,CONTROL,degraded)?APP_OK:APP_FAIL;}
 void app_control_request_stop(void){}
 void app_control_close_ingress(void){}
 app_status_t hand_controller_start(const keypad_port_t *port){assert(port==&fake_keypad);mark(HAND);return APP_OK;}
@@ -130,14 +141,27 @@ int main(int argc,char **argv){
         else if(!strcmp(argv[i],"desk-uart-fail"))desk_uart_fail=true;
         else if(!strcmp(argv[i],"desk-service-fail"))desk_service_fail=true;
         else if(!strcmp(argv[i],"pressure-adc-fail"))pressure_adc_fail=true;
+        else if(!strcmp(argv[i],"console-fail"))console_fail=true;
+        else if(!strcmp(argv[i],"executor-fail"))executor_fail=true;
+        else if(!strcmp(argv[i],"exchange-fail"))exchange_fail=true;
         else assert(0);
     }
-    if(setjmp(done)==0){app_main();assert(!"app_main rejected valid table");}
+    if(setjmp(done)==0){
+        app_main();
+        assert(executor_fail && summary==3 && count==0 && observed==0);
+        assert(failures[APP_COMPONENT_SYSTEM]==1);
+        app_boot_step_view_t table;
+        assert(app_supervisor_step_snapshot(APP_BOOT_TASK_TABLE,&table)&&table.attempts==1);
+        assert(table.current_error==APP_ERR_INVALID_STATE);
+        for(unsigned i=0;i<APP_TASK_COUNT;++i)assert(!running[i]);
+        return 0;
+    }
+    assert(!executor_fail);
+    assert(summary==(degraded||desk_uart_fail||desk_service_fail||pressure_adc_fail||console_fail||exchange_fail?2U:1U));
     const unsigned sequence[]={EXCHANGE,FAST,SLOW,STORE,PLATFORM,DESK,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,
                                CONTROL_CONSOLE,CONTROL,HAND,BLE,BLE_CONSOLE,TOF,D2,USB,CONFIRM};
     unsigned j=0;
     for(unsigned i=0;i<sizeof(sequence)/sizeof(*sequence);++i){
-        if(degraded && sequence[i]==CONTROL)continue;
         assert(j<count && trace[j++]==sequence[i]);
     }
     assert(j==count);
@@ -150,7 +174,8 @@ int main(int argc,char **argv){
         for(unsigned i=0;i<APP_TASK_COUNT;++i)assert(running[i]);
         for(unsigned i=0;i<APP_COMPONENT_COUNT;++i){
             const unsigned expected=i==APP_COMPONENT_DESK?(unsigned)desk_service_fail:
-                (i==APP_COMPONENT_PLATFORM?(unsigned)(desk_uart_fail||pressure_adc_fail):0U);
+                (i==APP_COMPONENT_PLATFORM?(unsigned)(desk_uart_fail||pressure_adc_fail):
+                 (i==APP_COMPONENT_SYSTEM?(unsigned)exchange_fail:0U));
             assert(failures[i]==expected);
         }
     }
@@ -170,6 +195,12 @@ int main(int argc,char **argv){
     assert(service.current_error==(desk_service_fail?APP_FAIL:APP_OK));
     assert(platform.current_error==(platform_fail?APP_FAIL:APP_OK));
     assert(adc.current_error==(pressure_adc_fail?APP_FAIL:APP_OK));
+    app_boot_step_view_t control_console,control_task;
+    assert(app_supervisor_step_snapshot(APP_BOOT_CONTROL_CONSOLE,&control_console)&&control_console.attempts==1);
+    assert(app_supervisor_step_snapshot(APP_BOOT_CONTROL_TASK,&control_task)&&control_task.attempts==1);
+    assert(control_console.current_error==(console_fail?APP_ERR_NO_MEM:APP_OK));
+    assert(control_task.current_error==(degraded?APP_FAIL:APP_OK));
+    if(console_fail && !degraded)assert(running[APP_TASK_CONTROL]);
     if(degraded){
         assert(snapshot.failed_mask & (1U<<APP_COMPONENT_SYSTEM));
         assert(snapshot.failed_mask & (1U<<APP_COMPONENT_KEYBOARD));
@@ -183,7 +214,7 @@ int main(int argc,char **argv){
         assert(!app_supervisor_component_ready(APP_COMPONENT_SYSTEM)); /* independent Control failure remains */
         app_supervisor_record_step(APP_BOOT_CONTROL_TASK,APP_OK);
         assert(app_supervisor_component_ready(APP_COMPONENT_SYSTEM));
-    }else assert(app_supervisor_component_ready(APP_COMPONENT_SYSTEM));
+    }else assert(app_supervisor_component_ready(APP_COMPONENT_SYSTEM)==!exchange_fail);
     assert(app_task_table_stop_group(&app_tasks,APP_TASK_GROUP_APPLICATION));
     assert(app_task_table_stop_group(&app_tasks,APP_TASK_GROUP_BACKGROUND));
     for(unsigned i=0;i<APP_TASK_COUNT;++i)assert(!running[i]);
@@ -195,13 +226,14 @@ assert cc, "Install a C11 host compiler"
 with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
     t = Path(folder)
     (t/"boot.c").write_text(HARNESS,encoding="utf-8")
-    (t/"app_log.h").write_text("#pragma once\n"+"".join(f"#define APP_LOG{k}(tag,...) ((void)(tag))\n" for k in "EWID"),encoding="utf-8")
+    (t/"app_log.h").write_text("#pragma once\nvoid test_log(const char *,const char *,...);\n"+"".join(f"#define APP_LOG{k}(tag,...) test_log(tag,__VA_ARGS__)\n" for k in "EWID"),encoding="utf-8")
     inc = [t, ROOT/"main", C/"application/tasks/src/core",C/"application/tasks/src/io_tasks", *sorted(C.rglob("include"))]
     exe = t/"boot.exe"
     src = [ROOT/"main/app_main.c", ROOT/"main/app_startup.c", C/"application/tasks/src/core/app_task_table.c", C/"application/tasks/src/core/app_task_owners.c"]
     subprocess.run([cc,"-std=c11","-Wall","-Werror",*[f"-I{x}" for x in inc],str(t/"boot.c"),*[str(x) for x in src],
                     str(C/"application/tasks/src/core/app_task_manager.c"),str(C/"application/exchange/app_supervisor.c"),"-o",str(exe)],check=True,timeout=40)
     for params in ([],["degraded"],["desk-uart-fail"],["desk-uart-fail","desk-service-fail"],
-                   ["desk-uart-fail","pressure-adc-fail"],["desk-service-fail"],["pressure-adc-fail"]):
+                   ["desk-uart-fail","pressure-adc-fail"],["desk-service-fail"],["pressure-adc-fail"],
+                   ["console-fail"],["executor-fail"],["exchange-fail"],["console-fail","degraded"]):
         subprocess.run([str(exe),*params],check=True,timeout=10)
-print("PASS: real app_main + owner adapters + phase table; normal/degraded boot, desk retry and retained preflight/independent platform failure evidence; no device execution.")
+print("PASS: real app_main + owner adapters + phase table; normal/degraded/halted boot, isolated console failure, exchange failure, desk retry and retained independent platform failure evidence; no device execution.")
