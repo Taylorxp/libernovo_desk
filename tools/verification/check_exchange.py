@@ -18,18 +18,19 @@ with tempfile.TemporaryDirectory(prefix="od2-routes-") as td:
 #include "app_maintenance.h"
 #include "osal_api.h"
 static bool normal_take(app_command_t *c, uint32_t timeout) {
-    app_delivery_t d; if (!app_exchange_take_command(&d,timeout)) return false;
+    app_delivery_t d;bool urgent=false;if(!app_exchange_take_priority(&d,timeout,&urgent))return false;
+    if(urgent)app_exchange_finish_stop(true);
     assert(!d.canceled);*c=d.command; return true;
 }
 int main(void) {
     uint32_t permit=app_maintenance_request();
     assert(permit&&!app_maintenance_request()&&!app_maintenance_granted(permit));
-    assert(!app_maintenance_decide(permit+1,true)&&app_maintenance_decide(permit,true));
-    assert(app_maintenance_granted(permit));app_maintenance_revoke(permit);
+    assert(!app_maintenance_decide_reason(permit+1,APP_MAINT_REASON_NONE)&&app_maintenance_decide_reason(permit,APP_MAINT_REASON_NONE));
+    assert(app_maintenance_granted(permit));app_maintenance_revoke_reason(permit,APP_MAINT_REASON_UNSPECIFIED);
     assert(!app_maintenance_granted(permit)&&!app_maintenance_request());
     app_maintenance_release(permit+1);assert(!app_maintenance_request());app_maintenance_release(permit);
-    uint32_t next=app_maintenance_request();assert(next&&next!=permit&&!app_maintenance_decide(permit,true));
-    assert(app_maintenance_decide(next,false)&&!app_maintenance_granted(next));app_maintenance_release(next);
+    uint32_t next=app_maintenance_request();assert(next&&next!=permit&&!app_maintenance_decide_reason(permit,APP_MAINT_REASON_NONE));
+    assert(app_maintenance_decide_reason(next,APP_MAINT_REASON_UNSPECIFIED)&&!app_maintenance_granted(next));app_maintenance_release(next);
     app_command_t x={.type=APP_CMD_STATE_QUERY},y={0};
     app_route_stats_t stats;
     assert(app_exchange_start()); assert(!app_exchange_command(&x));
@@ -53,9 +54,14 @@ int main(void) {
         assert(app_exchange_command(&x));assert(!app_exchange_command(&x));
         x.type=APP_CMD_KEYBOARD_EMERGENCY_STOP; assert(app_exchange_command(&x));assert(!app_exchange_command(&x));
         osal_delay_ticks(1);
-        for(unsigned i=0; i<8; ++i){assert(normal_take(&y,0)&&y.request_id==i&&y.type==APP_CMD_STATE_QUERY);}
-        assert(normal_take(&y,0)&&y.type==APP_CMD_DESK_EMERGENCY_STOP);
-        assert(normal_take(&y,0)&&y.type==APP_CMD_KEYBOARD_EMERGENCY_STOP);
+        /* Exercise actual Control dequeue: independent urgent reservation overtakes ordinary FIFO. */
+        bool priority=false;app_delivery_t picked;
+        assert(app_exchange_take_priority(&picked,0,&priority)&&priority&&picked.command.type==APP_CMD_DESK_EMERGENCY_STOP);
+        app_exchange_finish_stop(true);
+        assert(app_exchange_take_priority(&picked,0,&priority)&&priority&&picked.command.type==APP_CMD_KEYBOARD_EMERGENCY_STOP);
+        app_exchange_finish_stop(true);
+        for(unsigned i=0;i<8;++i){assert(app_exchange_take_priority(&picked,0,&priority)&&!priority&&!picked.canceled&&
+            picked.command.request_id==i&&picked.command.type==APP_CMD_STATE_QUERY);}
         assert(!normal_take(&y,0));x.type=APP_CMD_STATE_QUERY;
     }
     assert(app_exchange_command(&x));app_exchange_open(APP_ENDPOINT_CONTROL,false);
@@ -125,9 +131,9 @@ int main(void) {
     x.type=APP_CMD_KEYBOARD_HOME;assert(app_exchange_command(&x)); /* concurrent newer intent */
     app_exchange_finish_stop(true);
     app_delivery_t d;
-    assert(app_exchange_take_command(&d,0)&&d.canceled&&d.command.type==APP_CMD_KEYBOARD_POSITION);
+    assert(app_exchange_take_priority(&d,0,&urgent)&&!urgent&&d.canceled&&d.command.type==APP_CMD_KEYBOARD_POSITION);
     assert(normal_take(&y,0)&&y.type==APP_CMD_STATE_QUERY);
-    assert(app_exchange_take_command(&d,0)&&d.canceled&&d.command.type==APP_CMD_DESK_GEAR_RUN);
+    assert(app_exchange_take_priority(&d,0,&urgent)&&!urgent&&d.canceled&&d.command.type==APP_CMD_DESK_GEAR_RUN);
     assert(normal_take(&y,0)&&y.type==APP_CMD_DESK_UP);
     assert(normal_take(&y,0)&&y.type==APP_CMD_KEYBOARD_HOME);
     assert(!app_exchange_take_stop(&y));

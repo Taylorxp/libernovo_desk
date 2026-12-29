@@ -7,7 +7,6 @@
 #include <stdint.h>
 
 /* M0603B223 位置换算是驱动协议的一部分，数值沿用旧驱动代码。 */
-#define APP_TRAY_M0603B223_STROKE_MM              230.0F
 #define APP_TRAY_M0603B223_STROKE_UM              230000LL
 #define APP_TRAY_M0603B223_UM_PER_REV             114000LL
 #define APP_TRAY_M0603B223_POSITION_TICKS_PER_REV 32768LL

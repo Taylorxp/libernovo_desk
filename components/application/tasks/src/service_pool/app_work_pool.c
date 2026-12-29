@@ -158,11 +158,6 @@ bool app_work_pool_fast_prepare(const osal_worker_t *worker)
     return prepare_lane(&lanes_[WORK_LANE_FAST], worker, app_work_pool_fast_run);
 }
 
-void app_work_pool_fast_kick(void)
-{
-    osal_worker_kick(lanes_[WORK_LANE_FAST].worker);
-}
-
 /** @copydoc app_work_pool_prepare */
 bool app_work_pool_prepare(const osal_worker_t *worker)
 {

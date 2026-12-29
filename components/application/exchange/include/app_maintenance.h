@@ -26,12 +26,8 @@ uint32_t app_maintenance_request(void);
 app_maintenance_view_t app_maintenance_read(void);
 /** @brief 仅 Control 在已关闭软件运动入口后裁决请求。NONE 表示授权；过期标记不生效。 */
 bool app_maintenance_decide_reason(uint32_t token, app_maintenance_reason_t reason);
-/** @brief 旧调用方布尔裁决；无具体拒绝原因时使用 UNSPECIFIED。 */
-bool app_maintenance_decide(uint32_t token, bool allow);
 /** @brief 仅 Control 作废许可；直到唯一后台 owner 释放前继续屏蔽普通运动。 */
 void app_maintenance_revoke_reason(uint32_t token, app_maintenance_reason_t reason);
-/** @brief 旧调用方撤销许可，原因未指定。 */
-void app_maintenance_revoke(uint32_t token);
 /** @brief 后台在 SDK 操作结束或失败后释放本代许可。 */
 void app_maintenance_release(uint32_t token);
 /** @brief 仅相同标记的已授权阶段可继续进入 SDK。 */

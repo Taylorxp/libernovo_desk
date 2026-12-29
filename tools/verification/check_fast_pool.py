@@ -145,8 +145,9 @@ void vTaskDelay(TickType_t n){
 static void check_control(void){
     if(!active_scan || replay)return;
     if (!seen_up) {
-        app_delivery_t d;
-        if (app_exchange_take_command(&d,0)) {
+        app_delivery_t d;bool urgent=false;
+        if (app_exchange_take_priority(&d,0,&urgent)) {
+            assert(!urgent);
             assert(!d.canceled && d.command.source==APP_SOURCE_HAND_CONTROLLER && d.command.type==APP_CMD_DESK_UP);
             assert(d.command.bool_value && t>=45 && t<=60);seen_up=t;
             /* Fill every ordinary slot. The release must still enter its dedicated STOP allocation. */
@@ -157,7 +158,7 @@ static void check_control(void){
         app_command_t y;if(app_exchange_take_stop(&y)){
             assert(y.type==APP_CMD_DESK_STOP && y.source==APP_SOURCE_HAND_CONTROLLER && t>=105 && t<=120);
             app_exchange_finish_stop(true);seen_stop=t;
-            app_delivery_t d;for(int i=0;i<8;++i){assert(app_exchange_take_command(&d,0));
+            app_delivery_t d;bool urgent=false;for(int i=0;i<8;++i){assert(app_exchange_take_priority(&d,0,&urgent)&&!urgent);
                 assert(!d.canceled && d.command.type==APP_CMD_STATE_QUERY);}
         }
     }
@@ -362,7 +363,7 @@ with tempfile.TemporaryDirectory(prefix="od2-dual-pool-") as td:
         p=d/name;p.parent.mkdir(exist_ok=True);p.write_text(content,encoding="utf-8")
     (d/"harness.c").write_text(HARNESS+"\n#define APP_TEST_REAL_POOLS 1\n"+(COMP.parent/"tools/verification/task_owner_fixture.h").read_text(encoding="utf-8"),encoding="utf-8")
     names=("app_access_executor.c","keypad_device.c","app_work_pool.c","hand_controller.c","app_exchange.c","app_receipts.c","app_trace.c","ble_direct_tx.c","desk_ble_frame.c","desk_ble_message.c","desk_ble_wire.c")
-    headers=("osal_api.h","app_ipc_lock.h","app_work_pool.h","hand_controller.h","app_exchange.h","app_contracts_legacy.h","net_ble_host.h",
+    headers=("osal_api.h","app_ipc_lock.h","app_work_pool.h","hand_controller.h","app_exchange.h","app_command_contract.h","net_ble_host.h",
              "ble_direct_tx.h","desk_ble_message.h","desk_ble_frame.h","desk_service.h","app_control_task.h",
              "follow_service.h","ble_access.h","drv_gn1650.h","device_adapters.h")
     cc=shutil.which("gcc") or shutil.which("clang")

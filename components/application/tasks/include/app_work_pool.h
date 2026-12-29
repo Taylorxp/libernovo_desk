@@ -63,8 +63,6 @@ bool app_work_pool_enable(app_work_slot_t id);
 void app_work_pool_unbind(app_work_slot_t slot);
 /** @brief 非 ISR 的唤醒提示；合并唤醒，不代表有业务消息被丢弃。 */
 void app_work_pool_kick(void);
-/** @brief 快组独立唤醒；不能让 BLE 流量改变手控到期时刻。 */
-void app_work_pool_fast_kick(void);
 /** @brief 在现有成员锁内复制执行状态及统计；在途耗时不计入完成统计，不包含 RF 时延。 */
 void app_work_pool_statistics(app_work_slot_t slot, app_work_stats_t *stats);
 /** @brief 返回后台任务的栈历史最低余量字节；未启动返回 0。 */

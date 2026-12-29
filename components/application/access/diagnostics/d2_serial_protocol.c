@@ -579,14 +579,3 @@ app_status_t d2_serial_protocol_register(void)
     app_console_set_protocol_service(protocol_service);
     return APP_OK;
 }
-
-app_status_t d2_serial_protocol_start(void)
-{
-    (void)protocol_control(true);
-    return APP_OK;
-}
-
-void d2_serial_protocol_stop(void)
-{
-    (void)protocol_control(false);
-}

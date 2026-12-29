@@ -100,9 +100,9 @@ int main(void){
  app_control_close_ingress();v=app_maintenance_read();
  assert(v.phase==APP_MAINTENANCE_REVOKED&&v.reason==APP_MAINT_REASON_SHUTDOWN&&close_calls==2);
  app_maintenance_release(token);service_maintenance(NOW);assert(!closed);
- /* Legacy callers still have the original boolean semantics. */
- token=app_maintenance_request();assert(app_maintenance_decide(token,true)&&app_maintenance_granted(token));
- app_maintenance_revoke(token);v=app_maintenance_read();
+ /* Unspecified denial/revocation remains explicit in the typed contract. */
+ token=app_maintenance_request();assert(app_maintenance_decide_reason(token,APP_MAINT_REASON_NONE)&&app_maintenance_granted(token));
+ app_maintenance_revoke_reason(token,APP_MAINT_REASON_UNSPECIFIED);v=app_maintenance_read();
  assert(v.phase==APP_MAINTENANCE_REVOKED&&v.reason==APP_MAINT_REASON_UNSPECIFIED);
  app_maintenance_release(token);
  return 0;
@@ -115,4 +115,4 @@ with tempfile.TemporaryDirectory(prefix='od2-maintenance-') as f:
  exe=t/'h.exe'
  subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror',*[f'-I{x}' for x in inc],str(t/'h.c'),str(C/'application/exchange/app_maintenance.c'),str(C/'middleware/osal/src/osal_freertos.c'),'-lm','-o',str(exe)],check=True,timeout=40)
  subprocess.run([str(exe)],check=True,timeout=10)
-print('PASS: production ordered maintenance eligibility and short-circuit; typed decision/revoke/shutdown, retained reason, stale tokens, legacy API and close-until-release.')
+print('PASS: production ordered maintenance eligibility and short-circuit; typed decision/revoke/shutdown, retained reason, stale tokens, explicit unspecified reason and close-until-release.')

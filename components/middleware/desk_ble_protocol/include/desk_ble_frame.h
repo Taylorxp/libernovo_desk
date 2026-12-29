@@ -18,7 +18,6 @@ extern "C" {
 #define DESK_BLE_FRAGMENT_MAX_COUNT    64U
 #define DESK_BLE_REASSEMBLY_TIMEOUT_MS 5000U
 #define DESK_BLE_ATT_MTU_MIN_BYTES     160U
-#define DESK_BLE_ATT_MTU_PREFERRED     512U
 
 /** @brief 返回实际 ATT MTU 下的单帧值长度上限，低于协议要求时返回 0。 */
 size_t desk_ble_frame_wire_limit(uint32_t att_mtu);

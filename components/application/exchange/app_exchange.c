@@ -263,9 +263,8 @@ static bool try_command(app_delivery_t *value, bool *urgent)
     const osal_ticks_t now = osal_tick_count();
     bool               ok  = false;
     app_ipc_lock_enter(&bus_.lock);
-    if (urgent)
-        *urgent = false;
-    if (urgent && take_stop_locked(&value->command, now, true)) {
+    *urgent = false;
+    if (take_stop_locked(&value->command, now, true)) {
         value->canceled = false;
         *urgent         = true;
         ok              = true;
@@ -281,18 +280,6 @@ static bool try_command(app_delivery_t *value, bool *urgent)
     }
     app_ipc_lock_exit(&bus_.lock);
     return ok;
-}
-
-bool app_exchange_take_command(app_delivery_t *value, uint32_t timeout_ms)
-{
-    if (value == NULL || bus_.wake == NULL) {
-        return false;
-    }
-    if (try_command(value, NULL)) {
-        return true;
-    }
-    (void)osal_semaphore_take(bus_.wake, osal_ticks_from_ms(timeout_ms));
-    return try_command(value, NULL);
 }
 
 /** @copydoc app_exchange_take_priority */

@@ -130,15 +130,15 @@ static app_command_t make(app_command_type_t t,unsigned id,int v){
 }
 static void test_ingress_policy(void){
     /* Actual Hand construction through the real fixed route; no product policy inferred from source. */
-    app_delivery_t delivery;
+    app_delivery_t delivery;bool urgent=false;
     publish_simple_command(APP_CMD_DESK_GEAR_SAVE,2,true);
-    assert(app_exchange_take_command(&delivery,0)&&delivery.command.source==APP_SOURCE_HAND_CONTROLLER&&
+    assert(app_exchange_take_priority(&delivery,0,&urgent)&&!urgent&&delivery.command.source==APP_SOURCE_HAND_CONTROLLER&&
            delivery.command.intent_flags==APP_INTENT_LOCAL_SAVE_INDICATION);
     app_command_t local_save=delivery.command;
     publish_simple_command(APP_CMD_DESK_GEAR_RUN,2,true);
-    assert(app_exchange_take_command(&delivery,0)&&delivery.command.intent_flags==0);
+    assert(app_exchange_take_priority(&delivery,0,&urgent)&&!urgent&&delivery.command.intent_flags==0);
     publish_simple_command(APP_CMD_DESK_UP,0,true);
-    assert(app_exchange_take_command(&delivery,0)&&delivery.command.intent_flags==0);
+    assert(app_exchange_take_priority(&delivery,0,&urgent)&&!urgent&&delivery.command.intent_flags==0);
 
     app_exchange_open(APP_ENDPOINT_MESH,true);
     app_mesh_gear_event_t gear_event;
@@ -371,7 +371,7 @@ with tempfile.TemporaryDirectory(prefix="od2-control-prefs-") as td:
     (t/"types.inc").write_text("\n".join(types),encoding="utf-8")
     (t/"control.inc").write_text("\n".join(parts),encoding="utf-8")
     (t/"test.c").write_text(HOST,encoding="utf-8")
-    incs=[locate(n).parent for n in ("app_control.h","command_history.h","tof_filter.h","follow_service.h","app_stored.h","app_contracts_legacy.h","config_store.h","app_persist_jobs.h","app_exchange.h","osal_api.h","app_ipc_lock.h")]
+    incs=[locate(n).parent for n in ("app_control.h","command_history.h","tof_filter.h","follow_service.h","app_stored.h","app_command_contract.h","config_store.h","app_persist_jobs.h","app_exchange.h","osal_api.h","app_ipc_lock.h")]
     exe=t/"control.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror","-I",str(t)]+
         [a for p in incs for a in ("-I",str(p))]+[str(locate("osal_freertos.c")),str(locate("osal_rtos_port.c")),str(locate("app_exchange.c")),str(locate("app_receipts.c")),str(locate("app_trace.c")),str(locate("command_history.c")),str(locate("operation.c")),str(locate("command_traits.c")),str(locate("app_control_settings.c")),str(locate("tof_filter.c")),str(t/"test.c"),"-lm","-o",str(exe)],

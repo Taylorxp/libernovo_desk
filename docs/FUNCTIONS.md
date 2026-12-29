@@ -49,7 +49,7 @@
 |PRESSURE_CALIBRATE_A|重新采 A 路空载基准，失败保留原值；不写 NVS|文本、D2|
 |PRESSURE_CALIBRATE_B|重新采 B 路空载基准，互不覆盖|文本、D2|
 
-入口证据：`app_contracts_legacy.h`、`app_control.c`、`app_control_console.c`、`hand_controller.c`、`ble_direct_protocol.c`、`d2_serial_protocol.c`、`ble_mesh.c`。D2 的 ACK 针对传输层本次接收；BLE 通过控制回执与后续动作事件作区分。不能用任一种 ACK 判定机构已安全静止。
+入口证据：`app_command_contract.h`、`app_control.c`、`app_control_console.c`、`hand_controller.c`、`ble_direct_protocol.c`、`d2_serial_protocol.c`、`ble_mesh.c`。D2 的 ACK 针对传输层本次接收；BLE 通过控制回执与后续动作事件作区分。不能用任一种 ACK 判定机构已安全静止。
 
 ## 2. 两轴控制、传感与保护
 

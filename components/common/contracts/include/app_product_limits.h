@@ -6,19 +6,18 @@
 
 #include <stdint.h>
 
-#define APP_GEAR_COUNT                                    4U
-#define APP_KEYBOARD_DEFAULT_SPEED_RPM                    40U
-#define APP_KEYBOARD_MAX_SPEED_RPM                        210U
-#define APP_KEYBOARD_MAX_ACCELERATION_MS_PER_RPM          255U
-#define APP_KEYBOARD_SPEED_LOOP_STALL_CURRENT_DEFAULT_RAW 1400U  /**< 速度环母线电流遇阻默认阈值，对应二档。 */
-#define APP_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW     1U     /**< 速度环母线电流遇阻最小阈值。 */
-#define APP_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW     32767U /**< 速度环母线电流遇阻最大阈值。 */
-#define APP_KEYBOARD_STALL_LEVEL_MIN                      1U     /**< 遇阻档位下限，一档最灵敏。 */
-#define APP_KEYBOARD_STALL_LEVEL_MAX                      4U     /**< 遇阻档位上限，四档最钝。 */
-#define APP_KEYBOARD_STALL_LEVEL_1_RAW                    1000U  /**< 一档母线电流遇阻阈值原始值，最灵敏。 */
-#define APP_KEYBOARD_STALL_LEVEL_2_RAW                    1400U  /**< 二档母线电流遇阻阈值原始值，与驱动默认值一致。 */
-#define APP_KEYBOARD_STALL_LEVEL_3_RAW                    1800U  /**< 三档母线电流遇阻阈值原始值。 */
-#define APP_KEYBOARD_STALL_LEVEL_4_RAW                    2200U  /**< 四档母线电流遇阻阈值原始值，最钝。 */
+#define APP_GEAR_COUNT                                4U
+#define APP_KEYBOARD_DEFAULT_SPEED_RPM                40U
+#define APP_KEYBOARD_MAX_SPEED_RPM                    210U
+#define APP_KEYBOARD_MAX_ACCELERATION_MS_PER_RPM      255U
+#define APP_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MIN_RAW 1U     /**< 速度环母线电流遇阻最小阈值。 */
+#define APP_KEYBOARD_SPEED_LOOP_STALL_CURRENT_MAX_RAW 32767U /**< 速度环母线电流遇阻最大阈值。 */
+#define APP_KEYBOARD_STALL_LEVEL_MIN                  1U     /**< 遇阻档位下限，一档最灵敏。 */
+#define APP_KEYBOARD_STALL_LEVEL_MAX                  4U     /**< 遇阻档位上限，四档最钝。 */
+#define APP_KEYBOARD_STALL_LEVEL_1_RAW                1000U  /**< 一档母线电流遇阻阈值原始值，最灵敏。 */
+#define APP_KEYBOARD_STALL_LEVEL_2_RAW                1400U  /**< 二档母线电流遇阻阈值原始值，与驱动默认值一致。 */
+#define APP_KEYBOARD_STALL_LEVEL_3_RAW                1800U  /**< 三档母线电流遇阻阈值原始值。 */
+#define APP_KEYBOARD_STALL_LEVEL_4_RAW                2200U  /**< 四档母线电流遇阻阈值原始值，最钝。 */
 
 #define APP_PRESSURE_LEVEL_MIN         1U    /**< 压力膜防撞档位下限，一档最灵敏。 */
 #define APP_PRESSURE_LEVEL_MAX         3U    /**< 压力膜防撞档位上限，三档最钝。 */

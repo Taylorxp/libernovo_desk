@@ -284,7 +284,7 @@ static void motor_cases(void){
     for reference in (True, False):
         includes = [t] + ([t / "old"] if reference else [])
         includes += [find(h).parent for h in ["app_persist_jobs.h","app_work_pool.h","app_stored.h",
-                                               "config_store.h","app_contracts_legacy.h","app_status.h","drv_m0603_config.h","osal_api.h"]]
+                                               "config_store.h","app_command_contract.h","app_status.h","drv_m0603_config.h","osal_api.h"]]
         includes.append(find("drv_m0603_config.c").parent)
         files = [t / "old" / f"{renamed(name)}.c" for _,name in pairs] if reference else [
             find("app_persist_jobs.c"),find("app_stored.c"),find("config_store.c"),find("storage_backend_nvs.c")]

@@ -130,8 +130,8 @@ int bsp_serial_port_read_bytes(void *buf,uint32_t len,uint32_t wait){
     if(ev[head].at>now_us)now_us=ev[head].at;
     unsigned code=ev[head++].code;
     switch(code){
-    case ENABLE:assert(d2_serial_protocol_start()==APP_OK);return 0;
-    case DISABLE:d2_serial_protocol_stop();return 0;
+    case ENABLE:{char cmd[]="proto on";handle_proto_command(cmd);return 0;}
+    case DISABLE:{char cmd[]="proto off";handle_proto_command(cmd);return 0;}
     case QUEUE_FULL:allow_cmd=false;return 0;
     case QUEUE_OK:allow_cmd=true;return 0;
     case TX_FAIL:fail_next=true;return 0;

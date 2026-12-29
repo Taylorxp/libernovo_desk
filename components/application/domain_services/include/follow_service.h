@@ -37,5 +37,4 @@ bool follow_service_has_immediate_update(void);
 void follow_service_set_tof_count(size_t count);
 void follow_service_set_tof(const tof_slot_t *slot, size_t index);
 void follow_service_update(const desk_snapshot_t *desk, const keyboard_service_snapshot_t *keyboard, uint32_t now_ms);
-bool follow_service_get_state(follow_state_t *state);
 bool follow_service_get_status(follow_service_status_t *status);

@@ -53,16 +53,6 @@ void app_maintenance_revoke_reason(uint32_t token, app_maintenance_reason_t reas
     app_ipc_lock_exit(&lock_);
 }
 
-bool app_maintenance_decide(uint32_t token, bool allow)
-{
-    return app_maintenance_decide_reason(token, allow ? APP_MAINT_REASON_NONE : APP_MAINT_REASON_UNSPECIFIED);
-}
-
-void app_maintenance_revoke(uint32_t token)
-{
-    app_maintenance_revoke_reason(token, APP_MAINT_REASON_UNSPECIFIED);
-}
-
 void app_maintenance_release(uint32_t token)
 {
     app_ipc_lock_enter(&lock_);

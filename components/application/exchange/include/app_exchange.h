@@ -74,8 +74,6 @@ typedef struct app_delivery {
     app_command_t command;
     bool          canceled;
 } app_delivery_t;
-/** @brief 仅 Control 取出一个 FIFO 项；超时无项返回 false，canceled 项不得驱动设备。 */
-bool app_exchange_take_command(app_delivery_t *delivery, uint32_t timeout_ms);
 /** @brief Control 优先领取已入队的急停，否则正常 FIFO；urgent=true 必须回填实际分发结果。 */
 bool app_exchange_take_priority(app_delivery_t *delivery, uint32_t timeout_ms, bool *urgent);
 /** @brief 仅 Control 等待配置写时使用；dispatch 成败必须随后交给 finish_stop。 */

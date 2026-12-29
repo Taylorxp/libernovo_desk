@@ -808,18 +808,6 @@ void follow_service_update(const desk_snapshot_t *desk, const keyboard_service_s
     update_height_follow(desk, keyboard, now_ms);
 }
 
-/* 读取已发布的阶段快照。 */
-bool follow_service_get_state(follow_state_t *state)
-{
-    if (state == NULL || !follow_config_.started) {
-        return false;
-    }
-    osal_critical_enter(&follow_publication_.status_lock);
-    *state = follow_publication_.published_status.state;
-    osal_critical_exit(&follow_publication_.status_lock);
-    return true;
-}
-
 /* 读取包含完成序号及终态的一致快照。 */
 bool follow_service_get_status(follow_service_status_t *status)
 {
