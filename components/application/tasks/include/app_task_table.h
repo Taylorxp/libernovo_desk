@@ -18,8 +18,8 @@ extern const app_task_descriptor_t app_task_table[APP_TASK_COUNT];
 /** @brief 统一管理视图；生命周期状态仅由装配上下文访问。 */
 extern const app_task_table_t app_tasks;
 
-/** @brief 由任务域装配接入执行端口并验证资源表。 */
-bool app_tasks_init(void);
+/** @brief 验证资源表并装配接入执行端口。 @return 表无效为 APP_ERR_INVALID_ARG，端口冲突为 APP_ERR_INVALID_STATE。 */
+app_status_t app_tasks_init(void);
 /** @brief 打印真实任务与工作池资源诊断。 */
 void app_tasks_print_diagnostics(void);
 /** @brief 每次调用检查任务健康并输出首次超时。 */

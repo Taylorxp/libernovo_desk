@@ -130,9 +130,11 @@ const app_task_table_t app_tasks = { .rows              = app_task_table,
                                      .state             = &lifecycle_,
                                      .before_stop_group = app_task_owner_close_group };
 
-bool app_tasks_init(void)
+app_status_t app_tasks_init(void)
 {
-    return app_task_table_validate(&app_tasks) && app_work_pool_attach_access();
+    if (!app_task_table_validate(&app_tasks))
+        return APP_ERR_INVALID_ARG;
+    return app_work_pool_attach_access() ? APP_OK : APP_ERR_INVALID_STATE;
 }
 
 void app_tasks_supervise(uint32_t now_ms)

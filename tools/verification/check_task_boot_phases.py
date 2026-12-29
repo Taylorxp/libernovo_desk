@@ -198,7 +198,7 @@ with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
     (t/"app_log.h").write_text("#pragma once\n"+"".join(f"#define APP_LOG{k}(tag,...) ((void)(tag))\n" for k in "EWID"),encoding="utf-8")
     inc = [t, ROOT/"main", C/"application/tasks/src/core",C/"application/tasks/src/io_tasks", *sorted(C.rglob("include"))]
     exe = t/"boot.exe"
-    src = [ROOT/"main/app_main.c", C/"application/tasks/src/core/app_task_table.c", C/"application/tasks/src/core/app_task_owners.c"]
+    src = [ROOT/"main/app_main.c", ROOT/"main/app_startup.c", C/"application/tasks/src/core/app_task_table.c", C/"application/tasks/src/core/app_task_owners.c"]
     subprocess.run([cc,"-std=c11","-Wall","-Werror",*[f"-I{x}" for x in inc],str(t/"boot.c"),*[str(x) for x in src],
                     str(C/"application/tasks/src/core/app_task_manager.c"),str(C/"application/exchange/app_supervisor.c"),"-o",str(exe)],check=True,timeout=40)
     for params in ([],["degraded"],["desk-uart-fail"],["desk-uart-fail","desk-service-fail"],

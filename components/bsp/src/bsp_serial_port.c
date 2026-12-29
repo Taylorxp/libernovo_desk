@@ -11,6 +11,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_err.h"
+#include "freertos/FreeRTOS.h"
 
 #include "app_log.h"
 
@@ -68,17 +69,17 @@ void bsp_serial_port_stop(void)
 }
 
 /* 转发原始接收字节；未启动时返回 0，避免访问未安装的驱动。 */
-int bsp_serial_port_read_bytes(void *buffer, uint32_t length, uint32_t ticks_to_wait)
+int bsp_serial_port_read_bytes(void *buffer, uint32_t length, uint32_t wait_ms)
 {
     if (buffer == NULL || length == 0U || !started_ || !usb_serial_jtag_is_driver_installed()) {
         return 0;
     }
 
-    return usb_serial_jtag_read_bytes(buffer, length, ticks_to_wait);
+    return usb_serial_jtag_read_bytes(buffer, length, pdMS_TO_TICKS(wait_ms));
 }
 
 /* 通过驱动环形缓冲整块发送；写入长度不足表示超时未写入，不拆出半帧。 */
-app_status_t bsp_serial_port_write_binary(const uint8_t *data, size_t length, uint32_t ticks_to_wait)
+app_status_t bsp_serial_port_write_binary(const uint8_t *data, size_t length, uint32_t wait_ms)
 {
     if (data == NULL || length == 0U || length > (size_t)SERIAL_PORT_TX_BUFFER_BYTES) {
         return ESP_ERR_INVALID_ARG;
@@ -87,7 +88,7 @@ app_status_t bsp_serial_port_write_binary(const uint8_t *data, size_t length, ui
         return ESP_ERR_INVALID_STATE;
     }
 
-    const int written = usb_serial_jtag_write_bytes(data, length, ticks_to_wait);
+    const int written = usb_serial_jtag_write_bytes(data, length, pdMS_TO_TICKS(wait_ms));
     if (written != (int)length) {
         return ESP_ERR_TIMEOUT;
     }
