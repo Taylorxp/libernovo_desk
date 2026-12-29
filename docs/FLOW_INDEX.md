@@ -91,3 +91,5 @@ D2 关闭时使用文本终端；以下均仅读取，不发起硬件查询、�
 - 时序验收：保留控制、P7、快/慢池现有隔离；记录 Control 释放/实际开始间隔、BLE/Mesh 并发、P3 NVS 写或运动禁止下 OTA Flash 的重叠窗口、栈高水位、最低空闲堆。结合构建及实机证据判断是否缩栈/合并。Host 差分验证不等于实测最坏时延、空口送达或机电安全。
 
 完成任何修复时，记录本索引中的首查 owner 是否仍正确；若入口或职责转移，只更新这一行和对应模块文档，避免再新增重复的导航清单。
+
+**OTA 升级后仍待确认：**先看 `OTA boot confirmation withheld: <step/core worker not running>` 启动日志与 `diag boot`、`diag timing`，定位 [Supervisor](../components/application/exchange/app_supervisor.c) 的 11 项许可、[任务表](../components/application/tasks/src/core/app_task_table.c) 的四核心运行槽，再核查 [OTA writer](../components/application/access/ble/ble_ota.c) 的 SDK pending/mark 及元数据错误。Direct 状态发送成功不证明镜像获批。参照 [启动契约](../main/README.md)；不要以手工重启替代台架授权或忽略待验证状态。

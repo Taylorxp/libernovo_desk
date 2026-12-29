@@ -95,7 +95,7 @@ P5 app_fast 固定成员为 Hand → Direct，Hand 到期优先；Hand 10 ms，D
 
 ### 5.1 OTA 与会话不是普通运动通信
 
-Control 根据真实新鲜设备反馈与保护状态决定维护准入，先关闭普通运动入口再授权：REQUESTED → GRANTED/DENIED → REVOKED → IDLE（由授权、撤销、释放实际状态决定，不是必经的线性序列）。紧停和压力保护保留；撤销后等待在途 SDK owner 释放，不能把撤销当作 Flash 已停止。OTA 网络接收、写入、设置启动槽、重启后镜像确认各是不同阶段。冷启动确认只更新旧 confirmed 键，不覆盖已持久化升级身份；元数据错误与 SDK 结果独立。
+Control 根据真实新鲜设备反馈与保护状态决定维护准入，先关闭普通运动入口再授权：REQUESTED → GRANTED/DENIED → REVOKED → IDLE（由授权、撤销、释放实际状态决定，不是必经的线性序列）。紧停和压力保护保留；撤销后等待在途 SDK owner 释放，不能把撤销当作 Flash 已停止。OTA 网络接收、写入、设置启动槽、重启后镜像确认各是不同阶段。冷启动确认必须先获 [Supervisor 启动许可](../components/application/exchange/app_supervisor.c)；Direct 状态发送只重试已获批请求，不能证明核心启动或绕过许可。未获许可不 mark-valid，也不写 confirmed；已获许可仍须由 SDK 验证 pending 状态。确认只更新旧 confirmed 键，不覆盖已持久化升级身份；元数据错误与 SDK 结果独立。
 
 BLE 解绑由 [net_ble_unpair.c](../components/services/network/net_ble_unpair.c) 管理阶段、generation、期限及取消；[会话 owner](../components/services/network/net_ble_session.c) 管连接订阅等事实。断链与解绑代次更新在锁内，SDK/hooks/唤醒在锁外。不要把连接号复用当旧会话仍有效。
 

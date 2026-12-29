@@ -390,3 +390,7 @@ USB status 新增 control.cycle 的 cycles、max_gap_ms、max_lateness_ms、max_
 ### 启动编排专项（基线 6fe3aa39）
 
 aa6c0183 的 ESP-IDF 6.0.3 正常构建：app-only bin 944,144→944,096 B（-48；非运行时内存收益），静态 DRAM 121,319 B、IRAM 83,839 B 保持；分区表一致。6 应用任务、34,816 B 静态栈和 SDK main task 的 3584 B 配置不变。仍用 main task 每秒健康监督，未将其并入可能等待 SDK/I/O 的共享池。详见 [启动流程](../main/README.md)。
+
+### OTA 确认许可专项（基线 37f8aa3b）
+
+39c5933b 的正常 ESP-IDF 6.0.3 构建：app-only bin 944,096→944,448 B（+352，用于必要的启动门禁）；静态 DRAM 121,319 B、IRAM 83,839 B、6 应用任务及 34,816 B 静态栈保持。Supervisor 增加一个模块私有许可标志并复用原短锁，未增加堆分配、任务、消息队列、NVS 键或 SDK 配置。删除的六接口在基线 ELF 无独立符号，不宣称它们节省 ROM/RAM。

@@ -178,7 +178,7 @@ TOF 服务和板级输入提供采样值与时间；Control 在业务节拍内�
 
 [osal_worker](../components/middleware/osal/include/osal_worker.h) 管理静态 worker 的创建、唤醒、状态、栈查询与等待退出；状态查询/通知对正在关闭的句柄使用借用保护。回收必须等该行的业务入口主动返回、借出句柄归零，并由后端确认线程已挂起且不再是任何核的当前线程，之后才删除并释放设备，不强删运行中的线程。这个生命周期等待没有硬期限，不能替代 Control 的运动 STOP 契约。USB 的 `status` 按单表查询六行运行状态、优先级、静态栈与历史剩余栈，未启动行也可见。
 
-**启动编排。** [app_startup_start](../main/app_startup.c) 的固定流程为前置装配 → 基础设施（传输/Exchange/池/存储）→ 设备（BSP/Desk/MOTOR）→ 控制（CLI/Follow/CONTROL）→ 接入（Hand/BLE/TOF/D2/USB）→ 镜像确认调用和正常/降级汇总。保留顺序和 25 项独立启动证据，无第二张回调表。任务表非法或接入执行端口装配失败时终止；其它失败继续尝试后续阶段。Control CLI 注册属于组合根的独立步骤，失败不再阻止 Control owner 准备业务；诊断不等于运动准入。USB 端口自身转换毫秒为原生 tick。OTA 仍使用 A 的降级确认策略，摘要不代表 SDK 镜像确认成功。详见 [main](../main/README.md)。
+**启动编排。** [app_startup_start](../main/app_startup.c) 的固定流程为前置装配 → 基础设施（传输/Exchange/池/存储）→ 设备（BSP/Desk/MOTOR）→ 控制（CLI/Follow/CONTROL）→ 接入（Hand/BLE/TOF/D2/USB）→ 核心启动许可、条件性镜像确认和正常/降级汇总。保留顺序和 25 项独立启动证据，无第二张回调表。任务表非法或接入执行端口装配失败时终止；其它失败继续尝试后续阶段。Control CLI 注册属于组合根的独立步骤，失败不再阻止 Control owner 准备业务；诊断不等于运动准入。USB 端口自身转换毫秒为原生 tick。OTA 确认不再无条件继承 A 的降级确认：核心任务槽和 11 项必要启动证据必须通过，非关键接入仍可降级；摘要不代表 SDK 镜像确认成功。详见 [main](../main/README.md)。
 
 **单表生命周期。** 阶段依次为 POOLS → MOTOR → CONTROL → TOF → USB；只有前序阶段已经尝试才能进入后序（不要求成功），重试只启动缺失行。任务 ID、启动阶段、执行组、回收序号、资源、周期、心跳以及启停回调都来自同一份产品描述行；Tasks 管理器独占实际创建与回收，描述行回调只准备资源、请求退出及确认退出后释放；设备逻辑保持在原所有者。行政分组预检通过即关闭 Control 入场及维护许可，然后按 USB → Control → TOF → M0603 顺序回收应用组，再按慢池 → 快池回收后台组；Control 退出并排空偏好续接前不得回收后台组及设备。池必须先解绑全部成员，回收时以同一调度锁关闭新成员入场，线程自然返回后才复用 TCB。任何受管任务不得调用分组回收。未满足外部接入关闭、在途作业排空及独立机电安全条件时，不得调用行政回收；当前产品没有新增远程/USB 停机或重启命令，也没有自动全机重启/重新装配流程。分组回收是可链接的框架接口，生产默认路径不主动调用（链接器可移除未引用的协调函数）；主机用真实管理器及产品所有者适配验证该接口，不表示已完成实机停机。
 
@@ -275,7 +275,7 @@ Control 的系统业务单写者保留；M0603 跨模式/回零/反馈的物理�
 | 配置事务 | [app_control_settings.c](../components/application/core/app_control_settings.c) 唯一持有请求、API受理、重启基线、保存和恢复。同值新请求失败后可补写；同ID原受理和实际终态独立回放。启动速度等待设备实际准备后尝试，绝不绕过回零/维护/保护或额外写NVS。|
 | 动作证据 | [gear.c](../components/application/core/gear.c) 每轴受理后的新鲜有效反馈才允许正向推进，ETA需要接近目标，原邻近距离、提前量、超时及停止策略保留。Device声明JCB35N时序并规范化电机静止模式。|
 | M0603 | [m0603_homing.c](../components/drivers/m0603/m0603_homing.c) 唯一持有phase、计时计数和原因，协调器执行原硬件效果顺序。真实七阶段供只读诊断，旧协议1/2投影保留。UART有效帧/丢字节/重同步/读错独立计数，Iq与母线独立有效。|
-| BLE | [net_ble_unpair.c](../components/services/network/net_ble_unpair.c) 解绑事务代次、阶段、期限归一，Host执行SDK效果、Access编码通知。断链事实和代次取消同锁线性化，hook/SDK/唤醒在锁外。OTA冷启动确认仅更新旧confirmed键，升级身份不覆盖；元数据失败与SDK确认区分，旧降级启动确认策略保留。|
+| BLE | [net_ble_unpair.c](../components/services/network/net_ble_unpair.c) 解绑事务代次、阶段、期限归一，Host执行SDK效果、Access编码通知。断链事实和代次取消同锁线性化，hook/SDK/唤醒在锁外。OTA冷启动确认仅更新旧confirmed键，升级身份不覆盖；元数据失败与SDK确认区分；组合根、Direct重试、慢池及回退最终都遵守 Supervisor 的核心启动许可，默认拒绝。|
 | Exchange/诊断 | [app_trace.c](../components/application/exchange/app_trace.c) 固定32阶段条目和类型化准入，request_id+trace_id+命令类别校验避免晚到污染；不是无线送达确认。Supervisor、压力/维护许可保留首因。USB诊断独立为 [总入口](../components/application/access/diagnostics/app_diagnostic_console.c)、[trace](../components/application/access/diagnostics/app_trace_console.c)、[Control事务](../components/application/access/diagnostics/app_control_diagnostic_console.c)。|
 | 扩展性 | Host实际Core/Domain/Exchange测试替代相同能力端口、新单向入口、业务复用与直连trace。新增独立轴或可靠新双向回执要合理扩展契约/Exchange容量，不承诺任意新增能力不需配套装配。|
 
