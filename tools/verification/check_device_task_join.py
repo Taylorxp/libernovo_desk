@@ -171,3 +171,88 @@ with tempfile.TemporaryDirectory(prefix="od2-owner-join-") as td:
                     str(C/"hardware/device/tof_service.c"),str(C/"application/tasks/src/io_tasks/app_motor_task.c"),str(C/"application/tasks/src/io_tasks/app_tof_task.c"),"-lm","-o",str(exe)],check=True,timeout=45)
     subprocess.run([str(exe)],check=True,timeout=15)
 print("PASS: real M0603/TOF owner rollback, idempotence and restart; deinit waits for paused bus/poll and actual worker exit; relative P7 timing and two-slot data freshness across timestamp rollover/restart.")
+
+# Exercise the real measurement owner, not the service's driver substitute.
+# The vendor I2C operations below are deterministic fakes: no sensor or motor I/O.
+DRIVER_HARNESS = r"""
+#include <assert.h>
+#include <math.h>
+#include <string.h>
+#include "drv_gp2ap04vt_internal.h"
+#include "osal_api.h"
+
+static drv_gp2ap04vt_slot_t slot;
+static bool ranging, locked, failed, start_fail, restore_ok, data_ready;
+static unsigned starts, stops, restores, reads;
+static int64_t clock_us;
+size_t drv_gp2ap04vt_sensor_cnt(void){return 1;}
+drv_gp2ap04vt_slot_t *drv_gp2ap04vt_slots(void){return &slot;}
+bool drv_gp2ap04vt_ranging_active(void){return ranging;}
+void drv_gp2ap04vt_porting_lock(void){assert(!locked);locked=true;}
+void drv_gp2ap04vt_porting_unlock(void){assert(locked);locked=false;}
+void drv_gp2ap04vt_porting_clear_err(void){assert(locked);failed=false;}
+bool drv_gp2ap04vt_porting_failed(void){assert(locked);return failed;}
+int64_t osal_now_us(void){return clock_us;}
+bool drv_gp2ap04vt_configure_and_start_ranging(drv_gp2ap04vt_slot_t *entry){
+    assert(locked&&entry==&slot);restores++;return restore_ok;
+}
+void gp2ap04vt_stop_ranging(struct gp2ap04vt_sensor *dev){
+    assert(locked&&dev==&slot.dev);stops++;
+}
+void gp2ap04vt_perform_offset_calibration(struct gp2ap04vt_sensor *dev){
+    assert(locked&&dev==&slot.dev);starts++;
+    dev->data.offset_user=444;dev->data.sensor_status=0;
+    failed=start_fail;
+}
+uint8_t gp2ap04vt_read_flag(struct gp2ap04vt_sensor *dev){
+    assert(locked&&dev==&slot.dev);reads++;return data_ready;
+}
+void gp2ap04vt_get_offset_data(struct gp2ap04vt_sensor *dev){
+    assert(locked&&dev==&slot.dev);dev->data.offset_user=22;dev->data.sensor_status=USER_OFFSET_CALIBRATION_DONE;
+}
+void gp2ap04vt_get_range_data(struct gp2ap04vt_sensor *dev){
+    assert(locked&&dev==&slot.dev);dev->data.range=300;dev->data.range_status=0;
+}
+void gp2ap04vt_get_signal_data(struct gp2ap04vt_sensor *dev){assert(locked&&dev==&slot.dev);}
+void gp2ap04vt_clear_flag(struct gp2ap04vt_sensor *dev){assert(locked&&dev==&slot.dev);}
+int main(void){
+    ranging=true;slot.dev.data.offset_user=20;slot.dev.data.offset_0p1mm=30;
+    slot.dev.data.sensor_status=USER_OFFSET_CALIBRATION_DONE;clock_us=1000;
+    assert(!drv_gp2ap04vt_start_offs_cal(1)&&!locked&&!starts);
+    for(unsigned i=0;i<2;i++){
+        start_fail=true;restore_ok=(i==0);
+        /* Restore success cannot turn a failed calibration start into success. */
+        assert(!drv_gp2ap04vt_start_offs_cal(0));
+        assert(!slot.calibrating&&!locked&&starts==i+1&&stops==i+1&&restores==i+1);
+        assert(slot.dev.data.offset_user==20&&slot.dev.data.offset_0p1mm==30);
+        assert(slot.dev.data.sensor_status==USER_OFFSET_CALIBRATION_DONE);
+        assert(!drv_gp2ap04vt_cal_did_done(0,NULL));
+    }
+    start_fail=false;restore_ok=true;
+    assert(drv_gp2ap04vt_start_offs_cal(0)&&slot.calibrating&&!locked);
+    assert(!drv_gp2ap04vt_start_offs_cal(0)&&starts==3);
+    drv_gp2ap04vt_samp_t sample;
+    assert(drv_gp2ap04vt_read_slot(0,&sample)&&sample.calibrating&&!locked);
+    data_ready=true;clock_us=2000;
+    assert(drv_gp2ap04vt_read_slot(0,&sample)&&!sample.calibrating&&sample.calibrated&&!locked);
+    int32_t offset=0;assert(drv_gp2ap04vt_cal_did_done(0,&offset)&&offset==22&&!locked);
+    assert(!drv_gp2ap04vt_cal_did_done(0,&offset));
+    data_ready=false;assert(drv_gp2ap04vt_read_slot(0,&sample)&&sample.rdy&&!sample.new_frm&&!locked);
+    assert(!drv_gp2ap04vt_read_slot(1,&sample)&&!locked);
+    assert(!drv_gp2ap04vt_read_slot(0,NULL)&&!locked);
+    data_ready=true;
+    for(unsigned i=0;i<3;i++)assert(drv_gp2ap04vt_read_slot(0,&sample)&&sample.new_frm&&!locked);
+    assert(sample.distance_valid&&fabsf(sample.distance_mm-30.0F)<0.01F&&reads==6);
+    return 0;
+}
+"""
+with tempfile.TemporaryDirectory(prefix="tof-measurement-") as td:
+    d=Path(td)
+    (d/"app_log.h").write_text("#pragma once\nstatic inline void test_log(const char*t,const char*f,...){}\n"+"".join(f"#define APP_LOG{k}(...) do {{if(0) test_log(__VA_ARGS__);}} while(0)\n" for k in "EWDI"),encoding="utf-8")
+    (d/"probe.c").write_text(DRIVER_HARNESS,encoding="utf-8")
+    driver=C/"drivers/gp2ap04vt";exe=d/"probe.exe"
+    subprocess.run([cc,"-std=c11","-Wall","-Werror",
+                    *[f"-I{i}" for i in (d,driver,driver/"include",driver/"gp2ap04vt_api",C/"middleware/osal/include")],
+                    str(d/"probe.c"),str(driver/"drv_gp2ap04vt_measurement.c"),"-lm","-o",str(exe)],check=True,timeout=45)
+    subprocess.run([str(exe)],check=True,timeout=15)
+print("PASS: actual TOF measurement C with fake vendor I/O: failed calibration start never succeeds after restore, successful retry, one-shot result, locked poll and three-frame distance.")

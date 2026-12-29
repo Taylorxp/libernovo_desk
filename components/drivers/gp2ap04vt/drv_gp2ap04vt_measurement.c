@@ -176,7 +176,8 @@ static bool start_offs_cal_impl_(size_t slot)
     gp2ap04vt_perform_offset_calibration(dev);
     if (drv_gp2ap04vt_porting_failed()) {
         APP_LOGE(TAG, "Failed to start 20 mm offset calibration on sensor %u", (unsigned)(slot + 1U));
-        return restore_cal_state_(entry);
+        (void)restore_cal_state_(entry);
+        return false;
     }
 
     entry->calibrating    = true;

@@ -101,9 +101,9 @@
       }
     },
     "components/drivers/gp2ap04vt/drv_gp2ap04vt_measurement.c": {
-      "sha256": "65427e4674b525b949084d60b0bc9d454684305aa9d33b5fec048b13d56d6eff",
+      "sha256": "7e1a1349cf073928beac781600639d5773c28d52c6d97aee7d1adf397d83304a",
       "findings": {
-        "function:read_slot_impl_": "传感器测量依次检查槽、ranging 标记、硬件读写、状态和滤波；I²C 错误与无效距离需区分。 测距与校准轮询逻辑原样保留，单调微秒来源经 OSAL 映射到同一 ESP timer，原厂 API 未修改。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。 本轮：测距、校准与错误恢复本体未改；仅删无调用旁路缓存和便捷接口，read_slot 持锁调用、输出和日志有效性复位保持。"
+        "function:read_slot_impl_": "传感器测量依次检查槽、ranging 标记、硬件读写、状态和滤波；I²C 错误与无效距离需区分。 测距与校准轮询逻辑原样保留，单调微秒来源经 OSAL 映射到同一 ESP timer，原厂 API 未修改。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。 本轮：测距、校准与错误恢复本体未改；仅删无调用旁路缓存和便捷接口，read_slot 持锁调用、输出和日志有效性复位保持。 校准启动失败回滚不得谎报启动成功；真实 measurement C + vendor I/O 替身已复现及验证，read_slot_impl_ 本体不改。"
       }
     },
     "components/drivers/m0603/drv_m0603_config.c": {
