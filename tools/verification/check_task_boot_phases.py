@@ -279,7 +279,7 @@ with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
     exe = t/"boot.exe"
     src = [ROOT/"main/app_main.c", ROOT/"main/app_startup.c", C/"application/tasks/src/core/app_task_table.c", C/"application/tasks/src/core/app_task_owners.c"]
     subprocess.run([cc,"-std=c11","-Wall","-Werror",*[f"-I{x}" for x in inc],str(t/"boot.c"),*[str(x) for x in src],
-                    str(C/"application/tasks/src/core/app_task_manager.c"),str(C/"application/exchange/app_supervisor.c"),"-o",str(exe)],check=True,timeout=40)
+                    str(C/"application/tasks/src/core/app_task_manager.c"),str(C/"application/governance/app_supervisor.c"),"-o",str(exe)],check=True,timeout=40)
     for params in ([],["degraded"],["desk-uart-fail"],["desk-uart-fail","desk-service-fail"],
                    ["desk-uart-fail","pressure-adc-fail"],["desk-service-fail"],["pressure-adc-fail"],
                    ["console-fail"],["executor-fail"],["exchange-fail"],["console-fail","degraded"],

@@ -111,8 +111,8 @@ int main(void){
 with tempfile.TemporaryDirectory(prefix='od2-maintenance-') as f:
  t=Path(f);(t/'step.inc').write_text(reason+'\n'+entry+'\n'+close,encoding='utf8');(t/'h.c').write_text(H,encoding='utf8')
  cc=shutil.which('gcc') or shutil.which('clang');assert cc
- inc=[t,C/'application/exchange/include',C/'common/contracts/include',C/'middleware/ipc/include',C/'middleware/osal/include']
+ inc=[t,C/'application/exchange/include',C/'application/governance/include',C/'common/contracts/include',C/'middleware/ipc/include',C/'middleware/osal/include']
  exe=t/'h.exe'
- subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror',*[f'-I{x}' for x in inc],str(t/'h.c'),str(C/'application/exchange/app_maintenance.c'),str(C/'middleware/osal/src/osal_freertos.c'),'-lm','-o',str(exe)],check=True,timeout=40)
+ subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror',*[f'-I{x}' for x in inc],str(t/'h.c'),str(C/'application/governance/app_maintenance.c'),str(C/'middleware/osal/src/osal_freertos.c'),'-lm','-o',str(exe)],check=True,timeout=40)
  subprocess.run([str(exe)],check=True,timeout=10)
 print('PASS: production ordered maintenance eligibility and short-circuit; typed decision/revoke/shutdown, retained reason, stale tokens, explicit unspecified reason and close-until-release.')

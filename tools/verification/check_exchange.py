@@ -164,9 +164,9 @@ int main(void) {
     exe = tmp / "routes.exe"
     ex = ROOT / "components"
     subprocess.run([CC, "-std=c11", "-Wall", "-Werror", "-Wno-misleading-indentation",
-                    "-I", str(tmp), "-I", str(ex / "common/contracts/include"), "-I", str(ex / "application/exchange/include"),
+                    "-I", str(tmp), "-I", str(ex / "common/contracts/include"), "-I", str(ex / "application/exchange/include"), "-I", str(ex / "application/governance/include"),
                     "-I", str(ex / "middleware/ipc/include"), "-I", str(ex / "middleware/osal/include"),
                     str(ex / "middleware/osal/src/osal_freertos.c"), str(ex / "middleware/osal/src/osal_rtos_port.c"),
-                    str(ex / "application/exchange/app_exchange.c"),str(ex / "application/exchange/app_receipts.c"),str(ex / "application/exchange/app_trace.c"),str(ex / "application/exchange/app_maintenance.c"), str(src), "-o", str(exe)], check=True)
+                    str(ex / "application/exchange/app_exchange.c"),str(ex / "application/exchange/app_receipts.c"),str(ex / "application/exchange/app_trace.c"),str(ex / "application/governance/app_maintenance.c"), str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 print("OD2 production exchange host contract PASS: capacity, FIFO, isolation, ownership, stats and replay.")

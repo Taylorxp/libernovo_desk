@@ -4,6 +4,7 @@ set(APP_COMPONENT_PATHS
     components/application/core
     components/application/domain_services
     components/application/exchange
+    components/application/governance
     components/application/preferences
     components/application/tasks
     components/bsp

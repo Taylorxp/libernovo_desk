@@ -5,19 +5,20 @@ import re
 # key -> dependency layers which cannot call up into the product/control plane
 FORBIDDEN = {
     "access": {"core", "domain", "device", "driver", "runtime", "bsp"},
-    "core": {"access", "driver", "network", "runtime", "device", "exchange", "preferences", "bsp"},
-    "device": {"access", "core", "network", "runtime"},
-    "domain": {"access", "core", "network", "runtime", "driver", "bsp", "device", "exchange", "preferences"},
-    "network": {"access", "core", "device", "domain", "driver", "preferences", "runtime"},
+    "core": {"access", "driver", "network", "runtime", "device", "exchange", "preferences", "bsp", "governance"},
+    "device": {"access", "core", "network", "runtime", "governance"},
+    "domain": {"access", "core", "network", "runtime", "driver", "bsp", "device", "exchange", "preferences", "governance"},
+    "network": {"access", "core", "device", "domain", "driver", "preferences", "runtime", "governance"},
     "runtime": {"network", "driver", "bsp"},
-    "bsp": {"driver", "device", "core", "domain", "access", "network", "runtime", "preferences", "exchange"},
-    "driver": {"device", "core", "domain", "access", "network", "runtime", "preferences", "exchange"},
-    "middleware": {"core", "domain", "device", "driver", "access", "network", "runtime", "preferences", "exchange"},
-    "exchange": {"core", "domain", "device", "driver", "access", "network", "runtime", "preferences"},
-    "preferences": {"core", "domain", "device", "driver", "access", "network", "runtime"},
+    "bsp": {"driver", "device", "core", "domain", "access", "network", "runtime", "preferences", "exchange", "governance"},
+    "driver": {"device", "core", "domain", "access", "network", "runtime", "preferences", "exchange", "governance"},
+    "middleware": {"core", "domain", "device", "driver", "access", "network", "runtime", "preferences", "exchange", "governance"},
+    "exchange": {"core", "domain", "device", "driver", "access", "network", "runtime", "preferences", "governance"},
+    "governance": {"core", "domain", "device", "driver", "access", "network", "runtime", "preferences", "bsp"},
+    "preferences": {"core", "domain", "device", "driver", "access", "network", "runtime", "governance"},
 }
 GROUPS = {"application", "bsp", "common", "drivers", "hardware", "middleware", "services", "third_party"}
-APPLICATION = {"access", "core", "domain_services", "exchange", "preferences", "tasks"}
+APPLICATION = {"access", "core", "domain_services", "exchange", "governance", "preferences", "tasks"}
 PRIVATE = {"m0603b223_proto.h": "m0603", "app_contracts.h": "m0603",
            "jcb35n_proto.h": "jcb35n", "gp2ap04vt_logic.h": "gp2ap04vt",
            "gp2ap04vt_api.h": "gp2ap04vt", "gp2ap04vt_firmware.h": "gp2ap04vt",
@@ -29,7 +30,7 @@ ROLES = {"bsp": "bsp", "common": "common", "drivers": "driver", "hardware": "dev
 
 
 def portable_source(name):
-    return name in {"access", "core", "domain_services", "exchange", "preferences", "tasks", "contracts", "device", "main", "m0603", "gp2ap04vt", "jcb35n", "gn1650"}
+    return name in {"access", "core", "domain_services", "exchange", "governance", "preferences", "tasks", "contracts", "device", "main", "m0603", "gp2ap04vt", "jcb35n", "gn1650"}
 
 # Allow the C library (including the existing POSIX strings.h console ABI) and local interfaces,
 # rather than guessing SDK header prefixes. Conditional SDK includes are still product dependencies.
