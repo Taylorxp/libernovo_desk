@@ -382,3 +382,7 @@ USB status 新增 control.cycle 的 cycles、max_gap_ms、max_lateness_ms、max_
 | 6 应用工作者静态栈预算 | 34,816 | 34,816 | 0 |
 
 部分带非零初始化器的锁/数据在组合结构内迁入 .data，不表示增加同量运行时 RAM；比较静态 DRAM 合计而非单独 bss。可变静态对象数量变化与 RAM 字节并不成比例。队列、线程、资源和硬件配置未增加；完整 [状态归属报告](development/static_state_ownership.md)。以上数据不等于当前空闲堆或实际栈余量。
+
+## 反过度设计专项资源核对
+
+同一 ESP-IDF 6.0.3、正常 build 口径（60ab90a1 对比 08799c7e 代码修改）。app-only bin 944,592→944,144 B（-448），静态 DRAM 121,415→121,319 B（-96，来自无消费者 TOF 缓存）。IRAM 83,839 B、6 应用工作者、34,816 B 静态栈、22 组件/72 条直接依赖保持。1842 项有效 SDK 配置及分区表哈希不变。未测最低堆、栈余量或控制时延，不能从源码尺寸推断实际运行收益。[详细证据](development/lean_audit.md)。

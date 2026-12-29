@@ -39,7 +39,7 @@ OD2 是**单写者、事件驱动的分层控制架构**，而不是全局 Pub/S
 
 ![固定路由与停止配额：同一命令区内隔离配额，独立回执与 Mesh](diagrams/routes.svg)
 
-源码：[公开接口](../components/application/exchange/include/app_exchange.h)、[固定槽位和所有权](../components/application/exchange/app_exchange.c)、[回执记录](../components/application/exchange/app_receipts.c)。
+源码：[公开接口](../components/application/exchange/include/app_exchange.h)、[固定槽位和所有权](../components/application/exchange/app_exchange.c)、[回执记录](../components/application/exchange/app_receipts.c)。普通消费唯一入口为 `app_exchange_take_priority()`：急停优先、其余 FIFO，原仅供旧测试的非优先消费入口已删除；等待配置持久化或普通配额用尽时仍按 Control 调度使用独立停止接口。
 
 | 端点 | 生产者 → 消费者 | 容量 | 满、关闭、覆盖的语义 |
 |---|---|---|---|

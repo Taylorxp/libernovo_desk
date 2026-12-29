@@ -19,6 +19,7 @@
 | [验收矩阵](docs/VERIFICATION.md) | 哪些能在主机验证，哪些必须上板，怎样测并发尾延迟和栈/堆余量 |
 | [职责命名空间与产品身份边界](docs/development/module_naming.md) | 新文件、公开符号、任务名及兼容保留项 |
 | [静态状态与所有权](docs/development/static_state_ownership.md) | 逐模块上下文分组、原子/锁、初值及对象数量门禁 |
+| [反过度设计专项](docs/development/lean_audit.md) | 证据驱动精简、保留的边界及量化验收 |
 | [B 同源编码规范](docs/development/coding_style.md) | 自有 C/H 的命名、注释和格式；排版以 [.clang-format](.clang-format) 为准 |
 
 ## 构建与核查
@@ -30,7 +31,7 @@ Windows 在仓库根目录运行；使用已经安装的 ESP-IDF 6.0.3 工具链
 .\tools\windows\dev.cmd host
 ```
 
-`check` 针对本仓运行静态、格式与固件构建检查；`host` 运行主机回归（6923765 基线 36 套），包含真实 C 路径和无 SDK 的上层编译门禁，两者均不烧录、不监视串口或驱动实物。GitLab CI 仅手动验证，不发布；本次未触发。环境、单项入口和参数见[开发与交付门禁](docs/development/BUILD.md)及 [dev.ps1](tools/windows/dev.ps1)。`build/od2_new.bin` 是应用分区镜像，`build/factory.bin` 是包含多个区域的合并镜像，两者不可互换，也不能拿 B 的镜像交叉升级。布局见 [partitions.csv](partitions.csv)。
+`check` 针对本仓运行静态、格式与固件构建检查；`host` 运行主机回归（本轮 37 套），包含真实 C 路径和无 SDK 的上层编译门禁，两者均不烧录、不监视串口或驱动实物。GitLab CI 仅手动验证，不发布；本次未触发。环境、单项入口和参数见[开发与交付门禁](docs/development/BUILD.md)及 [dev.ps1](tools/windows/dev.ps1)。`build/od2_new.bin` 是应用分区镜像，`build/factory.bin` 是包含多个区域的合并镜像，两者不可互换，也不能拿 B 的镜像交叉升级。布局见 [partitions.csv](partitions.csv)。
 
 ## 代码入口
 
