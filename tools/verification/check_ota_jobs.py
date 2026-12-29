@@ -61,6 +61,8 @@ static const uint8_t payload[] = {65, 42, 13};
 static const uint8_t rid[] = "job.1";
 static unsigned calls(void) { return begins + chunks + finishes; }
 static void observe_unlocked(void) { assert(mux_depth == 0); }
+static bool boot_allowed;
+bool app_supervisor_ota_boot_allowed(void){observe_unlocked();return boot_allowed;}
 static void set_session(unsigned s) { generation=s; ble_ota_jobs_session_changed(s); }
 static desk_ble_message_t make_job(desk_ble_message_kind_t kind) {
     desk_ble_message_t m = {0};
@@ -189,6 +191,13 @@ int main(void) {
     assert(!ble_ota_jobs_submit(NULL,generation)); assert(!ble_ota_jobs_take(NULL));
     assert(!ble_ota_jobs_submit(&m,generation-1));
     m.request_id.data=NULL; assert(!ble_ota_jobs_submit(&m,generation));
+    const unsigned initial_kicks=kicks;
+    assert(!ble_ota_jobs_confirm() && kicks==initial_kicks);run();assert(!confirms);
+    /* Actual Direct successful state TX before boot approval must not arrange confirmation. */
+    int early;after_tx_.snapshot=&early;after_tx_.sampled_ms=1;
+    finish_tx(APP_TX_DONE,1);assert(last_state_json_==&early && !after_tx_.snapshot);
+    run();assert(!confirms);last_state_json_=NULL;last_delta_eval_ms_=0;deletes=0;
+    boot_allowed=true;
     assert(ble_ota_jobs_confirm()); assert(ble_ota_jobs_confirm()); assert(confirms==0); run(); assert(confirms==1);
     lease_wait=true;
     submit(DESK_BLE_MESSAGE_FIRMWARE_UPDATE_BEGIN);run();take_ota_reply();assert(rx_leased_&&!begins);
@@ -264,6 +273,7 @@ extern _Thread_local unsigned mux_depth;
 """, encoding="utf-8")
     (t / "app_status.h").write_text("#pragma once\ntypedef int app_status_t;\n#define APP_OK 0\n"
                                  "#define APP_ERR_INVALID_STATE 17\n#define APP_ERR_NOT_SUPPORTED 18\n#define APP_ERR_NOT_FINISHED 19\n#define APP_ERR_TIMEOUT 20\n", encoding="utf-8")
+    (t / "app_supervisor.h").write_text("#pragma once\n#include <stdbool.h>\nbool app_supervisor_ota_boot_allowed(void);\n", encoding="utf-8")
     (t / "reply.inc").write_text(reply_code + "\n", encoding="utf-8")
     (t / "test.c").write_text(HOST, encoding="utf-8")
     exe = t / "ota_jobs.exe"

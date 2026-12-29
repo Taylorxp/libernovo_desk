@@ -24,5 +24,5 @@ uint32_t ble_access_take_mesh_reset_success(void);
 app_status_t ble_access_request_unpair(void);
 /** 原子消费一次蓝牙电脑密钥删除成功提示。 */
 uint32_t ble_access_take_unpair_success(void);
-/** 确认当前 OTA 镜像已完成基础启动检查。 */
+/** @brief 仅核心启动许可开放后提交当前待验证镜像的确认。 */
 void ble_access_confirm_running_image(void);

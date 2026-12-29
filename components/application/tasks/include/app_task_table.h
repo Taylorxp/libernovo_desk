@@ -20,6 +20,8 @@ extern const app_task_table_t app_tasks;
 
 /** @brief 验证资源表并装配接入执行端口。 @return 表无效为 APP_ERR_INVALID_ARG，端口冲突为 APP_ERR_INVALID_STATE。 */
 app_status_t app_tasks_init(void);
+/** @brief 只读复核四个核心任务运行槽；不宣称反馈新鲜或已完成实机验收。 */
+bool app_tasks_core_workers_running(void);
 /** @brief 打印真实任务与工作池资源诊断。 */
 void app_tasks_print_diagnostics(void);
 /** @brief 每次调用检查任务健康并输出首次超时。 */

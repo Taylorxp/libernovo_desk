@@ -9,6 +9,7 @@ C = ROOT / "components"
 HARNESS = r"""
 #include <assert.h>
 #include <setjmp.h>
+#include <stdlib.h>
 #include <string.h>
 #include "app_task_table.h"
 #include "app_io_tasks.h"
@@ -36,7 +37,7 @@ static unsigned trace[32], count, failures[APP_COMPONENT_COUNT], observed;
 static uint32_t fake_ms;
 volatile unsigned lock_depth;
 static bool running[APP_TASK_COUNT], degraded,desk_uart_fail,desk_service_fail,pressure_adc_fail;
-static bool console_fail,executor_fail,exchange_fail;
+static bool console_fail,executor_fail,exchange_fail,control_fail,late_control_return,ble_fail;
 static unsigned summary;
 void test_log(const char *tag,const char *format,...){
     if(strcmp(tag,"app_startup"))return;
@@ -66,7 +67,11 @@ void app_motor_task_wake(void){}
 bool osal_worker_start(const osal_worker_t *w,osal_task_entry_t expected){assert(w->entry==expected&&!running[row_id(w)]);running[row_id(w)]=true;return true;}
 void osal_worker_join(const osal_worker_t *w){assert(running[row_id(w)]);running[row_id(w)]=false;}
 bool osal_worker_running(const osal_worker_t *worker){return running[row_id(worker)];}
-bool osal_worker_read_health(const osal_worker_t *worker,osal_worker_health_t *out){*out=(osal_worker_health_t){.running=running[row_id(worker)]};return true;}
+bool osal_worker_read_health(const osal_worker_t *worker,osal_worker_health_t *out){
+    const bool returned=late_control_return && row_id(worker)==APP_TASK_CONTROL && count && trace[count-1]==USB;
+    *out=(osal_worker_health_t){.running=running[row_id(worker)]&&!returned,.returned=returned};
+    return true;
+}
 bool osal_worker_is_current(const osal_worker_t *worker){(void)worker;return false;}
 bool osal_worker_check_health(const osal_worker_t *worker,uint32_t now){assert(now==0);assert(row_id(worker)==observed++);return false;}
 int64_t osal_now_us(void){return (int64_t)fake_ms*1000;}
@@ -123,19 +128,41 @@ void device_diagnostics_read(device_diagnostic_t *out){(void)out;}
 app_status_t app_control_register_console_commands(void (*diagnostics)(void),device_diag_read_t read_devices){
     assert(diagnostics==app_tasks_print_diagnostics&&read_devices==device_diagnostics_read);mark(CONTROL_CONSOLE);return console_fail?APP_ERR_NO_MEM:APP_OK;
 }
-app_status_t app_control_task_prepare(const osal_worker_t *w,pressure_read_t read){assert(read==pressure_device_read);return launch(w,APP_TASK_CONTROL,CONTROL,degraded)?APP_OK:APP_FAIL;}
+app_status_t app_control_task_prepare(const osal_worker_t *w,pressure_read_t read){assert(read==pressure_device_read);return launch(w,APP_TASK_CONTROL,CONTROL,degraded||control_fail)?APP_OK:APP_FAIL;}
 void app_control_request_stop(void){}
 void app_control_close_ingress(void){}
 app_status_t hand_controller_start(const keypad_port_t *port){assert(port==&fake_keypad);mark(HAND);return APP_OK;}
-app_status_t ble_access_start(void){mark(BLE);return APP_OK;}
+app_status_t ble_access_start(void){mark(BLE);return ble_fail?APP_FAIL:APP_OK;}
 app_status_t ble_access_register_console_commands(void){mark(BLE_CONSOLE);return APP_OK;}
 app_status_t tof_service_prepare(void){return launch(&app_task_table[APP_TASK_TOF].worker,APP_TASK_TOF,TOF,false)?APP_OK:APP_FAIL;}
 void tof_service_request_stop(void){}
 app_status_t d2_serial_protocol_register(void){mark(D2);return APP_OK;}
 app_status_t app_console_prepare(void){return launch(&app_task_table[APP_TASK_USB].worker,APP_TASK_USB,USB,false)?APP_OK:APP_FAIL;}
 void app_console_request_stop(void){}
-void ble_access_confirm_running_image(void){mark(CONFIRM);}
+void ble_access_confirm_running_image(void){assert(app_supervisor_ota_boot_allowed());mark(CONFIRM);}
+static int verify_gate(unsigned omitted,bool missing,bool workers){
+    /* Independent expected critical set; every step denied alone or omitted alone. */
+    const app_boot_step_t required[]={APP_BOOT_TASK_TABLE,APP_BOOT_EXCHANGE,APP_BOOT_FAST_POOL,
+        APP_BOOT_SLOW_POOL,APP_BOOT_STORAGE,APP_BOOT_PRESSURE_ADC,APP_BOOT_DESK_SERVICE,
+        APP_BOOT_TRAY_STORE,APP_BOOT_MOTOR_TASK,APP_BOOT_CONTROL_TASK,APP_BOOT_HAND};
+    bool blocked=!workers;
+    for(unsigned j=0;j<sizeof(required)/sizeof(*required);++j)if(omitted==required[j])blocked=true;
+    assert(!app_supervisor_ota_boot_allowed());
+    for(unsigned i=0;i<APP_BOOT_STEP_COUNT;++i){
+        if(i==omitted && missing)continue;
+        app_supervisor_record_step((app_boot_step_t)i,i==omitted?APP_FAIL:APP_OK);
+    }
+    assert(!app_supervisor_ota_boot_allowed()); /* even all evidence cannot open before boot completion */
+    assert(app_supervisor_finish_boot(workers)==!blocked);
+    assert(app_supervisor_ota_boot_allowed()==!blocked);
+    if(omitted<APP_BOOT_STEP_COUNT)app_supervisor_record_step((app_boot_step_t)omitted,APP_OK);
+    assert(app_supervisor_ota_boot_allowed()==!blocked); /* later telemetry cannot upgrade boot approval */
+    return 0;
+}
 int main(int argc,char **argv){
+    if(argc==4 && !strcmp(argv[1],"gate-step"))return verify_gate((unsigned)atoi(argv[2]),atoi(argv[3])!=0,true);
+    if(argc==2 && !strcmp(argv[1],"gate-workers"))return verify_gate(APP_BOOT_STEP_COUNT,false,false);
+    assert(!app_supervisor_ota_boot_allowed());
     for(int i=1;i<argc;i++){
         if(!strcmp(argv[i],"degraded"))degraded=true;
         else if(!strcmp(argv[i],"desk-uart-fail"))desk_uart_fail=true;
@@ -144,11 +171,14 @@ int main(int argc,char **argv){
         else if(!strcmp(argv[i],"console-fail"))console_fail=true;
         else if(!strcmp(argv[i],"executor-fail"))executor_fail=true;
         else if(!strcmp(argv[i],"exchange-fail"))exchange_fail=true;
+        else if(!strcmp(argv[i],"control-fail"))control_fail=true;
+        else if(!strcmp(argv[i],"late-control-return"))late_control_return=true;
+        else if(!strcmp(argv[i],"ble-fail"))ble_fail=true;
         else assert(0);
     }
     if(setjmp(done)==0){
         app_main();
-        assert(executor_fail && summary==3 && count==0 && observed==0);
+        assert(executor_fail && summary==3 && count==0 && observed==0 && !app_supervisor_ota_boot_allowed());
         assert(failures[APP_COMPONENT_SYSTEM]==1);
         app_boot_step_view_t table;
         assert(app_supervisor_step_snapshot(APP_BOOT_TASK_TABLE,&table)&&table.attempts==1);
@@ -157,11 +187,14 @@ int main(int argc,char **argv){
         return 0;
     }
     assert(!executor_fail);
-    assert(summary==(degraded||desk_uart_fail||desk_service_fail||pressure_adc_fail||console_fail||exchange_fail?2U:1U));
+    assert(summary==(degraded||desk_uart_fail||desk_service_fail||pressure_adc_fail||console_fail||exchange_fail||control_fail||late_control_return||ble_fail?2U:1U));
     const unsigned sequence[]={EXCHANGE,FAST,SLOW,STORE,PLATFORM,DESK,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,
                                CONTROL_CONSOLE,CONTROL,HAND,BLE,BLE_CONSOLE,TOF,D2,USB,CONFIRM};
     unsigned j=0;
+    const bool allow_confirmation=!(degraded||desk_service_fail||pressure_adc_fail||exchange_fail||control_fail||late_control_return);
+    assert(app_supervisor_ota_boot_allowed()==allow_confirmation);
     for(unsigned i=0;i<sizeof(sequence)/sizeof(*sequence);++i){
+        if(sequence[i]==CONFIRM && !allow_confirmation)continue;
         assert(j<count && trace[j++]==sequence[i]);
     }
     assert(j==count);
@@ -171,11 +204,12 @@ int main(int argc,char **argv){
         assert(failures[APP_COMPONENT_KEYBOARD_DRIVER]==1 && failures[APP_COMPONENT_KEYBOARD]==1 &&
                failures[APP_COMPONENT_SYSTEM]==2);
     }else{
-        for(unsigned i=0;i<APP_TASK_COUNT;++i)assert(running[i]);
+        for(unsigned i=0;i<APP_TASK_COUNT;++i)assert(running[i]==!(control_fail&&i==APP_TASK_CONTROL));
         for(unsigned i=0;i<APP_COMPONENT_COUNT;++i){
             const unsigned expected=i==APP_COMPONENT_DESK?(unsigned)desk_service_fail:
                 (i==APP_COMPONENT_PLATFORM?(unsigned)(desk_uart_fail||pressure_adc_fail):
-                 (i==APP_COMPONENT_SYSTEM?(unsigned)exchange_fail:0U));
+                 (i==APP_COMPONENT_SYSTEM?(unsigned)exchange_fail+(unsigned)control_fail:
+                  (i==APP_COMPONENT_BLE?(unsigned)ble_fail:0U)));
             assert(failures[i]==expected);
         }
     }
@@ -199,8 +233,8 @@ int main(int argc,char **argv){
     assert(app_supervisor_step_snapshot(APP_BOOT_CONTROL_CONSOLE,&control_console)&&control_console.attempts==1);
     assert(app_supervisor_step_snapshot(APP_BOOT_CONTROL_TASK,&control_task)&&control_task.attempts==1);
     assert(control_console.current_error==(console_fail?APP_ERR_NO_MEM:APP_OK));
-    assert(control_task.current_error==(degraded?APP_FAIL:APP_OK));
-    if(console_fail && !degraded)assert(running[APP_TASK_CONTROL]);
+    assert(control_task.current_error==((degraded||control_fail)?APP_FAIL:APP_OK));
+    if(console_fail && !degraded && !control_fail)assert(running[APP_TASK_CONTROL]);
     if(degraded){
         assert(snapshot.failed_mask & (1U<<APP_COMPONENT_SYSTEM));
         assert(snapshot.failed_mask & (1U<<APP_COMPONENT_KEYBOARD));
@@ -214,7 +248,7 @@ int main(int argc,char **argv){
         assert(!app_supervisor_component_ready(APP_COMPONENT_SYSTEM)); /* independent Control failure remains */
         app_supervisor_record_step(APP_BOOT_CONTROL_TASK,APP_OK);
         assert(app_supervisor_component_ready(APP_COMPONENT_SYSTEM));
-    }else assert(app_supervisor_component_ready(APP_COMPONENT_SYSTEM)==!exchange_fail);
+    }else assert(app_supervisor_component_ready(APP_COMPONENT_SYSTEM)==!(exchange_fail||control_fail));
     assert(app_task_table_stop_group(&app_tasks,APP_TASK_GROUP_APPLICATION));
     assert(app_task_table_stop_group(&app_tasks,APP_TASK_GROUP_BACKGROUND));
     for(unsigned i=0;i<APP_TASK_COUNT;++i)assert(!running[i]);
@@ -234,6 +268,11 @@ with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
                     str(C/"application/tasks/src/core/app_task_manager.c"),str(C/"application/exchange/app_supervisor.c"),"-o",str(exe)],check=True,timeout=40)
     for params in ([],["degraded"],["desk-uart-fail"],["desk-uart-fail","desk-service-fail"],
                    ["desk-uart-fail","pressure-adc-fail"],["desk-service-fail"],["pressure-adc-fail"],
-                   ["console-fail"],["executor-fail"],["exchange-fail"],["console-fail","degraded"]):
+                   ["console-fail"],["executor-fail"],["exchange-fail"],["console-fail","degraded"],
+                   ["control-fail"],["late-control-return"],["ble-fail"]):
         subprocess.run([str(exe),*params],check=True,timeout=10)
-print("PASS: real app_main + owner adapters + phase table; normal/degraded/halted boot, isolated console failure, exchange failure, desk retry and retained independent platform failure evidence; no device execution.")
+    for step in range(25):
+        for missing in ("0","1"):
+            subprocess.run([str(exe),"gate-step",str(step),missing],check=True,timeout=10)
+    subprocess.run([str(exe),"gate-workers"],check=True,timeout=10)
+print("PASS: real app_main + boot approval; 14 boot scenarios and 51 individual failed/missing-step/worker gate cases; normal/degraded/halted boot and desk retry; no device execution.")

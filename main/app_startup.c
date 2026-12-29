@@ -107,9 +107,11 @@ bool app_startup_start(void)
     ready &= start_control();
     ready &= start_access();
 
-    /* 保留原产品的降级镜像确认策略；确认提交不等于 SDK 已确认。 */
-    ble_access_confirm_running_image();
-    if (ready && boot_steps_ready())
+    /* 在最终 owner 证据与运行槽通过之后才开放确认；非关键接入故障仍可降级。 */
+    const bool workers_running = app_tasks_core_workers_running();
+    if (app_supervisor_finish_boot(workers_running))
+        ble_access_confirm_running_image();
+    if (ready && workers_running && boot_steps_ready())
         APP_LOGI(TAG, "Startup complete");
     else
         APP_LOGW(TAG, "Startup complete in degraded mode; see diag boot");

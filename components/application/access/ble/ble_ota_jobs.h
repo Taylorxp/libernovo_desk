@@ -32,5 +32,5 @@ bool ble_ota_jobs_take(ble_ota_reply_t *reply);
 void ble_ota_jobs_session_changed(uint32_t session);
 /** @brief 使排队请求失败；已进入 SDK 的请求不强制中断，后续由后台清理活跃传输。 */
 void ble_ota_jobs_abort(void);
-/** @brief 合并启动验证请求；true 仅表示已安排，不代表 SDK 已确认当前镜像。 */
+/** @brief 仅启动许可开放后合并验证请求；true 仅表示已安排，不代表 SDK 已确认当前镜像。 */
 bool ble_ota_jobs_confirm(void);

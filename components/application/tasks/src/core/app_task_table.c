@@ -137,6 +137,19 @@ app_status_t app_tasks_init(void)
     return app_work_pool_attach_access() ? APP_OK : APP_ERR_INVALID_STATE;
 }
 
+/** @brief 在所有启动阶段结束后复核核心任务实际运行槽，而不是只依据创建返回。 */
+bool app_tasks_core_workers_running(void)
+{
+    static const app_task_role_t required[] = { APP_TASK_FAST, APP_TASK_BACKGROUND, APP_TASK_MOTOR, APP_TASK_CONTROL };
+    for (size_t i = 0U; i < sizeof(required) / sizeof(required[0]); ++i) {
+        osal_worker_health_t health;
+        if (!osal_worker_read_health(&app_task_table[required[i]].worker, &health) || !health.running ||
+            health.returned || health.expired)
+            return false;
+    }
+    return true;
+}
+
 void app_tasks_supervise(uint32_t now_ms)
 {
     const uint32_t faults = app_task_table_check_health(&app_tasks, now_ms);

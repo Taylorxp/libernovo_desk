@@ -216,8 +216,10 @@ uint32_t ble_access_take_mesh_reset_success(void)
 
 void ble_access_confirm_running_image(void)
 {
+    if (!app_supervisor_ota_boot_allowed())
+        return;
     if (!ble_ota_jobs_confirm()) {
-        /* 未启动 BLE 后台时仍保留原机型的降级启动确认策略。 */
+        /* 核心启动已通过、BLE 后台不可用时由启动上下文确认；writer 仍检查许可。 */
         ble_ota_confirm_running();
     }
 }

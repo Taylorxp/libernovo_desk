@@ -8,6 +8,7 @@
 
 #include "app_log.h"
 #include "app_maintenance.h"
+#include "app_supervisor.h"
 #include "ble_ota_port.h"
 #include "desk_ble_frame.h"
 #include "storage_backend.h"
@@ -196,10 +197,10 @@ bool ble_ota_active(void)
     return ota_.lease != 0U && !ota_.committed;
 }
 
-/** @brief 仅在 SDK 标记待确认时执行自证，元数据异常不更改现有批准策略。 */
+/** @brief 所有路径统一检查本代启动许可及 SDK 待确认态；元数据异常不更改 SDK 确认结果。 */
 void ble_ota_confirm_running(void)
 {
-    if (!ble_ota_port_pending_verify()) {
+    if (!app_supervisor_ota_boot_allowed() || !ble_ota_port_pending_verify()) {
         return;
     }
     const int error = ble_ota_port_mark_valid();

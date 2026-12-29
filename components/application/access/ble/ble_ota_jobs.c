@@ -4,6 +4,7 @@
  */
 #include "ble_ota_jobs.h"
 #include "app_access_executor.h"
+#include "app_supervisor.h"
 #include "ble_ota_internal.h"
 #include "osal_api.h"
 #include <string.h>
@@ -193,6 +194,8 @@ void ble_ota_jobs_abort(void)
 
 bool ble_ota_jobs_confirm(void)
 {
+    if (!app_supervisor_ota_boot_allowed())
+        return false;
     osal_critical_enter(&lock_);
     const bool open = job_.open;
     if (open) {

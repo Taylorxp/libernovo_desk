@@ -139,7 +139,8 @@ enum {F_NONE,F_BEGIN,F_SHA,F_WRITE,F_UPDATE,F_HASH,F_END,F_BOOT,F_QUERY,F_QUERY_
 typedef struct { uint8_t confirmed; char id[65], version[65]; } ota_metadata_t;
 static ota_metadata_t durable, staged;
 static unsigned metadata_open_attempts, metadata_writes[3], metadata_commit_attempts;
-static int fail;static bool moving,pending,has_part=true;
+static int fail;static bool moving,pending,has_part=true,boot_allowed;
+bool app_supervisor_ota_boot_allowed(void){return boot_allowed;}
 static unsigned begin,write_calls,hashabort,aborts,boots,marks,metadata;
 static esp_partition_t partition={16};
 static unsigned nvs_step;
@@ -295,6 +296,9 @@ static void cold_confirm(const char *mode){
     assert(!strcmp(durable.id,"u1") && !strcmp(durable.version,"v1"));
     assert(!ble_ota_active() && lease_phase==APP_MAINTENANCE_IDLE);
     pending=true;
+    ble_ota_confirm_running(); /* before/failed boot, no SDK mark or writes */
+    assert(pending && !marks && !metadata_open_attempts && !durable.confirmed);
+    boot_allowed=true;
     ble_ota_confirm_running();
     const bool query_failure=fail>=F_QUERY && fail<=F_QUERY_UNSUPPORTED;
     const bool sdk_failure=query_failure || fail==F_MARK;

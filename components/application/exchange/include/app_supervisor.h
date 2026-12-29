@@ -51,6 +51,13 @@ void app_supervisor_record_step(app_boot_step_t step, app_status_t error);
 const char *app_supervisor_step_name(app_boot_step_t step);
 /** @brief 复制步骤证据；未尝试时 attempts 为零。 */
 bool app_supervisor_step_snapshot(app_boot_step_t step, app_boot_step_view_t *view);
+/** @brief 启动结束后由组合根一次性评估 OTA 确认许可；不是运动或硬件安全验收。
+ * @param core_workers_running 核心执行器均有运行中的任务槽。
+ * @return 所有必要启动步骤和执行器通过；可提交镜像确认请求。
+ */
+bool app_supervisor_finish_boot(bool core_workers_running);
+/** @brief 本启动代的确认许可。默认拒绝；不等于 SDK 已确认。 */
+bool app_supervisor_ota_boot_allowed(void);
 /** @brief 独立运行组件状态（如 Mesh），不覆盖启动步骤。 */
 void app_supervisor_record(app_component_t component, app_status_t error);
 /** @brief 原 ABI 组件状态，由各独立步骤聚合。 */
