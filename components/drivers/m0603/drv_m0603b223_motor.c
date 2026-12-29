@@ -915,6 +915,126 @@ static void log_motor_current_feedback(uint32_t now_ms)
 }
 
 /** @brief 根据有效反馈更新电机状态。 */
+/** @brief 统一消费控制响应中的单个反馈槽（消除 1/2 槽重复分支）。 */
+static void apply_control_feedback_slot(uint8_t type, int16_t raw, uint32_t now_ms)
+{
+    if (type == M0603B223_PROTO_FEEDBACK_SPEED) {
+        /* 保留实际速度回帧时刻，供上层确认物理停车。 */
+        motor_.telemetry.speed_raw           = raw;
+        motor_.telemetry.velocity_sampled_ms = now_ms;
+    } else if (type == M0603B223_PROTO_FEEDBACK_IQ_CURRENT) {
+        update_iq_current_sample(raw, now_ms);
+    } else if (type == M0603B223_PROTO_FEEDBACK_BUS_CURRENT) {
+        update_bus_current_sample(raw, now_ms);
+    } else if (type == M0603B223_PROTO_FEEDBACK_POSITION) {
+        motor_.telemetry.control_position_raw = raw;
+    }
+}
+
+/** @brief 处理模式查询/设置回帧，更新使能、模式就绪与故障锁存。 */
+static void accept_mode_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t now_ms)
+{
+    const bool was_enabled = motor_.telemetry.motor_enabled;
+    if (feedback->mode != UINT8_MAX) {
+        motor_.telemetry.mode = feedback->mode;
+    }
+    motor_.telemetry.motor_enabled = feedback->motor_enabled;
+    /* 只由真实模式反馈确认失能，不能用本地清标志冒充电机已经停止使能。 */
+    if (motor_.homing.phase == MOTOR_HOMING_FAILED && !feedback->motor_enabled &&
+        motor_.control.mode_switch_phase != MODE_SWITCH_IDLE) {
+        motor_.control.mode_switch_phase = MODE_SWITCH_IDLE;
+        APP_LOGI(TAG, "Homing recovery motor disabled confirmed; waiting for GPIO41");
+    }
+    motor_.telemetry.mode_ready = motor_.control.mode_switch_phase == MODE_SWITCH_CONFIRMED &&
+                                  motor_.telemetry.motor_enabled &&
+                                  motor_.telemetry.mode == (uint8_t)motor_.control.desired_mode;
+    const bool planned_mode_disable = motor_.control.mode_switch_phase == MODE_SWITCH_DISABLING ||
+                                      motor_.control.mode_switch_phase == MODE_SWITCH_DELAY ||
+                                      motor_.control.mode_switch_phase == MODE_SWITCH_ENABLING ||
+                                      motor_.control.mode_switch_phase == MODE_SWITCH_MODE;
+    if (was_enabled && !motor_.telemetry.motor_enabled && !planned_mode_disable) {
+        reset_config_sync_state();
+    }
+    if (!was_enabled && motor_.telemetry.motor_enabled) {
+        motor_.control.mode_retry_count     = 0U;
+        motor_.control.last_mode_command_ms = now_ms - MODE_COMMAND_RETRY_MS;
+    }
+    const bool ignore_stall     = should_ignore_stall_fault(feedback->fault_code);
+    motor_.telemetry.fault_code = ignore_stall ? 0U : feedback->fault_code;
+    if (feedback->fault_code != 0U && !ignore_stall) {
+        latch_motor_fault(feedback->fault_code);
+    }
+}
+
+/** @brief 处理位置反馈帧并换算限幅逻辑行程。 */
+static void accept_position_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t now_ms)
+{
+    const bool ignore_stall = should_ignore_stall_fault(feedback->fault_code);
+    if (feedback->fault_code != 0U && !ignore_stall) {
+        latch_motor_fault(feedback->fault_code);
+        return;
+    }
+    update_position_raw(feedback, now_ms);
+    if (motor_.position.origin_valid) {
+        const int64_t logical_ticks = motor_.position.origin_ticks - motor_.position.raw_ticks;
+        int64_t       position      = logical_ticks * MICROMETERS_PER_REVOLUTION / POSITION_SCALE;
+        if (position < 0) {
+            position = 0;
+        } else if (position > TRAVEL_UM) {
+            position = TRAVEL_UM;
+        }
+        motor_.telemetry.position_um = (int32_t)position;
+    } else {
+        motor_.telemetry.position_um = -1;
+    }
+    motor_.telemetry.origin_valid = motor_.position.origin_valid;
+    motor_.telemetry.fault_code   = ignore_stall ? 0U : feedback->fault_code;
+}
+
+/** @brief 处理控制指令反馈帧（温度、双反馈槽及故障锁存）。 */
+static void accept_control_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t now_ms)
+{
+    motor_.telemetry.control_valid = true;
+    /* 回零停稳确认按实际控制反馈时间推进，普通缓存读取不会增加样本数。 */
+    motor_.comm.last_control_feedback_ms = now_ms;
+    motor_.telemetry.temperature_c       = feedback->temperature_c;
+    apply_control_feedback_slot(motor_.comm.last_feedback_1_type, feedback->feedback_1_raw, now_ms);
+    apply_control_feedback_slot(motor_.comm.last_feedback_2_type, feedback->feedback_2_raw, now_ms);
+    const bool ignore_stall = should_ignore_stall_fault(feedback->fault_code);
+    if (feedback->fault_code != 0U && !ignore_stall) {
+        latch_motor_fault(feedback->fault_code);
+        return;
+    }
+    motor_.telemetry.fault_code = ignore_stall ? 0U : feedback->fault_code;
+}
+
+/** @brief 处理速度 PI 查询与写入回帧。 */
+static void accept_speed_pi_frame(const m0603b223_proto_telemetry_t *feedback)
+{
+    const uint8_t selector = feedback->speed_pi_selector;
+    const bool    integral = (selector & 0x01U) != 0U;
+    const uint8_t segment  = (uint8_t)((selector - SPEED_PI_SELECTOR_BASE) / 2U);
+    if (feedback->command == M0603B223_PROTO_CMD_QUERY_SPEED_PI) {
+        if (segment < SPEED_PI_SEGMENT_COUNT) {
+            if (integral) {
+                motor_.tuning.speed_i[segment] = feedback->speed_pi_value;
+            } else {
+                motor_.tuning.speed_p[segment] = feedback->speed_pi_value;
+            }
+            motor_.tuning.received_mask |= (uint16_t)(1U << (2U * segment + (integral ? 0U : 1U)));
+        }
+        return;
+    }
+    if (selector >= SPEED_PI_SELECTOR_BASE && selector < SPEED_PI_SELECTOR_BASE + SPEED_PI_SEGMENT_COUNT * 2U) {
+        m0603_config_sync_accept(&motor_.config_sync, selector);
+        if (integral) {
+            motor_.tuning.speed_i[segment] = feedback->speed_pi_value;
+        } else {
+            motor_.tuning.speed_p[segment] = feedback->speed_pi_value;
+        }
+    }
+}
+
 static void accept_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t now_ms)
 {
     const bool was_online        = motor_.telemetry.online;
@@ -925,121 +1045,28 @@ static void accept_frame(const m0603b223_proto_telemetry_t *feedback, uint32_t n
         motor_.control.mode_failed          = false;
         motor_.control.last_mode_command_ms = now_ms - MODE_COMMAND_RETRY_MS;
     }
-    if (feedback->command == M0603B223_PROTO_CMD_SET_ID_RESPONSE) {
-        const bool ignore_stall = should_ignore_stall_fault(feedback->fault_code);
-        if (feedback->fault_code != 0U && !ignore_stall) {
+    switch (feedback->command) {
+    case M0603B223_PROTO_CMD_SET_ID_RESPONSE:
+        if (feedback->fault_code != 0U && !should_ignore_stall_fault(feedback->fault_code)) {
             latch_motor_fault(feedback->fault_code);
         }
-    } else if (
-        feedback->command == M0603B223_PROTO_CMD_QUERY_MODE || feedback->command == M0603B223_PROTO_CMD_SET_MODE) {
-        const bool was_enabled = motor_.telemetry.motor_enabled;
-        if (feedback->mode != UINT8_MAX) {
-            motor_.telemetry.mode = feedback->mode;
-        }
-        motor_.telemetry.motor_enabled = feedback->motor_enabled;
-        /* 只由真实模式反馈确认失能，不能用本地清标志冒充电机已经停止使能。 */
-        if (motor_.homing.phase == MOTOR_HOMING_FAILED && !feedback->motor_enabled &&
-            motor_.control.mode_switch_phase != MODE_SWITCH_IDLE) {
-            motor_.control.mode_switch_phase = MODE_SWITCH_IDLE;
-            APP_LOGI(TAG, "Homing recovery motor disabled confirmed; waiting for GPIO41");
-        }
-        motor_.telemetry.mode_ready = motor_.control.mode_switch_phase == MODE_SWITCH_CONFIRMED &&
-                                      motor_.telemetry.motor_enabled &&
-                                      motor_.telemetry.mode == (uint8_t)motor_.control.desired_mode;
-        const bool planned_mode_disable = motor_.control.mode_switch_phase == MODE_SWITCH_DISABLING ||
-                                          motor_.control.mode_switch_phase == MODE_SWITCH_DELAY ||
-                                          motor_.control.mode_switch_phase == MODE_SWITCH_ENABLING ||
-                                          motor_.control.mode_switch_phase == MODE_SWITCH_MODE;
-        if (was_enabled && !motor_.telemetry.motor_enabled && !planned_mode_disable) {
-            reset_config_sync_state();
-        }
-        if (!was_enabled && motor_.telemetry.motor_enabled) {
-            motor_.control.mode_retry_count     = 0U;
-            motor_.control.last_mode_command_ms = now_ms - MODE_COMMAND_RETRY_MS;
-        }
-        const bool ignore_stall     = should_ignore_stall_fault(feedback->fault_code);
-        motor_.telemetry.fault_code = ignore_stall ? 0U : feedback->fault_code;
-        if (feedback->fault_code != 0U && !ignore_stall) {
-            latch_motor_fault(feedback->fault_code);
-        }
-    } else if (feedback->command == M0603B223_PROTO_CMD_FEEDBACK) {
-        const bool ignore_stall = should_ignore_stall_fault(feedback->fault_code);
-        if (feedback->fault_code != 0U && !ignore_stall) {
-            latch_motor_fault(feedback->fault_code);
-            return;
-        }
-        update_position_raw(feedback, now_ms);
-        if (motor_.position.origin_valid) {
-            const int64_t logical_ticks = motor_.position.origin_ticks - motor_.position.raw_ticks;
-            int64_t       position      = logical_ticks * MICROMETERS_PER_REVOLUTION / POSITION_SCALE;
-            if (position < 0) {
-                position = 0;
-            } else if (position > TRAVEL_UM) {
-                position = TRAVEL_UM;
-            }
-            motor_.telemetry.position_um = (int32_t)position;
-        } else {
-            motor_.telemetry.position_um = -1;
-        }
-        motor_.telemetry.origin_valid = motor_.position.origin_valid;
-        motor_.telemetry.fault_code   = ignore_stall ? 0U : feedback->fault_code;
-    } else if (feedback->command == M0603B223_PROTO_CMD_CONTROL) {
-        motor_.telemetry.control_valid = true;
-        /* 回零停稳确认按实际控制反馈时间推进，普通缓存读取不会增加样本数。 */
-        motor_.comm.last_control_feedback_ms = now_ms;
-        motor_.telemetry.temperature_c       = feedback->temperature_c;
-        if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_SPEED) {
-            /* 保留实际速度回帧时刻，供上层确认物理停车。 */
-            motor_.telemetry.speed_raw           = feedback->feedback_1_raw;
-            motor_.telemetry.velocity_sampled_ms = now_ms;
-        } else if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_IQ_CURRENT) {
-            update_iq_current_sample(feedback->feedback_1_raw, now_ms);
-        } else if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_BUS_CURRENT) {
-            update_bus_current_sample(feedback->feedback_1_raw, now_ms);
-        } else if (motor_.comm.last_feedback_1_type == M0603B223_PROTO_FEEDBACK_POSITION) {
-            motor_.telemetry.control_position_raw = feedback->feedback_1_raw;
-        }
-        if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_SPEED) {
-            motor_.telemetry.speed_raw           = feedback->feedback_2_raw;
-            motor_.telemetry.velocity_sampled_ms = now_ms;
-        } else if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_IQ_CURRENT) {
-            update_iq_current_sample(feedback->feedback_2_raw, now_ms);
-        } else if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_BUS_CURRENT) {
-            update_bus_current_sample(feedback->feedback_2_raw, now_ms);
-        } else if (motor_.comm.last_feedback_2_type == M0603B223_PROTO_FEEDBACK_POSITION) {
-            motor_.telemetry.control_position_raw = feedback->feedback_2_raw;
-        }
-        const bool ignore_stall = should_ignore_stall_fault(feedback->fault_code);
-        if (feedback->fault_code != 0U && !ignore_stall) {
-            latch_motor_fault(feedback->fault_code);
-            return;
-        }
-        motor_.telemetry.fault_code = ignore_stall ? 0U : feedback->fault_code;
-    } else if (feedback->command == M0603B223_PROTO_CMD_QUERY_SPEED_PI) {
-        const uint8_t selector = feedback->speed_pi_selector;
-        const bool    integral = (selector & 0x01U) != 0U;
-        const uint8_t segment  = (uint8_t)((selector - SPEED_PI_SELECTOR_BASE) / 2U);
-        if (segment < SPEED_PI_SEGMENT_COUNT) {
-            if (integral) {
-                motor_.tuning.speed_i[segment] = feedback->speed_pi_value;
-            } else {
-                motor_.tuning.speed_p[segment] = feedback->speed_pi_value;
-            }
-            motor_.tuning.received_mask |= (uint16_t)(1U << (2U * segment + (integral ? 0U : 1U)));
-        }
-    } else if (
-        feedback->command == M0603B223_PROTO_CMD_WRITE_SPEED_PI &&
-        feedback->speed_pi_selector >= SPEED_PI_SELECTOR_BASE &&
-        feedback->speed_pi_selector < SPEED_PI_SELECTOR_BASE + SPEED_PI_SEGMENT_COUNT * 2U) {
-        const uint8_t selector = feedback->speed_pi_selector;
-        const bool    integral = (selector & 0x01U) != 0U;
-        const uint8_t segment  = (uint8_t)((selector - SPEED_PI_SELECTOR_BASE) / 2U);
-        m0603_config_sync_accept(&motor_.config_sync, selector);
-        if (integral) {
-            motor_.tuning.speed_i[segment] = feedback->speed_pi_value;
-        } else {
-            motor_.tuning.speed_p[segment] = feedback->speed_pi_value;
-        }
+        break;
+    case M0603B223_PROTO_CMD_QUERY_MODE:
+    case M0603B223_PROTO_CMD_SET_MODE:
+        accept_mode_frame(feedback, now_ms);
+        break;
+    case M0603B223_PROTO_CMD_FEEDBACK:
+        accept_position_frame(feedback, now_ms);
+        break;
+    case M0603B223_PROTO_CMD_CONTROL:
+        accept_control_frame(feedback, now_ms);
+        break;
+    case M0603B223_PROTO_CMD_QUERY_SPEED_PI:
+    case M0603B223_PROTO_CMD_WRITE_SPEED_PI:
+        accept_speed_pi_frame(feedback);
+        break;
+    default:
+        break;
     }
 }
 
