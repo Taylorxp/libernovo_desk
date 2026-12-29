@@ -32,12 +32,12 @@ HARNESS = r"""
 #include "storage_backend.h"
 
 enum {EXCHANGE,FAST,SLOW,STORE,PLATFORM,DESK,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,CONTROL_CONSOLE,
-      CONTROL,HAND,BLE,BLE_CONSOLE,TOF,D2,USB,CONFIRM};
+      CONTROL,HAND,BLE,BLE_CONSOLE,TOF,D2,USB,CONFIRM,TASK_PREPARE,CONSOLE_BIND,DESK_STOP};
 static unsigned trace[32], count, failures[APP_COMPONENT_COUNT], observed;
 static uint32_t fake_ms;
 volatile unsigned lock_depth;
 static bool running[APP_TASK_COUNT], degraded,desk_uart_fail,desk_service_fail,pressure_adc_fail;
-static bool console_fail,executor_fail,exchange_fail,control_fail,late_control_return,ble_fail;
+static bool console_fail,executor_fail,exchange_fail,control_fail,late_control_return,ble_fail,storage_fail;
 static unsigned summary;
 void test_log(const char *tag,const char *format,...){
     if(strcmp(tag,"app_startup"))return;
@@ -64,7 +64,12 @@ void app_main(void);
 RUN(app_work_pool_fast_run) RUN(app_work_pool_slow_run) RUN(app_motor_task_run)
 RUN(app_control_run) RUN(app_tof_task_run) RUN(app_usb_task_run)
 void app_motor_task_wake(void){}
-bool osal_worker_start(const osal_worker_t *w,osal_task_entry_t expected){assert(w->entry==expected&&!running[row_id(w)]);running[row_id(w)]=true;return true;}
+static const unsigned prepared_prefix[]={PLATFORM,STORE,EXCHANGE,CONSOLE_BIND,DESK,TASK_PREPARE};
+bool osal_worker_start(const osal_worker_t *w,osal_task_entry_t expected){
+    assert(count>=sizeof(prepared_prefix)/sizeof(*prepared_prefix) && !memcmp(trace,prepared_prefix,sizeof(prepared_prefix)));
+    assert(!executor_fail && w->entry==expected&&!running[row_id(w)]);
+    running[row_id(w)]=true;return true;
+}
 void osal_worker_join(const osal_worker_t *w){assert(running[row_id(w)]);running[row_id(w)]=false;}
 bool osal_worker_running(const osal_worker_t *worker){return running[row_id(worker)];}
 bool osal_worker_read_health(const osal_worker_t *worker,osal_worker_health_t *out){
@@ -85,7 +90,7 @@ bool app_work_pool_fast_prepare(const osal_worker_t *w){return launch(w,APP_TASK
 bool app_work_pool_prepare(const osal_worker_t *w){return launch(w,APP_TASK_BACKGROUND,SLOW,false);}
 bool app_work_pool_can_stop(const osal_worker_t *w){(void)w;return true;}
 bool app_work_pool_request_stop(const osal_worker_t *w){(void)w;return true;}
-app_status_t storage_backend_start(void){mark(STORE);return APP_OK;}
+app_status_t storage_backend_start(void){mark(STORE);return storage_fail?APP_FAIL:APP_OK;}
 bsp_platform_init_result_t bsp_platform_init(void){
     mark(PLATFORM);return (bsp_platform_init_result_t){.desk_uart=!desk_uart_fail,.tray_uart=true,.limit_gpio=true,.pressure_adc=!pressure_adc_fail,.tray_bridge=true};
 }
@@ -95,6 +100,7 @@ const desk_port_t *desk_device(void){return &fake_desk;}
 const keypad_port_t *keypad_device(void){return &fake_keypad;}
 bool pressure_device_read(pressure_sample_t *sample){(void)sample;return false;}
 app_status_t desk_service_start(const desk_port_t *port){assert(port==&fake_desk);mark(DESK);return desk_service_fail?APP_FAIL:APP_OK;}
+void desk_service_stop(void){mark(DESK_STOP);}
 static const keyboard_service_driver_t dummy;
 const keyboard_service_driver_t *tray_device_driver(void (*wake)(void)){
     assert(wake==app_motor_task_wake);mark(ADAPTER);return &dummy;
@@ -106,17 +112,17 @@ void keyboard_service_stop(void){}
 void tray_device_release(void){}
 void app_work_pool_kick(void){}
 static bool bound;
-bool app_work_pool_enable(app_work_slot_t id){assert(id==APP_WORK_TRAY_STORE&&!bound);bound=true;return true;}
+bool app_work_pool_enable(app_work_slot_t id){assert(id==APP_WORK_TRAY_STORE&&!bound&&running[APP_TASK_BACKGROUND]);bound=true;return true;}
 void app_work_pool_unbind(app_work_slot_t id){assert(id==APP_WORK_TRAY_STORE&&bound);bound=false;}
 bool tray_device_store_start(void (*wake)(void)){assert(wake==app_work_pool_kick&&bound);return true;}
 void tray_device_store_stop(void){assert(!bound);}
 void app_tasks_print_diagnostics(void){}
 void app_tasks_supervise_forever(void){app_tasks_supervise(0);osal_delay_ticks(1000);}
-bool app_work_pool_attach_access(void){return !executor_fail;}
+bool app_work_pool_attach_access(void){mark(TASK_PREPARE);return !executor_fail;}
 void app_control_release(void){}
 void tof_service_release(void){}
 void app_console_release(void){}
-bool app_console_bind_transport(const app_console_transport_t *port){assert(port&&port->start&&port->stop&&port->read&&port->write);return true;}
+bool app_console_bind_transport(const app_console_transport_t *port){assert(port&&port->start&&port->stop&&port->read&&port->write);mark(CONSOLE_BIND);return true;}
 app_status_t bsp_serial_port_start(void){return APP_OK;}
 void bsp_serial_port_stop(void){}
 int bsp_serial_port_read_bytes(void *buf,uint32_t n,uint32_t t){(void)buf;(void)n;(void)t;return 0;}
@@ -179,12 +185,15 @@ int main(int argc,char **argv){
         else if(!strcmp(argv[i],"control-fail"))control_fail=true;
         else if(!strcmp(argv[i],"late-control-return"))late_control_return=true;
         else if(!strcmp(argv[i],"ble-fail"))ble_fail=true;
+        else if(!strcmp(argv[i],"storage-fail"))storage_fail=true;
         else assert(0);
     }
     if(setjmp(done)==0){
         app_main();
-        assert(executor_fail && summary==3 && count==0 && observed==0 && !app_supervisor_ota_boot_allowed());
-        assert(failures[APP_COMPONENT_SYSTEM]==1);
+        assert(executor_fail && summary==3 && observed==0 && !app_supervisor_ota_boot_allowed());
+        assert(count==sizeof(prepared_prefix)/sizeof(*prepared_prefix)+1U && !memcmp(trace,prepared_prefix,sizeof(prepared_prefix)));
+        assert(trace[count-1]==DESK_STOP);
+        assert(failures[APP_COMPONENT_SYSTEM]==1+(unsigned)exchange_fail);
         app_boot_step_view_t table;
         assert(app_supervisor_step_snapshot(APP_BOOT_TASK_TABLE,&table)&&table.attempts==1);
         assert(table.current_error==APP_ERR_INVALID_STATE);
@@ -192,11 +201,11 @@ int main(int argc,char **argv){
         return 0;
     }
     assert(!executor_fail);
-    assert(summary==(degraded||desk_uart_fail||desk_service_fail||pressure_adc_fail||console_fail||exchange_fail||control_fail||late_control_return||ble_fail?2U:1U));
-    const unsigned sequence[]={EXCHANGE,FAST,SLOW,STORE,PLATFORM,DESK,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,
+    assert(summary==(degraded||desk_uart_fail||desk_service_fail||pressure_adc_fail||console_fail||exchange_fail||control_fail||late_control_return||ble_fail||storage_fail?2U:1U));
+    const unsigned sequence[]={PLATFORM,STORE,EXCHANGE,CONSOLE_BIND,DESK,TASK_PREPARE,FAST,SLOW,ADAPTER,MOTOR,MOTOR_CONSOLE,FOLLOW,
                                CONTROL_CONSOLE,CONTROL,HAND,BLE,BLE_CONSOLE,TOF,D2,USB,CONFIRM};
     unsigned j=0;
-    const bool allow_confirmation=!(degraded||desk_service_fail||pressure_adc_fail||exchange_fail||control_fail||late_control_return);
+    const bool allow_confirmation=!(degraded||desk_service_fail||pressure_adc_fail||exchange_fail||control_fail||late_control_return||storage_fail);
     assert(app_supervisor_ota_boot_allowed()==allow_confirmation);
     for(unsigned i=0;i<sizeof(sequence)/sizeof(*sequence);++i){
         if(sequence[i]==CONFIRM && !allow_confirmation)continue;
@@ -214,7 +223,7 @@ int main(int argc,char **argv){
             const unsigned expected=i==APP_COMPONENT_DESK?(unsigned)desk_service_fail:
                 (i==APP_COMPONENT_PLATFORM?(unsigned)(desk_uart_fail||pressure_adc_fail):
                  (i==APP_COMPONENT_SYSTEM?(unsigned)exchange_fail+(unsigned)control_fail:
-                  (i==APP_COMPONENT_BLE?(unsigned)ble_fail:0U)));
+                  (i==APP_COMPONENT_BLE?(unsigned)ble_fail:(i==APP_COMPONENT_STORAGE?(unsigned)storage_fail:0U))));
             assert(failures[i]==expected);
         }
     }
@@ -274,10 +283,11 @@ with tempfile.TemporaryDirectory(prefix="od2-boot-phases-") as folder:
     for params in ([],["degraded"],["desk-uart-fail"],["desk-uart-fail","desk-service-fail"],
                    ["desk-uart-fail","pressure-adc-fail"],["desk-service-fail"],["pressure-adc-fail"],
                    ["console-fail"],["executor-fail"],["exchange-fail"],["console-fail","degraded"],
-                   ["control-fail"],["late-control-return"],["ble-fail"]):
+                   ["control-fail"],["late-control-return"],["ble-fail"],["storage-fail"],
+                   ["executor-fail","desk-service-fail","pressure-adc-fail"]):
         subprocess.run([str(exe),*params],check=True,timeout=10)
     for step in range(25):
         for missing in ("0","1"):
             subprocess.run([str(exe),"gate-step",str(step),missing],check=True,timeout=10)
     subprocess.run([str(exe),"gate-workers"],check=True,timeout=10)
-print("PASS: real app_main + boot approval; 14 boot scenarios and 51 individual failed/missing-step/worker gate cases; normal/degraded/halted boot and desk retry; no device execution.")
+print("PASS: real app_main + boot approval; 16 boot scenarios and 51 individual failed/missing-step/worker gate cases; normal/degraded/halted boot and desk retry; no device execution.")

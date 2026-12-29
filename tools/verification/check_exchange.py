@@ -33,6 +33,10 @@ int main(void) {
     assert(app_maintenance_decide_reason(next,APP_MAINT_REASON_UNSPECIFIED)&&!app_maintenance_granted(next));app_maintenance_release(next);
     app_command_t x={.type=APP_CMD_STATE_QUERY},y={0};
     app_route_stats_t stats;
+    /* Board preflight emits fault evidence before Exchange is initialized; closed route must refuse safely. */
+    app_component_fault_event_t early_boot_fault={.os_error=77};
+    assert(!app_exchange_fault(&early_boot_fault));
+    app_exchange_statistics(APP_ENDPOINT_DIRECT,&stats);assert(stats.closed==1);
     assert(app_exchange_start()); assert(!app_exchange_command(&x));
     app_observation_t view={.desk={.height_mm=700},.desk_valid=true,.keyboard_valid=true,
           .keyboard={.position_mm=14.5f},.follow_valid=true,.hand_saved_gear=2,.hand_save_sequence=9,.keyboard_max_mm=225};

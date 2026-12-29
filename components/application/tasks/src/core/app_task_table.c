@@ -130,7 +130,7 @@ const app_task_table_t app_tasks = { .rows              = app_task_table,
                                      .state             = &lifecycle_,
                                      .before_stop_group = app_task_owner_close_group };
 
-app_status_t app_tasks_init(void)
+app_status_t app_tasks_prepare(void)
 {
     if (!app_task_table_validate(&app_tasks))
         return APP_ERR_INVALID_ARG;

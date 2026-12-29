@@ -25,15 +25,13 @@ static const app_console_transport_t console_transport_ = { .start = bsp_serial_
                                                             .read  = bsp_serial_port_read_bytes,
                                                             .write = bsp_serial_port_write_binary };
 
-/** @brief 建立传输、静态交换、共享执行资源与存储。 @return 共享任务阶段成功。 */
-static bool start_foundation(void)
+/** @brief BSP 预检之后准备存储、静态交换和传输；不创建应用工作者。 */
+static void start_foundation(void)
 {
+    app_supervisor_record_step(APP_BOOT_STORAGE, storage_backend_start());
+    app_supervisor_record_step(APP_BOOT_EXCHANGE, app_exchange_start() ? APP_OK : APP_FAIL);
     app_supervisor_record_step(
         APP_BOOT_CONSOLE_TRANSPORT, app_console_bind_transport(&console_transport_) ? APP_OK : APP_FAIL);
-    app_supervisor_record_step(APP_BOOT_EXCHANGE, app_exchange_start() ? APP_OK : APP_FAIL);
-    const bool ready = app_task_table_start_phase(&app_tasks, APP_TASK_PHASE_POOLS);
-    app_supervisor_record_step(APP_BOOT_STORAGE, storage_backend_start());
-    return ready;
 }
 
 /** @brief 板级独立预检保留具体失败和平台汇总；BSP 不依赖 Supervisor。 */
@@ -50,14 +48,6 @@ static void start_platform(void)
     app_supervisor_record_step(APP_BOOT_TRAY_BRIDGE, result.tray_bridge ? APP_OK : APP_FAIL);
     app_supervisor_record_step(APP_BOOT_LIMIT_GPIO, result.limit_gpio ? APP_OK : APP_FAIL);
     app_supervisor_record_step(APP_BOOT_PRESSURE_ADC, result.pressure_adc ? APP_OK : APP_FAIL);
-}
-
-/** @brief 先准备板级和桌轴，再经任务表准备小桌板通信。 @return 电机任务阶段成功。 */
-static bool start_devices(void)
-{
-    start_platform();
-    app_supervisor_record_step(APP_BOOT_DESK_SERVICE, desk_service_start(desk_device()));
-    return app_task_table_start_phase(&app_tasks, APP_TASK_PHASE_MOTOR);
 }
 
 /** @brief 注册小桌板终端、准备随动和控制。 @return Control 任务阶段成功。 */
@@ -95,15 +85,21 @@ static bool boot_steps_ready(void)
 
 bool app_startup_start(void)
 {
-    const app_status_t status = app_tasks_init();
+    start_platform();
+    start_foundation();
+    app_supervisor_record_step(APP_BOOT_DESK_SERVICE, desk_service_start(desk_device()));
+
+    const app_status_t status = app_tasks_prepare();
     app_supervisor_record_step(APP_BOOT_TASK_TABLE, status);
     if (status != APP_OK) {
+        /* 尚未创建任何应用任务；关闭已经准备的桌轴服务，不执行小桌板上电。 */
+        desk_service_stop();
         APP_LOGE(TAG, "Startup halted: task assembly failed");
         return false;
     }
 
-    bool ready = start_foundation();
-    ready &= start_devices();
+    bool ready = app_task_table_start_phase(&app_tasks, APP_TASK_PHASE_POOLS);
+    ready &= app_task_table_start_phase(&app_tasks, APP_TASK_PHASE_MOTOR);
     ready &= start_control();
     ready &= start_access();
 

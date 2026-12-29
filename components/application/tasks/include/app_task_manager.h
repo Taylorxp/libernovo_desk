@@ -11,8 +11,8 @@ typedef enum app_task_group {
 } app_task_group_t;
 
 typedef enum app_task_phase {
-    APP_TASK_PHASE_POOLS,   /**< 静态交换就绪，尚未开放池客户端。 */
-    APP_TASK_PHASE_MOTOR,   /**< 平台、存储和桌面服务初始化已尝试。 */
+    APP_TASK_PHASE_POOLS,   /**< BSP、存储、交换、桌轴准备已尝试；尚未开放池客户端。 */
+    APP_TASK_PHASE_MOTOR,   /**< 两个池启动已尝试；慢池供小桌板配置使用。 */
     APP_TASK_PHASE_CONTROL, /**< 电机和随动服务已尝试初始化。 */
     APP_TASK_PHASE_TOF,     /**< 控制、手控和 BLE 接入已尝试初始化。 */
     APP_TASK_PHASE_USB,     /**< 诊断命令和 D2 协议均已注册或报告失败。 */
