@@ -158,7 +158,7 @@ with tempfile.TemporaryDirectory(prefix="od2-diagnostic-console-") as td:
     inc=[t,C/"application/tasks/src/io_tasks",*C.rglob("include")]
     src=[C/"application/access/diagnostics/app_control_console.c",C/"application/access/diagnostics/app_diagnostic_console.c",C/"application/access/diagnostics/app_trace_console.c",C/"application/access/diagnostics/app_control_diagnostic_console.c",
          C/"hardware/device/device_diagnostics.c",C/"application/tasks/src/core/app_task_diagnostics.c",
-         C/"common/contracts/app_contracts_legacy.c"]
+         C/"common/contracts/app_level_mapping.c"]
     exe=t/"diag.exe"
     subprocess.run([cc,"-std=c11","-Wall","-Wextra","-Werror",*[f"-I{x}" for x in inc],str(t/"h.c"),
                     *[str(x) for x in src],"-lm","-o",str(exe)],check=True,timeout=40)

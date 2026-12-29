@@ -19,7 +19,7 @@ FORBIDDEN = {
 }
 GROUPS = {"application", "bsp", "common", "drivers", "hardware", "middleware", "services", "third_party"}
 APPLICATION = {"access", "core", "domain_services", "exchange", "governance", "preferences", "tasks"}
-PRIVATE = {"m0603b223_proto.h": "m0603", "app_contracts.h": "m0603",
+PRIVATE = {"m0603b223_proto.h": "m0603", "m0603_calibration.h": "m0603",
            "jcb35n_proto.h": "jcb35n", "gp2ap04vt_logic.h": "gp2ap04vt",
            "gp2ap04vt_api.h": "gp2ap04vt", "gp2ap04vt_firmware.h": "gp2ap04vt",
            "ble_mesh_protocol.h": "access", "desk_ble_wire.h": "desk_ble_protocol"}

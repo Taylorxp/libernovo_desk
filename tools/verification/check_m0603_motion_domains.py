@@ -19,7 +19,7 @@ H=r'''
 #include "m0603_motion.h"
 #include "m0603_mode.h"
 #include "m0603_config_sync.h"
-#include "app_contracts.h"
+#include "m0603_calibration.h"
 #include "app_log.h"
 #include "constants.inc"
 static const char *TAG="test";
@@ -125,7 +125,7 @@ P = """
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "app_contracts.h"
+#include "m0603_calibration.h"
 #include "app_log.h"
 #include "m0603_assist.h"
 #include "m0603_config_sync.h"
@@ -264,7 +264,7 @@ PUBLISH = r"""
 #include "osal_api.h"
 #include "tray_device.h"
 #include "drv_m0603_link.h"
-#include "app_contracts.h"
+#include "m0603_calibration.h"
 #include "app_log.h"
 #include "m0603_assist.h"
 #include "m0603_config_sync.h"

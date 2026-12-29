@@ -243,7 +243,7 @@ with tempfile.TemporaryDirectory(prefix="od2-core-extension-") as folder:
     inc=[t,C/"application/core/include",C/"application/domain_services/include",C/"application/exchange/include",
          C/"common/contracts/include",C/"middleware/osal/include",C/"middleware/ipc/include"]
     src=[*sorted((C/"application/core").glob("*.c")),*sorted((C/"application/domain_services").glob("*.c")),
-         C/"common/contracts/app_contracts_legacy.c",C/"application/exchange/app_exchange.c",C/"application/exchange/app_receipts.c",C/"application/exchange/app_trace.c",
+         C/"common/contracts/app_level_mapping.c",C/"application/exchange/app_exchange.c",C/"application/exchange/app_receipts.c",C/"application/exchange/app_trace.c",
          C/"middleware/osal/src/osal_freertos.c",C/"middleware/osal/src/osal_rtos_port.c"]
     exe=t/"core.exe"
     # GCC host reports the legacy pressure diagnostic ternary signedness (ESP compiler uses different flags).

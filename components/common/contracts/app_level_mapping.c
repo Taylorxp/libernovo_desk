@@ -1,5 +1,5 @@
 /**
- * @file app_contracts_legacy.c
+ * @file app_level_mapping.c
  * @brief 实现契约层中跨模块共用的纯换算函数。
  */
 #include "app_product_limits.h"

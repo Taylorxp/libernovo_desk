@@ -1,5 +1,5 @@
 /**
- * @file app_contracts.h
+ * @file m0603_calibration.h
  * @brief 为复用旧 M0603B223 驱动提供最小板级标定常量。
  */
 #pragma once

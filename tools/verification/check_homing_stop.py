@@ -77,6 +77,6 @@ with tempfile.TemporaryDirectory(prefix='od2-homing-') as folder:
  assert cc
  inc=[t,C/'drivers/m0603',*C.rglob('include')]
  exe=t/'h.exe'
- subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable',*[f'-I{x}' for x in inc],str(t/'h.c'),str(C/'drivers/m0603/m0603_link_mailbox.c'),str(C/'application/domain_services/keyboard_service.c'),str(C/'common/contracts/app_contracts_legacy.c'),'-lm','-o',str(exe)],check=True,timeout=40)
+ subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable',*[f'-I{x}' for x in inc],str(t/'h.c'),str(C/'drivers/m0603/m0603_link_mailbox.c'),str(C/'application/domain_services/keyboard_service.c'),str(C/'common/contracts/app_level_mapping.c'),'-lm','-o',str(exe)],check=True,timeout=40)
  subprocess.run([str(exe)],check=True,timeout=10)
 print('PASS: real keyboard homing-stop latch and mailbox overwrite/urgent barriers.')

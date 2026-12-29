@@ -1,7 +1,7 @@
 /** @file m0603_feedback.c @brief 位置多圈解卷只拥有原始坐标，不直接重启或下发运动。 */
 #include "m0603_feedback.h"
-#include "app_contracts.h"
 #include "app_log.h"
+#include "m0603_calibration.h"
 
 #define POSITION_TOLERANCE_UM        800
 #define POSITION_FEEDBACK_MAX_GAP_MS 120U

@@ -238,7 +238,7 @@ with tempfile.TemporaryDirectory(prefix="od2-usb-d2-") as td:
                     *[f"-I{d}" for d in includes], str(tmp / "test.c"), str(ROOT / "components/application/tasks/src/core/app_task_table.c"),
                     str(sources / "middleware/osal/src/osal_worker.c"), str(sources / "application/tasks/src/core/app_task_manager.c"),
                     str(sources / "application/access/diagnostics/d2_serial_protocol.c"), str(sources / "application/tasks/src/io_tasks/app_usb_task.c"),
-                    str(sources / "common/contracts/app_contracts_legacy.c"), "-o", str(exe)], check=True)
+                    str(sources / "common/contracts/app_level_mapping.c"), "-o", str(exe)], check=True)
     result = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15)
     if result.returncode:
         raise SystemExit(result.stderr or f"USB/D2 host fixture exited {result.returncode}")

@@ -1,7 +1,7 @@
 /** @file m0603_motion.c @brief 目标速度曲线和停稳状态推进，不访问 UART/GPIO。 */
 #include "m0603_motion.h"
-#include "app_contracts.h"
 #include "app_log.h"
+#include "m0603_calibration.h"
 
 #define TARGET_TOLERANCE_UM          1000
 #define POSITION_CREEP_MIN_SPEED_RAW 60

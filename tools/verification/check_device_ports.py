@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix="od2-tray-fact-") as folder:
     inc=[t,*C.rglob('include')]
     exe=t/'tray.exe'
     subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable',*[f'-I{x}' for x in inc],str(t/'h.c'),
-        str(C/'hardware/device/m0603_device_adapter.c'),str(C/'common/contracts/app_contracts_legacy.c'),
+        str(C/'hardware/device/m0603_device_adapter.c'),str(C/'common/contracts/app_level_mapping.c'),
         '-lm','-o',str(exe)],check=True,timeout=40)
     subprocess.run([str(exe)],check=True,timeout=10)
 print('PASS: concrete M0603 idle-mode mapping exactly preserves existing mode confirmation across moving/fault states; raw diagnostics unchanged.')

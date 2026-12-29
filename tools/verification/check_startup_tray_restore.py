@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix='od2-startup-restore-') as folder:
  cc=shutil.which('gcc') or shutil.which('clang');assert cc
  inc=[t,C/'application/core',*C.rglob('include')]
  exe=t/'h.exe'
- files=[C/'application/core/app_control_settings.c',C/'application/core/command_traits.c',C/'application/domain_services/keyboard_service.c',C/'common/contracts/app_contracts_legacy.c']
+ files=[C/'application/core/app_control_settings.c',C/'application/core/command_traits.c',C/'application/domain_services/keyboard_service.c',C/'common/contracts/app_level_mapping.c']
  subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable',*[f'-I{x}' for x in inc],str(t/'h.c'),*[str(f) for f in files],'-lm','-o',str(exe)],check=True,timeout=45)
  subprocess.run([str(exe)],check=True,timeout=15)
 print('PASS: real Keyboard WAIT_READY/homing/stop/ready and Core deferred restore; blocked gates, bounded retries, user supersession, no NVS or motion output.')

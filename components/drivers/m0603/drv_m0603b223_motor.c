@@ -6,11 +6,11 @@
 
 #include "osal_api.h"
 
-#include "app_contracts.h"
 #include "app_log.h"
 #include "bsp_tray.h"
 #include "drv_m0603_config.h"
 #include "m0603_assist.h"
+#include "m0603_calibration.h"
 #include "m0603_config_sync.h"
 #include "m0603_feedback.h"
 #include "m0603_homing.h"
