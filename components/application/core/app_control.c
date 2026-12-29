@@ -585,50 +585,161 @@ static app_status_t dispatch_command(const app_command_t *command)
     return APP_ERR_NOT_SUPPORTED;
 }
 
-/* 统一准入、幂等和输出续接。 */
-static bool execute_command(const app_command_t *command, bool publish)
+/** 准入裁决分类：隔离门禁判断与回执/分发副作用。 */
+typedef struct control_admission {
+    enum {
+        CONTROL_ADMIT_NULL = 0,
+        CONTROL_ADMIT_DISPATCH,
+        CONTROL_ADMIT_HISTORY_CONFLICT,
+        CONTROL_ADMIT_HISTORY_REPLAY,
+        CONTROL_ADMIT_REJECT,
+        CONTROL_ADMIT_SETTING_CURRENT,
+        CONTROL_ADMIT_RESERVED_GEAR_NOOP,
+        CONTROL_ADMIT_PREWRITE,
+        CONTROL_ADMIT_SAVE_ONLY,
+    } kind;
+    enum {
+        CONTROL_WARN_NONE = 0,
+        CONTROL_WARN_HOMING,
+        CONTROL_WARN_PRESSURE,
+    } warn;
+    app_status_t                     status;
+    uint32_t                         os_error;
+    control_command_history_entry_t *history;
+    bool                             log_motion_ready;
+} control_admission_t;
+
+/** @brief 校验小桌板定位/回零命令所需的在线、故障与原点前提。 */
+static bool admit_keyboard_ready(const app_command_t *command, uint32_t *os_error)
+{
+    if (command->type != APP_CMD_KEYBOARD_POSITION && command->type != APP_CMD_KEYBOARD_HOME) {
+        return true;
+    }
+    keyboard_service_snapshot_t keyboard = { 0 };
+    (void)keyboard_service_snapshot(&keyboard);
+    if (!keyboard.online || keyboard.homing_failed) {
+        *os_error = keyboard.homing_failed ? APP_ERROR_KEYBOARD_FAULT : APP_ERROR_KEYBOARD_NOT_HOMED;
+        return false;
+    }
+    if (command->type == APP_CMD_KEYBOARD_POSITION && !keyboard.origin_valid) {
+        *os_error = APP_ERROR_KEYBOARD_NOT_HOMED;
+        return false;
+    }
+    return true;
+}
+
+/** @brief 查验命令历史是否命中同标识冲突或可重放记录。 */
+static bool admit_history_check(const app_command_t *command, control_admission_t *out)
+{
+    control_command_history_entry_t *history = prv_find_command_history(command);
+    if (history == NULL) {
+        return false;
+    }
+    if (history->fingerprint != prv_command_fingerprint(command)) {
+        *out = (control_admission_t){
+            .kind     = CONTROL_ADMIT_HISTORY_CONFLICT,
+            .status   = APP_ERR_INVALID_STATE,
+            .os_error = APP_ERROR_COMMAND_ID_CONFLICT,
+        };
+        return true;
+    }
+    *out = (control_admission_t){ .kind = CONTROL_ADMIT_HISTORY_REPLAY, .history = history };
+    return true;
+}
+
+/** @brief 严格按既有优先级执行命令准入校验；除首次就绪日志标记外无外部副作用。 */
+static control_admission_t admit_command(const app_command_t *command)
 {
     if (command == NULL) {
-        return false;
+        return (control_admission_t){ .kind = CONTROL_ADMIT_NULL };
     }
-    control_command_history_entry_t *history = prv_find_command_history(command);
-    if (history != NULL) {
-        if (history->fingerprint != prv_command_fingerprint(command)) {
-            if (publish) {
-                publish_result(command, APP_ERR_INVALID_STATE, APP_ERROR_COMMAND_ID_CONFLICT);
-            }
-            APP_LOGW(
-                TAG, "Command rejected: request id reused with different payload type=%u", (unsigned)command->type);
-            return false;
-        }
-        if (publish) {
-            replay_command_result(command, history);
-        }
-        APP_LOGI(TAG, "Duplicate command returned from history type=%u", (unsigned)command->type);
-        return false;
+    control_admission_t hit = { 0 };
+    if (admit_history_check(command, &hit)) {
+        return hit;
     }
-    const uint32_t now_ms = control_runtime_.io->now_ms();
     if (control_runtime_.maintenance_active && command->type != APP_CMD_STATE_QUERY && !app_command_is_stop(command)) {
-        if (publish)
-            publish_result(command, APP_ERR_INVALID_STATE, APP_ERROR_BUSY);
-        return false;
+        return (control_admission_t){ .kind     = CONTROL_ADMIT_REJECT,
+                                      .status   = APP_ERR_INVALID_STATE,
+                                      .os_error = APP_ERROR_BUSY };
     }
     if (command->type != APP_CMD_STATE_QUERY && !app_command_is_stop(command) && keyboard_service_is_homing()) {
-        if (publish) {
-            publish_result(command, APP_ERR_INVALID_STATE, APP_ERROR_HOMING_IN_PROGRESS);
-        }
-        APP_LOGW(TAG, "Command rejected during homing calibration type=%u", (unsigned)command->type);
-        return false;
+        return (control_admission_t){
+            .kind     = CONTROL_ADMIT_REJECT,
+            .status   = APP_ERR_INVALID_STATE,
+            .os_error = APP_ERROR_HOMING_IN_PROGRESS,
+            .warn     = CONTROL_WARN_HOMING,
+        };
     }
     const app_setting_plan_t setting_plan = app_control_settings_plan(&settings_, command);
     if (setting_plan == APP_SETTING_CURRENT) {
+        return (control_admission_t){ .kind = CONTROL_ADMIT_SETTING_CURRENT };
+    }
+    if (is_reserved_gear_command(command)) {
+        return (control_admission_t){ .kind = CONTROL_ADMIT_RESERVED_GEAR_NOOP };
+    }
+    /* 压力膜保护进行中拒绝新的运动命令；停止命令放行并请求取消回升。 */
+    if (pressure_guard_blocks_command(command)) {
+        return (control_admission_t){
+            .kind     = CONTROL_ADMIT_REJECT,
+            .status   = APP_ERR_INVALID_STATE,
+            .os_error = APP_ERROR_PRESSURE_PROTECTION,
+            .warn     = CONTROL_WARN_PRESSURE,
+        };
+    }
+    const command_traits_t *traits = command_traits(command->type);
+    const bool is_guarded_motion   = (traits->flags & APP_TRAIT_DESK_READY) != 0U && !app_command_is_stop(command);
+    if (is_guarded_motion && !desk_motion_ready()) {
+        return (control_admission_t){ .kind     = CONTROL_ADMIT_REJECT,
+                                      .status   = APP_ERR_INVALID_STATE,
+                                      .os_error = APP_ERROR_BUSY };
+    }
+    bool log_motion_ready = false;
+    if (is_guarded_motion && (traits->flags & APP_TRAIT_DESK_MOTION) && !control_runtime_.motion_ready_logged) {
+        control_runtime_.motion_ready_logged = true;
+        log_motion_ready                     = true;
+    }
+    uint32_t keyboard_error = APP_ERROR_NONE;
+    if (!admit_keyboard_ready(command, &keyboard_error)) {
+        return (control_admission_t){
+            .kind             = CONTROL_ADMIT_REJECT,
+            .status           = APP_ERR_INVALID_STATE,
+            .os_error         = keyboard_error,
+            .log_motion_ready = log_motion_ready,
+        };
+    }
+    if (traits->flags & APP_TRAIT_PREWRITE) {
+        return (control_admission_t){ .kind = CONTROL_ADMIT_PREWRITE, .log_motion_ready = log_motion_ready };
+    }
+    if (setting_plan == APP_SETTING_SAVE_ONLY) {
+        return (control_admission_t){ .kind = CONTROL_ADMIT_SAVE_ONLY, .log_motion_ready = log_motion_ready };
+    }
+    return (control_admission_t){ .kind = CONTROL_ADMIT_DISPATCH, .log_motion_ready = log_motion_ready };
+}
+
+/** @brief 统一处理非普通分发结果（历史重放、拒绝回执、预写持久化与补写续接）。 */
+static void handle_non_dispatch_decision(
+    const app_command_t *command, const control_admission_t *decision, bool publish, uint32_t now_ms)
+{
+    switch (decision->kind) {
+    case CONTROL_ADMIT_HISTORY_CONFLICT:
+        if (publish) {
+            publish_result(command, decision->status, decision->os_error);
+        }
+        APP_LOGW(TAG, "Command rejected: request id reused with different payload type=%u", (unsigned)command->type);
+        return;
+    case CONTROL_ADMIT_HISTORY_REPLAY:
+        if (publish) {
+            replay_command_result(command, decision->history);
+        }
+        APP_LOGI(TAG, "Duplicate command returned from history type=%u", (unsigned)command->type);
+        return;
+    case CONTROL_ADMIT_SETTING_CURRENT:
         if (publish) {
             publish_result_only(command, APP_OK, APP_ERROR_NONE);
         }
         APP_LOGI(TAG, "Duplicate setting ignored type=%u value=%ld", (unsigned)command->type, (long)command->int_value);
-        return false;
-    }
-    if (is_reserved_gear_command(command)) {
+        return;
+    case CONTROL_ADMIT_RESERVED_GEAR_NOOP: {
         control_operation_t noop = { 0 };
         begin_operation(&noop, command, now_ms);
         if (publish) {
@@ -636,49 +747,19 @@ static bool execute_command(const app_command_t *command, bool publish)
         }
         finish_operation(&noop, APP_OK, APP_ERROR_NONE);
         APP_LOGD(TAG, "Gear 4 reserved no-op");
-        return false;
+        return;
     }
-    /* 压力膜保护进行中拒绝新的运动命令；停止命令放行并请求取消回升。 */
-    if (pressure_guard_blocks_command(command)) {
+    case CONTROL_ADMIT_REJECT:
         if (publish) {
-            publish_result(command, APP_ERR_INVALID_STATE, APP_ERROR_PRESSURE_PROTECTION);
+            publish_result(command, decision->status, decision->os_error);
         }
-        APP_LOGW(TAG, "Command blocked by pressure protection type=%u", (unsigned)command->type);
-        return false;
-    }
-    const command_traits_t *traits = command_traits(command->type);
-    const bool is_guarded_motion   = (traits->flags & APP_TRAIT_DESK_READY) != 0U && !app_command_is_stop(command);
-    if (is_guarded_motion && !desk_motion_ready()) {
-        if (publish) {
-            publish_result(command, APP_ERR_INVALID_STATE, APP_ERROR_BUSY);
+        if (decision->warn == CONTROL_WARN_HOMING) {
+            APP_LOGW(TAG, "Command rejected during homing calibration type=%u", (unsigned)command->type);
+        } else if (decision->warn == CONTROL_WARN_PRESSURE) {
+            APP_LOGW(TAG, "Command blocked by pressure protection type=%u", (unsigned)command->type);
         }
-        return false;
-    }
-    /* 桌面服务首次可受理时记录一次就绪日志，便于核对显示与按键同步。 */
-    if (is_guarded_motion && (traits->flags & APP_TRAIT_DESK_MOTION) && !control_runtime_.motion_ready_logged) {
-        control_runtime_.motion_ready_logged = true;
-        APP_LOGI(TAG, "Desk motion input ready");
-    }
-    if (command->type == APP_CMD_KEYBOARD_POSITION || command->type == APP_CMD_KEYBOARD_HOME) {
-        keyboard_service_snapshot_t keyboard = { 0 };
-
-        (void)keyboard_service_snapshot(&keyboard);
-        if (!keyboard.online || keyboard.homing_failed) {
-            if (publish) {
-                publish_result(
-                    command, APP_ERR_INVALID_STATE,
-                    keyboard.homing_failed ? APP_ERROR_KEYBOARD_FAULT : APP_ERROR_KEYBOARD_NOT_HOMED);
-            }
-            return false;
-        }
-        if (command->type == APP_CMD_KEYBOARD_POSITION && !keyboard.origin_valid) {
-            if (publish) {
-                publish_result(command, APP_ERR_INVALID_STATE, APP_ERROR_KEYBOARD_NOT_HOMED);
-            }
-            return false;
-        }
-    }
-    if (traits->flags & APP_TRAIT_PREWRITE) {
+        return;
+    case CONTROL_ADMIT_PREWRITE: {
         app_persist_request_t     request = { .type = command->type };
         app_status_t              error   = command->type == APP_CMD_PRESSURE_LEVEL
                                                 ? pressure_guard_prepare_level((uint8_t)command->int_value, &request.value)
@@ -689,11 +770,35 @@ static bool execute_command(const app_command_t *command, bool publish)
                 (control_step_t){ .command = command, .now_ms = now_ms }, publish,
                 error == APP_OK ? APP_ERR_INVALID_STATE : error);
         }
-        return false;
+        return;
     }
-    if (setting_plan == APP_SETTING_SAVE_ONLY) {
+    case CONTROL_ADMIT_SAVE_ONLY:
         /* 新动作标识且设备已受理同值，但上次未确定落盘。只补写，无需再次驱动。 */
         after_dispatch((control_step_t){ .command = command, .now_ms = now_ms }, publish, APP_OK);
+        return;
+    default:
+        return;
+    }
+}
+
+/* 统一准入、幂等和输出续接。 */
+static bool execute_command(const app_command_t *command, bool publish)
+{
+    if (command == NULL) {
+        return false;
+    }
+    const control_admission_t decision = admit_command(command);
+    if (decision.log_motion_ready) {
+        APP_LOGI(TAG, "Desk motion input ready");
+    }
+    /* 历史命中路径沿用原语义，在读取时钟前直接返回。 */
+    if (decision.kind == CONTROL_ADMIT_HISTORY_CONFLICT || decision.kind == CONTROL_ADMIT_HISTORY_REPLAY) {
+        handle_non_dispatch_decision(command, &decision, publish, 0U);
+        return false;
+    }
+    const uint32_t now_ms = control_runtime_.io->now_ms();
+    if (decision.kind != CONTROL_ADMIT_DISPATCH) {
+        handle_non_dispatch_decision(command, &decision, publish, now_ms);
         return false;
     }
     const app_status_t error = dispatch_command(command);
@@ -1037,6 +1142,33 @@ static void service_startup_restore(const keyboard_service_snapshot_t *keyboard,
     }
 }
 
+/** @brief 汇总当前控制拍是否应推进随动：保护/手动/维护期间均暂停。 */
+static bool should_service_follow(
+    const desk_snapshot_t *desk, bool pressure_active, follow_schedule_mode_t follow_schedule, uint32_t now_ms)
+{
+    if (control_runtime_.maintenance_active || follow_schedule == APP_FOLLOW_SCHEDULE_OFF ||
+        control_operations_.keyboard_operation.active || pressure_active) {
+        return false;
+    }
+    if ((int32_t)(now_ms - control_runtime_.follow_resume_after_ms) < 0) {
+        return false;
+    }
+    if (follow_service_has_immediate_update()) {
+        return true;
+    }
+    const bool desk_sample_changed =
+        desk->height_valid && desk->sampled_ms != control_runtime_.last_follow_desk_sample_ms;
+    const bool follow_heartbeat_due =
+        follow_schedule == APP_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE &&
+        (control_runtime_.last_follow_heartbeat_ms == 0U ||
+         now_ms - control_runtime_.last_follow_heartbeat_ms >= CONTROL_FOLLOW_HEARTBEAT_MS);
+    const bool active_follow_due = follow_schedule == APP_FOLLOW_SCHEDULE_ACTIVE &&
+                                   (control_runtime_.last_follow_service_ms == 0U ||
+                                    now_ms - control_runtime_.last_follow_service_ms >= APP_FOLLOW_ACTIVE_TICK_MS);
+    return (follow_schedule == APP_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE && desk_sample_changed) || follow_heartbeat_due ||
+           active_follow_due;
+}
+
 /** @copydoc app_control_tick */
 void app_control_tick(uint32_t now_ms)
 {
@@ -1064,25 +1196,9 @@ void app_control_tick(uint32_t now_ms)
     const bool pressure_active = pressure_action.active;
     service_desk_operation(now_ms, &desk);
     service_keyboard_operation(now_ms, &keyboard);
-    const bool                   keyboard_manual_active = control_operations_.keyboard_operation.active;
-    const follow_schedule_mode_t follow_schedule        = follow_service_schedule_mode();
-    const bool                   follow_resumed = (int32_t)(now_ms - control_runtime_.follow_resume_after_ms) >= 0;
-    const bool                   immediate_follow_update = follow_service_has_immediate_update();
-    const bool                   desk_sample_changed =
-        desk.height_valid && desk.sampled_ms != control_runtime_.last_follow_desk_sample_ms;
-    const bool follow_heartbeat_due =
-        follow_schedule == APP_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE &&
-        (control_runtime_.last_follow_heartbeat_ms == 0U ||
-         now_ms - control_runtime_.last_follow_heartbeat_ms >= CONTROL_FOLLOW_HEARTBEAT_MS);
-    const bool active_follow_due = follow_schedule == APP_FOLLOW_SCHEDULE_ACTIVE &&
-                                   (control_runtime_.last_follow_service_ms == 0U ||
-                                    now_ms - control_runtime_.last_follow_service_ms >= APP_FOLLOW_ACTIVE_TICK_MS);
+    const follow_schedule_mode_t follow_schedule = follow_service_schedule_mode();
     /* 压力膜保护接管期间暂停随动调度，避免与急停和回升竞争。 */
-    const bool service_follow =
-        !control_runtime_.maintenance_active && follow_schedule != APP_FOLLOW_SCHEDULE_OFF && !keyboard_manual_active &&
-        !pressure_active && follow_resumed &&
-        (immediate_follow_update || (follow_schedule == APP_FOLLOW_SCHEDULE_WAIT_DESK_SAMPLE && desk_sample_changed) ||
-         follow_heartbeat_due || active_follow_due);
+    const bool service_follow = should_service_follow(&desk, pressure_active, follow_schedule, now_ms);
     if (service_follow) {
         refresh_follow_tof_snapshot();
         control_runtime_.last_follow_desk_sample_ms = desk.sampled_ms;

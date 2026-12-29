@@ -23,7 +23,7 @@ hand = read_fixture_source(locate("hand_controller.c"))
 functions = ["prv_command_fingerprint", "prv_find_command_history", "prv_record_command_history",
              "desk_motion_ready","is_reserved_gear_command","publish_result_value","publish_result","publish_result_only",
              "replay_command_result","publish_operation_outcome","finish_operation","begin_operation",
-             "gear_prepare_save","gear_apply_saved","finish_effects","after_dispatch","execute_command",
+             "gear_prepare_save","gear_apply_saved","finish_effects","after_dispatch","admit_keyboard_ready","admit_history_check","admit_command","handle_non_dispatch_decision","execute_command",
              "dispatch_command","app_control_complete_persistence","app_control_pending","app_control_process","service_persistence","service_input"]
 parts = []
 for name in functions:
@@ -31,6 +31,7 @@ for name in functions:
     if not found:
         raise RuntimeError(f"Cannot locate real production function {name}")
     parts.append(found.group())
+parts.insert(0, re.search(r"^typedef struct control_admission\s*\{.*?^}\s*control_admission_t;", control, re.M|re.S).group())
 for name in ("publish_simple_command",):
     parts.append(re.search(r"^static void "+name+r"\s*\([^;{}]*\)\s*\{.*?^}",hand,re.M|re.S).group())
 types = []
