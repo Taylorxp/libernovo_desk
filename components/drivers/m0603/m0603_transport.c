@@ -54,6 +54,9 @@ static void record_discard(m0603_rx_stream_t *rx, drv_m0603_rx_stats_t *delta, u
 
 bool m0603_tx_enqueue(motor_tx_queue_t *queue, const uint8_t *frame)
 {
+    if (queue == NULL || frame == NULL) {
+        return false;
+    }
     if (queue->count >= TX_QUEUE_CAPACITY) {
         APP_LOGW(TAG, "UART command queue full: command=0x%02x", (unsigned int)frame[1]);
         return false;
@@ -145,23 +148,24 @@ bool m0603_rx_read(m0603_rx_stream_t *rx, uint8_t motor_id, uint32_t now_ms, m06
     rx->read_failed      = false;
     for (size_t index = 0U; index < received; ++index) {
         if (rx->size >= RX_BUFFER_CAPACITY) {
-            record_discard(rx, &delta, rx->size);
-            rx->size = 0U;
-        }
-        rx->bytes[rx->size++] = data[index];
-    }
-    while (rx->size >= M0603B223_PROTO_FRAME_SIZE) {
-        m0603b223_proto_telemetry_t feedback;
-        if (m0603b223_proto_parse(rx->bytes, motor_id, &feedback) != M0603B223_PROTO_PARSE_INVALID) {
-            rx->resyncing = false;
-            ++delta.valid_frames;
-            receive(rx->bytes, &feedback, now_ms);
-            rx->size -= M0603B223_PROTO_FRAME_SIZE;
-            memmove(rx->bytes, rx->bytes + M0603B223_PROTO_FRAME_SIZE, (size_t)rx->size);
-        } else {
             record_discard(rx, &delta, 1U);
             --rx->size;
             memmove(rx->bytes, rx->bytes + 1U, (size_t)rx->size);
+        }
+        rx->bytes[rx->size++] = data[index];
+        while (rx->size >= M0603B223_PROTO_FRAME_SIZE) {
+            m0603b223_proto_telemetry_t feedback;
+            if (m0603b223_proto_parse(rx->bytes, motor_id, &feedback) != M0603B223_PROTO_PARSE_INVALID) {
+                rx->resyncing = false;
+                ++delta.valid_frames;
+                receive(rx->bytes, &feedback, now_ms);
+                rx->size -= M0603B223_PROTO_FRAME_SIZE;
+                memmove(rx->bytes, rx->bytes + M0603B223_PROTO_FRAME_SIZE, (size_t)rx->size);
+            } else {
+                record_discard(rx, &delta, 1U);
+                --rx->size;
+                memmove(rx->bytes, rx->bytes + 1U, (size_t)rx->size);
+            }
         }
     }
     publish_rx(&delta, now_ms);

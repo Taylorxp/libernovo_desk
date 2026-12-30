@@ -54,8 +54,9 @@ void drv_jcb35n_desk_deinit(void)
     }
     (void)drv_jcb35n_desk_stop();
     bsp_desk_deinit();
-    desk_rdy_      = false;
-    rx_pending_sz_ = 0U;
+    desk_rdy_            = false;
+    rx_pending_sz_       = 0U;
+    rx_boundary_pending_ = false;
 }
 
 bool drv_jcb35n_desk_move_up(void)
@@ -170,7 +171,9 @@ bool drv_jcb35n_desk_poll_sts(drv_jcb35n_sts_t *sts)
                 sts->err_valid = true;
                 sts->raw_err   = parsed.raw_err;
             }
-            sts->raw_state = parsed.raw_state;
+            if (parsed.raw_state != 0U || (!sts->height_valid && !sts->err_valid)) {
+                sts->raw_state = parsed.raw_state;
+            }
         }
     }
     return received;

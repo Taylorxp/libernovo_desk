@@ -306,6 +306,13 @@ static void execute_command(const link_command_t *command)
         break;
     case LINK_COMMAND_TARGET: {
         float target_mm = command->value;
+        if (!isfinite(target_mm)) {
+            APP_LOGW(TAG, "Motor target rejected: non-finite value");
+            break;
+        }
+        if (target_mm < 0.0F) {
+            target_mm = 0.0F;
+        }
         if (target_mm > APP_TRAY_COMMAND_MAX_MM) {
             target_mm = APP_TRAY_COMMAND_MAX_MM;
         }
@@ -341,6 +348,10 @@ static void execute_command(const link_command_t *command)
         break;
     }
     case LINK_COMMAND_SPEED:
+        if (!isfinite(command->value) || command->value < 0.0F || command->value > 65535.0F) {
+            APP_LOGW(TAG, "Motor speed rejected: out of range");
+            break;
+        }
         (void)drv_m0603b223_motor_set_speed_limit_rpm((uint16_t)command->value);
         break;
     case LINK_COMMAND_HOME:

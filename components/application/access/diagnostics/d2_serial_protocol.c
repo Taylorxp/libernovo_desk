@@ -8,6 +8,8 @@
 #include "d2_serial_protocol.h"
 #include "osal_api.h"
 
+#include <limits.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -125,7 +127,17 @@ static void put_u32(uint8_t *buffer, size_t offset, uint32_t value)
 /* 把当前契约的浮点毫米换算为协议使用的微米整数，四舍五入避免显示抖动。 */
 static int32_t millimeters_to_micrometers(float millimeters)
 {
-    return (int32_t)(millimeters * 1000.0F + (millimeters >= 0.0F ? 0.5F : -0.5F));
+    if (!isfinite(millimeters)) {
+        return 0;
+    }
+    const double scaled = (double)millimeters * 1000.0 + (millimeters >= 0.0F ? 0.5 : -0.5);
+    if (scaled >= (double)INT32_MAX) {
+        return INT32_MAX;
+    }
+    if (scaled <= (double)INT32_MIN) {
+        return INT32_MIN;
+    }
+    return (int32_t)scaled;
 }
 
 /* 写入失败限频告警，避免主机不读串口时每个周期都打印日志。 */
