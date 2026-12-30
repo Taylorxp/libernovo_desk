@@ -13,9 +13,12 @@ app_status_t storage_backend_start(void)
 {
     esp_err_t result = nvs_flash_init();
     if (result == ESP_ERR_NVS_NO_FREE_PAGES || result == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        /* 与存量 OD2 相同：即使擦除失败也重试一次初始化，并返回该次结果。 */
-        (void)nvs_flash_erase();
-        result = nvs_flash_init();
+        /* 擦除失败仍重试一次初始化；若重试仍失败则优先透出擦除错误码。 */
+        const esp_err_t erase_result = nvs_flash_erase();
+        result                       = nvs_flash_init();
+        if (result != ESP_OK && erase_result != ESP_OK) {
+            return erase_result;
+        }
     }
     return result;
 }

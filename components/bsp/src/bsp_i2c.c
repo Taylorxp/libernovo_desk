@@ -169,7 +169,8 @@ void bsp_i2c_deinit(bsp_i2c_port_t port)
         *state = BSP_RESOURCE_STATE_CLEANUP_PENDING;
         return;
     }
-    *state = BSP_RESOURCE_STATE_IDLE;
+    last_transaction_err_[i2c_port] = ESP_OK;
+    *state                          = BSP_RESOURCE_STATE_IDLE;
 #else
     (void)port;
 #endif /* ESP_PLATFORM */
@@ -177,7 +178,7 @@ void bsp_i2c_deinit(bsp_i2c_port_t port)
 
 bool bsp_i2c_write(bsp_i2c_port_t port, uint8_t addr, const uint8_t *dat, size_t size, uint32_t tout_ms)
 {
-    if (dat == NULL) {
+    if (dat == NULL || size == 0U) {
         return false;
     }
 #ifdef ESP_PLATFORM
@@ -201,7 +202,7 @@ bool bsp_i2c_write_read(
     bsp_i2c_port_t port, uint8_t addr, const uint8_t *write_dat, size_t write_sz, uint8_t *read_dat, size_t read_sz,
     uint32_t tout_ms)
 {
-    if (write_dat == NULL || read_dat == NULL) {
+    if (write_dat == NULL || read_dat == NULL || write_sz == 0U || read_sz == 0U) {
         return false;
     }
 #ifdef ESP_PLATFORM
