@@ -2,24 +2,31 @@
 #include "net_ble_session.h"
 #include "freertos/FreeRTOS.h"
 #include "host/ble_hs.h"
-#include <stdatomic.h>
-
-static atomic_uint_least16_t connection_ = BLE_HS_CONN_HANDLE_NONE;
-static atomic_bool           response_subscribed_;
-static portMUX_TYPE          session_lock_ = portMUX_INITIALIZER_UNLOCKED;
-static atomic_uint_least32_t generation_;
+static uint16_t     connection_ = BLE_HS_CONN_HANDLE_NONE;
+static bool         response_subscribed_;
+static portMUX_TYPE session_lock_ = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t     generation_;
 
 uint32_t net_ble_session_generation(void)
 {
-    return atomic_load(&generation_);
+    portENTER_CRITICAL(&session_lock_);
+    const uint32_t generation = generation_;
+    portEXIT_CRITICAL(&session_lock_);
+    return generation;
 }
 uint16_t net_ble_session_connection(void)
 {
-    return atomic_load(&connection_);
+    portENTER_CRITICAL(&session_lock_);
+    const uint16_t connection = connection_;
+    portEXIT_CRITICAL(&session_lock_);
+    return connection;
 }
 bool net_ble_session_subscribed(void)
 {
-    return atomic_load(&response_subscribed_);
+    portENTER_CRITICAL(&session_lock_);
+    const bool subscribed = response_subscribed_;
+    portEXIT_CRITICAL(&session_lock_);
+    return subscribed;
 }
 
 uint32_t net_ble_session_advance(uint16_t connection)
@@ -27,7 +34,7 @@ uint32_t net_ble_session_advance(uint16_t connection)
     portENTER_CRITICAL(&session_lock_);
     connection_          = connection;
     response_subscribed_ = false;
-    const uint32_t next  = atomic_fetch_add(&generation_, 1U) + 1U;
+    const uint32_t next  = ++generation_;
     portEXIT_CRITICAL(&session_lock_);
     return next;
 }
@@ -45,7 +52,7 @@ bool net_ble_session_set_subscription(uint16_t connection, bool enabled)
 uint16_t net_ble_session_claim_connection(uint32_t generation)
 {
     portENTER_CRITICAL(&session_lock_);
-    const uint16_t connection = generation == net_ble_session_generation() ? connection_ : BLE_HS_CONN_HANDLE_NONE;
+    const uint16_t connection = generation == generation_ ? connection_ : BLE_HS_CONN_HANDLE_NONE;
     portEXIT_CRITICAL(&session_lock_);
     return connection;
 }
