@@ -13,7 +13,8 @@ static const char *const      TAG            = "ble_ota_port";
 static esp_ota_handle_t       ota_handle_    = 0;
 static const esp_partition_t *ota_partition_ = NULL;
 static psa_hash_operation_t   sha256_;
-static bool                   hash_active_ = false;
+static bool                   hash_active_    = false;
+static bool                   ready_for_boot_ = false;
 
 int ble_ota_port_prepare(uint32_t image_size)
 {
@@ -24,20 +25,25 @@ int ble_ota_port_prepare(uint32_t image_size)
     if (partition == NULL || image_size == 0U || image_size > partition->size) {
         return -2;
     }
-    ota_partition_ = partition;
+    ota_partition_  = partition;
+    ready_for_boot_ = false;
     return 0;
 }
 
 int ble_ota_port_begin(uint32_t image_size)
 {
     if (ota_partition_ == NULL || esp_ota_begin(ota_partition_, image_size, &ota_handle_) != ESP_OK) {
-        ota_handle_ = 0;
+        ota_handle_     = 0;
+        ota_partition_  = NULL;
+        ready_for_boot_ = false;
         return -3;
     }
     sha256_ = psa_hash_operation_init();
     if (psa_crypto_init() != PSA_SUCCESS || psa_hash_setup(&sha256_, PSA_ALG_SHA_256) != PSA_SUCCESS) {
         (void)esp_ota_abort(ota_handle_);
-        ota_handle_ = 0;
+        ota_handle_     = 0;
+        ota_partition_  = NULL;
+        ready_for_boot_ = false;
         return -4;
     }
     hash_active_ = true;
@@ -72,15 +78,24 @@ int ble_ota_port_end(void)
     }
     const esp_err_t result = esp_ota_end(ota_handle_);
     ota_handle_            = 0;
-    return result == ESP_OK ? 0 : -1;
+    if (result != ESP_OK) {
+        ota_partition_  = NULL;
+        ready_for_boot_ = false;
+        return -1;
+    }
+    ready_for_boot_ = true;
+    return 0;
 }
 
 int ble_ota_port_set_boot(void)
 {
-    if (ota_partition_ == NULL) {
+    if (!ready_for_boot_ || ota_partition_ == NULL) {
         return -1;
     }
-    return esp_ota_set_boot_partition(ota_partition_) == ESP_OK ? 0 : -1;
+    const esp_err_t result = esp_ota_set_boot_partition(ota_partition_);
+    ota_partition_         = NULL;
+    ready_for_boot_        = false;
+    return result == ESP_OK ? 0 : -1;
 }
 
 void ble_ota_port_abort(void)
@@ -93,7 +108,8 @@ void ble_ota_port_abort(void)
         (void)psa_hash_abort(&sha256_);
         hash_active_ = false;
     }
-    ota_partition_ = NULL;
+    ota_partition_  = NULL;
+    ready_for_boot_ = false;
 }
 
 int ble_ota_port_mark_valid(void)
