@@ -88,9 +88,9 @@
       }
     },
     "components/application/exchange/app_exchange.c": {
-      "sha256": "9bc20b02cf94eeb0d6ef3ae27cac474d0af1e73f0e093412eaa824bf1a8ccfc3",
+      "sha256": "8d00abda0287e61fe8543ee2e8207ead39d72e6ce122c65e1c7769f8836f1094",
       "findings": {
-        "file": "固定路由原子准入、回执预留、优先停止及正常 FIFO 依赖同一队列锁；普通配额用完后仅独立领取急停，保持实际分发后的作废规则。 实际队列锁内原子准入、预留回执和分配追踪编号，先记准入再公开；环形诊断独立模块，单向 bus→trace。旧ID+错trace不得填入/释放新事务。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。 本轮：删除仅测试调用的普通 FIFO 消费入口及 nullable urgent 分支；生产路径本就强制急停优先，锁、等待、配额和回执关联保持原样。"
+        "file": "固定路由原子准入、回执预留、优先停止及正常 FIFO 依赖同一队列锁；普通配额用完后仅独立领取急停，保持实际分发后的作废规则。 实际队列锁内原子准入、预留回执和分配追踪编号，先记准入再公开；环形诊断独立模块，单向 bus→trace。旧ID+错trace不得填入/释放新事务。 本轮仅职责命名迁移；239 个自有 C/H 非注释词法 token 经映射及 include 排序归一核对一致，候选集合一一对应，职责/所有权理由继续成立。 本轮：删除仅测试调用的普通 FIFO 消费入口及 nullable urgent 分支；生产路径本就强制急停优先，锁、等待、配额和回执关联保持原样。 本轮：take_stop_locked 对 candidate 改为 |=，防止连续停机覆盖未结算 cancel 标记。"
       }
     },
     "components/application/preferences/app_stored.c": {

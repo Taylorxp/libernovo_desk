@@ -346,7 +346,7 @@ static bool take_stop_locked(app_command_t *stop, osal_ticks_t now, bool urgent_
         for (unsigned j = k; j > 0U; j--) {
             const uint8_t        prev    = bus_.order[(r->head + j - 1U) % COMMAND_SLOTS];
             const app_command_t *command = &bus_.commands[prev].value;
-            bus_.commands[prev].candidate =
+            bus_.commands[prev].candidate |=
                 urgent_only ? affected_by_urgent(command, group) : can_start_motion(command);
             bus_.order[(r->head + j) % COMMAND_SLOTS] = prev;
         }
