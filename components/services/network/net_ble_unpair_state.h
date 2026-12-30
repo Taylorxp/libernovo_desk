@@ -34,6 +34,7 @@ typedef struct app_unpair_owner {
     bool                    first_poll;
     bool                    notice_claimed;
     bool                    success_pending;
+    uint8_t                 clearing_retries;
 } app_unpair_owner_t;
 
 enum {

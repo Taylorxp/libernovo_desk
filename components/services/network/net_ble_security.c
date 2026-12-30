@@ -6,7 +6,13 @@
 #include "host/ble_store.h"
 #include "host/util/util.h"
 #include "nimble/ble.h"
+#include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
+
+enum {
+    NET_BLE_CLEAR_BONDS_MAX_PASSES = 32U,
+};
 
 static const char *const TAG = "net_ble";
 void                     net_ble_security_start(uint16_t connection)
@@ -36,12 +42,22 @@ void net_ble_security_recover(uint16_t connection)
 
 int net_ble_security_clear_bonds(void)
 {
-    union ble_store_key   key   = { 0 };
-    union ble_store_value value = { 0 };
-    key.sec.peer_addr           = *BLE_ADDR_ANY;
-    int status                  = ble_store_read(BLE_STORE_OBJ_TYPE_OUR_SEC, &key, &value);
+    union ble_store_key   key      = { 0 };
+    union ble_store_value value    = { 0 };
+    ble_addr_t            prev     = { 0 };
+    bool                  has_prev = false;
+    unsigned              passes   = 0U;
+    key.sec.peer_addr              = *BLE_ADDR_ANY;
+    int status                     = ble_store_read(BLE_STORE_OBJ_TYPE_OUR_SEC, &key, &value);
     while (status == 0) {
-        status = ble_store_util_delete_peer(&value.sec.peer_addr);
+        if (++passes > NET_BLE_CLEAR_BONDS_MAX_PASSES ||
+            (has_prev && memcmp(&value.sec.peer_addr, &prev, sizeof(prev)) == 0)) {
+            APP_LOGW(TAG, "BLE bond clear stopped without progress passes=%u", passes);
+            return BLE_HS_EUNKNOWN;
+        }
+        prev     = value.sec.peer_addr;
+        has_prev = true;
+        status   = ble_store_util_delete_peer(&value.sec.peer_addr);
         if (status != 0) {
             return status;
         }

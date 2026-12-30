@@ -4,9 +4,10 @@
  */
 #include "net_ble_unpair_state.h"
 enum {
-    UNPAIR_RETRY_MS  = 1000U,
-    UNPAIR_DRAIN_MS  = 2000U,
-    UNPAIR_SETTLE_MS = 2000U,
+    UNPAIR_RETRY_MS          = 1000U,
+    UNPAIR_DRAIN_MS          = 2000U,
+    UNPAIR_SETTLE_MS         = 2000U,
+    UNPAIR_CLEAR_MAX_RETRIES = 10U,
 };
 
 static void enter_(app_unpair_owner_t *owner, net_ble_unpair_phase_t phase, const char *reason)
@@ -16,6 +17,7 @@ static void enter_(app_unpair_owner_t *owner, net_ble_unpair_phase_t phase, cons
     owner->status.deadline_ms    = 0U;
     owner->status.deadline_armed = false;
     owner->host_work             = false;
+    owner->clearing_retries      = 0U;
 }
 
 static void arm_(app_unpair_owner_t *owner, uint32_t now_ms, uint32_t delay_ms)
@@ -133,6 +135,10 @@ static unsigned clearing_result_(app_unpair_owner_t *owner, const app_unpair_res
     case NET_BLE_UNPAIR_SYNC_WAIT:
     case NET_BLE_UNPAIR_DISCONNECT_RETRY:
     case NET_BLE_UNPAIR_CLEAR_RETRY:
+        if (++owner->clearing_retries > UNPAIR_CLEAR_MAX_RETRIES) {
+            enter_(owner, NET_BLE_UNPAIR_IDLE, "clear_timeout");
+            return wake_(owner);
+        }
         if (result->event == NET_BLE_UNPAIR_SYNC_WAIT)
             owner->status.reason = "wait_host_sync";
         else if (result->event == NET_BLE_UNPAIR_DISCONNECT_RETRY)
